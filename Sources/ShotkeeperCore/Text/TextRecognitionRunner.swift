@@ -13,7 +13,7 @@ import Foundation
 /// A write that throws (disk full, read-only index) ends the pass: the row stays `pending` and is read again on the
 /// next change-feed event or launch, instead of being re-read in a tight loop.
 ///
-/// It takes no settings: Pause controls what is analysed and uploaded, not reading (spec decision 8), and rows
+/// It takes no settings: Pause controls what is analyzed and uploaded, not reading (spec decision 8), and rows
 /// restored by Undo are read like any other.
 ///
 /// Privacy: recognized text goes only into the index. It is never logged, and `text_error` holds a short reason
@@ -62,7 +62,7 @@ public actor TextRecognitionRunner {
     /// request"): marks row `id` `pending` (`ScreenshotIndex.requestText`) and reads it next, before the rows already
     /// queued. A read in progress is not interrupted (one at a time); the requested row comes right after it. When
     /// several rows are requested, the latest request is read first. Returns whether the row is `pending` now (false
-    /// for a row that is not analysed, already read, or has no text).
+    /// for a row that is not analyzed, already read, or has no text).
     ///
     /// The mark publishes `.updated`, which wakes a started runner; the change feed also refreshes an open search.
     @discardableResult

@@ -568,9 +568,9 @@ final class ReanalyzeTests: XCTestCase {
         XCTAssertNotEqual(changed.contentHash, row.contentHash)
     }
 
-    /// A row "Read Text in Existing Screenshots…" queued, then analysed again: new content leaves the run (Stop keeps
+    /// A row "Read Text in Existing Screenshots…" queued, then analyzed again: new content leaves the run (Stop keeps
     /// it queued for the new content), unchanged content stays in it (Stop puts it back).
-    func testARowAnalysedAgainDuringAReadExistingRunStaysQueuedOnStopOnlyWhenItsContentChanged() async throws {
+    func testARowAnalyzedAgainDuringAReadExistingRunStaysQueuedOnStopOnlyWhenItsContentChanged() async throws {
         var changedRow = try await indexedScreenshot()
         changedRow.textStatus = nil  // never requested, as a row from before text recognition
         try index.save(changedRow)
@@ -582,9 +582,9 @@ final class ReanalyzeTests: XCTestCase {
 
         try Data("edited png bytes".utf8).write(to: URL(fileURLWithPath: changedRow.path))
         _ = try await processor(StubAnalyzer(newAnalysis()), now: later).reanalyze(rowID: changedRow.id)
-        let analysed = try XCTUnwrap(index.lookup(id: changedRow.id))
-        XCTAssertEqual(analysed.textStatus, .pending)
-        XCTAssertNil(analysed.textStatusBeforeRun, "no longer the run's to put back")
+        let analyzed = try XCTUnwrap(index.lookup(id: changedRow.id))
+        XCTAssertEqual(analyzed.textStatus, .pending)
+        XCTAssertNil(analyzed.textStatusBeforeRun, "no longer the run's to put back")
 
         let putBack = try await reading.stop()
 

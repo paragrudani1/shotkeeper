@@ -541,7 +541,7 @@ public final class ScreenshotIndex: @unchecked Sendable {
     }
 
     /// Queues row `id` for reading on request (ticket 07: Copy Text on a never-read row, "Read text again"): sets
-    /// `textStatus` to `.pending` if the row is analysed (`done`) and was never read (NULL) or `failed`. A row already
+    /// `textStatus` to `.pending` if the row is analyzed (`done`) and was never read (NULL) or `failed`. A row already
     /// `pending` stays so; if "Read Text in Existing Screenshots…" queued it, it leaves that run (`textStatusBeforeRun`
     /// cleared), so Stop no longer puts back a row the user asked for (ticket 08). `textError` is kept until the read
     /// writes over it. Returns whether the row is `pending` now; publishes `.updated` only when it changed the row, so
@@ -582,7 +582,7 @@ public final class ScreenshotIndex: @unchecked Sendable {
 
     // MARK: Read Text in Existing Screenshots (wave 1 ticket 08)
 
-    /// The rows "Read Text in Existing Screenshots…" would read (spec "Existing rows on request"): analysed (`done`)
+    /// The rows "Read Text in Existing Screenshots…" would read (spec "Existing rows on request"): analyzed (`done`)
     /// rows whose text was never requested (`textStatus` nil) or could not be read (`.failed`).
     public func existingTextToReadCount() throws -> Int {
         try lock.withLock {
@@ -601,7 +601,7 @@ public final class ScreenshotIndex: @unchecked Sendable {
     /// The state to go back to on Stop is kept in the row, so it survives a quit: `text_status_before_run` is
     /// `not_requested` or `failed` (`TextStatusBeforeRun`); a failed row keeps its reason in `text_error`.
     /// `text_recognized_by` is left as it was. The runner's conditional write clears the column when the row is read,
-    /// `requestText(id:)` when the user asks for the row, and the processor's fresh entry for a re-analysed file; such
+    /// `requestText(id:)` when the user asks for the row, and the processor's fresh entry for a re-analyzed file; such
     /// rows stay `pending` on Stop.
     @discardableResult
     public func queueExistingForText() throws -> [Int64] {

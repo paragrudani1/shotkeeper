@@ -274,15 +274,15 @@ final class TextRecognitionRunnerTests: XCTestCase {
         XCTAssertNil(after.textError)
     }
 
-    func testRowsThatAreReadOrNotAnalysedAreNotQueuedOnRequest() async throws {
+    func testRowsThatAreReadOrNotAnalyzedAreNotQueuedOnRequest() async throws {
         let done = try pendingRow("done.png") { $0.textStatus = .done; $0.recognizedText = "Kept" }
         let noText = try pendingRow("none.png") { $0.textStatus = .noText }
-        let notAnalysed = try pendingRow("failed-analysis.png") { $0.textStatus = nil; $0.status = .failed }
+        let notAnalyzed = try pendingRow("failed-analysis.png") { $0.textStatus = nil; $0.status = .failed }
         let recognizer = StubTextRecognizer([.success([line("never")])])
         let runner = runner(recognizer)
         let feed = index.changes()
 
-        for row in [done, noText, notAnalysed] {
+        for row in [done, noText, notAnalyzed] {
             let marked = try await runner.readNow(id: row.id)
             XCTAssertFalse(marked, row.path)
         }
@@ -293,7 +293,7 @@ final class TextRecognitionRunnerTests: XCTestCase {
         XCTAssertEqual(recognizer.reads.get, [])
         XCTAssertEqual(try index.lookup(byPath: done.path)?.recognizedText, "Kept")
         XCTAssertEqual(try index.lookup(byPath: noText.path)?.textStatus, .noText)
-        XCTAssertNil(try index.lookup(byPath: notAnalysed.path)?.textStatus)
+        XCTAssertNil(try index.lookup(byPath: notAnalyzed.path)?.textStatus)
         try index.save(index.lookup(byPath: done.path)!) // a marker change: nothing was published before it
         let first = await collectOrFail(feed, "the marker change", until: { $0.count == 1 })?.first
         XCTAssertEqual(first?.path, done.path)

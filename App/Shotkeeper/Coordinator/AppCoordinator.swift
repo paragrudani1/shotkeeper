@@ -10,7 +10,7 @@ import ShotkeeperCore
 /// - `fileActions` (`FileActions`): undo and rename of processed files, "Sort Existing Screenshots…"
 ///   (`fileActions.sorting`), Analyze Again (`FileActions+Retitle.swift`); the Bin goes there.
 /// - `updates` (`UpdateChecks`): "Check for Updates…" through Sparkle; started with the services.
-/// - `textRunner` (core `TextRecognitionRunner` with `VisionTextRecognizer`): reads the text of analysed screenshots.
+/// - `textRunner` (core `TextRecognitionRunner` with `VisionTextRecognizer`): reads the text of analyzed screenshots.
 /// - `existingText` (`ExistingTextReading`): "Read Text in Existing Screenshots…" and "Stop Reading Text".
 /// - Test Connection is in `ConnectionTest.swift`.
 /// New parts follow the same shape: their own file, a small host protocol the coordinator implements.
