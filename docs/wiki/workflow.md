@@ -528,3 +528,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   and no starvation. Snapshot fixtures moved to `none`, which was accepted. A fix agent adds `cancelWaitingTextCopy`
   and records the reviewer's design for ticket 08's Stop (batch on the runner actor, `readNow` removes ids from the
   batch, a conditional revert by hash). The 08 review must check 08 against that design.
+- 2026-11-28: PR #34 fixes pushed (`4aa7c99`). The launch gate no longer uses `isDefaultLaunch`; there is a reopen path
+  (`showsSetupOnReopen`); the CI step asserts the frozen parameter names (`actions.<intent>.parameters[].name`). An
+  already-open setup is brought to the front instead of restarted. 646 Linux tests pass. It merges once `macos-app` is
+  green on that head.
