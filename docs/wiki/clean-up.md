@@ -119,3 +119,12 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
 - 2026-11-29 (ticket 05 review fixes, merged with ticket 01): `SCRATCH=.build/linux-cu-05-fix scripts/test-linux.sh`
   green, 904 tests (1 skipped: the unreadable-folder test can't run as root in Docker); `scripts/lint.sh` ok.
   `macos-app` CI: see PR 54.
+- 2026-11-29 (main merged into `t3/cleanup`, merge commit, no rebase): main's wave 3 (PR 52), docs PR 51, the midnight
+  test fix (PR 56), the CI artifact fix (PR 57, `ci.yml` taken from main) and the 0.3.0 CHANGELOG. Conflicts: both
+  sides' dated lines kept in `index.md` and `workflow.md`; `scripts/lint.sh` keeps main's AppIntents/CoreSpotlight
+  core-imports rule and clean-up's `trash` rule (self-test 51: main's 2 new imports on clean-up's 49);
+  `WindowPresenter` keeps clean-up's `window(id:)` and main's `bringToFront(id:)`. Migrations 1–5 and
+  `shippedColumns` merged without conflict; `docs/core-api.md` auto-merged with both. Wave 3 story 19 closed with
+  `FindScreenshotsRequestTests.testATrashedRowIsNeverReturnedThoughItsFileExistsInTheTrash`
+  ([shortcuts-spotlight](shortcuts-spotlight.md)). `SCRATCH=.build/linux-cu-merge scripts/test-linux.sh` green, 946
+  tests (1 skipped); `scripts/lint.sh` ok, no bare test `for await`. `macos-app` CI: see the push.
