@@ -862,3 +862,11 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   started.
 - 2026-11-29: PR 50 (clean-up 01) merged into `t3/cleanup` as `e03dd3d` via merge-if-green at `077806a`. Clean-up 04
   (record opens) started from `e03dd3d`.
+- 2026-11-29: The PR 52 fix agent pushed `635ac44` to `t3/wave3` (876 Linux tests). Changes:
+  - `SearchWindowState.searchFromShortcut` cancels an open consent card and drops a name edit.
+  - The App Intents check moved to `scripts/check-app-intents.sh`, which pins the `AppEnum` names. The enum layout is
+    cited from a third-party golden file; Apple doesn't document it.
+  - The release build job runs the same check.
+  - New `IntentTiming`.
+
+  The wiki commit `63796c4` is held until macos-app reports.
