@@ -496,3 +496,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   and the row is read again at its new path; a throwing write ends the pass instead of looping; stored text stays at
   or under 100,000 characters including the marker; a fractional height never reads the image header. Each bug was
   mutation-checked. 559 Linux tests pass. It merges once `macos-app` is green.
+- 2026-11-28: **PR #18 merged into `t3/wave1-search`** (`ed0df9e`; wave 1 04, reading text with the measured
+  settings). Wave 1 tickets 07 (read on demand) and 08 (Read Text in Existing Screenshots) started in parallel;
+  they are the last two before wave 1's final review and merge to main.
