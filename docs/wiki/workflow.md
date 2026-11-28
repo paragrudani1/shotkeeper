@@ -644,3 +644,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   undo flush failure misreporting, an Analyze Again vs sort race that can make a second, file-less row (the PR #27 bug
   by a new path), and a "Name 2" clash flipping the Moved-back wording. A fix agent started. **PR #42** (wave 2 07,
   Edit name): `macos-app` fails to compile its app tests (MainActor isolation in `setUp`); a fix agent started.
+- 2026-11-28: PR #41 fixes pushed (`f0b593c`): `ToastContent.showsWhenRenameToastsAreOff` (errors and sort
+  toasts always show); batch undo reports restored, failed and the log error separately, so the index follows every
+  restored file; Analyze Again re-reads by id before writing and retries once at the new path (three race tests, the
+  sort injected at exact moments); "Moved back" wording keyed by the sort batch; `rowsNotUpdated` counted. The fixes
+  were mutation-checked. It merges once `macos-app` is green; no re-check, since every fix has a failing-first test.
