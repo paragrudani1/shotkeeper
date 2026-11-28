@@ -719,3 +719,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   one index write; Save resolves the path from the index. The reanalyze final write is now conditional ("row unchanged
   since read", text columns never written, one retry), and it was not covered before. Departures: a simpler title
   turn-over, and a disabled-looking ✦ that can still be clicked to explain. A high-effort review started.
+- 2026-11-28: PR 45 macos-app failed at `6f6b7e5`: the app tests were missing the new `useSuggestedName` toast handler.
+  I fixed it myself in `95e2c96`. Review (high): merge once green, no blockers. Consent holds (readiness and grant
+  checked at the click, generation checked on every attempt), the conditional write is correct, and one-write rename is
+  safe for feed consumers. Should-fix: after a second conflict, a run that already moved the file says "no longer
+  there" with no Undo. Nits: the "text columns" wording, lookup+updatePath in two statements, a press racing `.finished`,
+  and a stale ✦ after Fix Settings…. A fix agent started.
