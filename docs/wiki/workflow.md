@@ -768,3 +768,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   real-Mac pass is recorded as a deviation (Parag: release, then feedback). Order: wave 2 reaches main first, because
   `t3/wave3` contains wave 2 commits; wave 3 merges main after that. The clean-up wave is cut from main once wave 2
   lands.
+- 2026-11-28: The ticket 10 agent merged main into `t3/wave2` (`a40f0ee`; migrations 1–4 contiguous). It changed 26
+  "analysed" to "analyzed" (`6441392`), mapped all 65 stories in the wiki, found all 33 snapshots in light and dark,
+  added CHANGELOG `## 0.3.0 (unreleased)` (the date must be filled in before the tag), and opened PR 48 (`t3/wave2` →
+  main, head `e96f828`). Follow-up: `testAnalyzeAgainBeepsUntilItExists` still carries its ticket 07 name. The ticket
+  files and design docs exist only on `t3/roadmap-2026-11`, so a docs PR to main is due after wave 2 lands. A
+  high-effort final review started, focused on upgrade safety for 0.2.0 users.
