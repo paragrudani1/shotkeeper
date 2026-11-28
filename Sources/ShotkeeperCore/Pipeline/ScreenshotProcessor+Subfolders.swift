@@ -35,21 +35,29 @@ extension ScreenshotProcessor {
     /// else the organized folder plus `settings.subfolderRule`'s folders for this analysis. Reads the existing
     /// subfolder names (read-only) so a folder is reused in any letter case or spelling of the source.
     func destination(for analysis: ScreenshotAnalysis, settings: AppSettings) -> Destination? {
+        destination(contentType: analysis.contentType, source: analysis.sourceAppOrSite, settings: settings)
+    }
+
+    /// The same rule for a type and source the index already holds ("Sort Existing Screenshots…" passes stored
+    /// values). `facets` and `folderNames` let a caller routing many rows read the index's sources and each folder's
+    /// listing once (`SortPlanner`); by default both are read now.
+    func destination(contentType: ContentType, source: String?, settings: AppSettings, facets: [SourceFacet]? = nil,
+                     folderNames: (URL) -> [String] = ScreenshotProcessor.folderNames(in:)) -> Destination? {
         guard settings.moveEnabled, let root = settings.organizedFolder?.standardizedFileURL else { return nil }
         let rule = settings.subfolderRule
-        let spelling = rule.usesSource ? folderSpelling(for: analysis.sourceAppOrSite) : nil
-        let subfolder = rule.relativeFolder(contentType: analysis.contentType, source: spelling) { parent in
-            Self.folderNames(in: Self.folder(root, parent))
+        let spelling = rule.usesSource ? folderSpelling(for: source, facets: facets) : nil
+        let subfolder = rule.relativeFolder(contentType: contentType, source: spelling) { parent in
+            folderNames(Self.folder(root, parent))
         }
         return Destination(organizedFolder: root, subfolder: subfolder)
     }
 
     /// The spelling a new source folder is named from: `SourceFacet.displayName` (the most common spelling the index
     /// has for that source; ticket 03: never `SourceKey.rawValue`), or this screenshot's own spelling when the index
-    /// has none yet.
-    func folderSpelling(for raw: String?) -> String? {
+    /// has none yet. `facets`: `index.sources()` read beforehand, else read now.
+    func folderSpelling(for raw: String?, facets: [SourceFacet]? = nil) -> String? {
         guard let raw, let key = SourceKey(raw) else { return nil }
-        let known = (try? index.sources())?.first { $0.key == key }
+        let known = (facets ?? (try? index.sources()))?.first { $0.key == key }
         return (known ?? SourceFacet.merge([(raw: raw, count: 1)]).first)?.displayName
     }
 
@@ -100,8 +108,8 @@ extension ScreenshotProcessor {
 
     /// Creates the missing folders of `destination.subfolder` one level at a time, only below the organized folder.
     /// Throws when something that is not a folder (a file, a link) already has one of the names, or a folder can't be
-    /// made; nothing is created then beyond the levels already made.
-    private func makeSubfolder(_ destination: Destination) throws -> URL {
+    /// made; nothing is created then beyond the levels already made. Sort Existing uses it too.
+    func makeSubfolder(_ destination: Destination) throws -> URL {
         let fm = FileManager.default
         var folder = destination.organizedFolder
         do { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }  // as `organize` did before

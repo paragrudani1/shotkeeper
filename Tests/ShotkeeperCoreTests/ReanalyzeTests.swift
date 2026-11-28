@@ -387,6 +387,92 @@ final class ReanalyzeTests: XCTestCase {
         XCTAssertEqual(read(away), "png bytes")
     }
 
+    // MARK: Analyze Again racing "Sort Existing Screenshots…" (review of PR #41)
+
+    /// A receipt processed with the subfolder rule Off, at "Organized/Invoice From Acme.png"; then the rule is "By
+    /// type", so a sort plans it into "Receipts". Returns the row and that one planned move.
+    private func receiptWaitingForASort() async throws -> (row: IndexedScreenshot, move: SortPlan.Move, organized: URL) {
+        let organized = dir.url.appendingPathComponent("Organized", isDirectory: true).standardizedFileURL
+        settings.mutate { $0.organizedFolder = organized; $0.moveEnabled = true; $0.subfolderRule = .off }
+        let row = try await indexedScreenshot()
+        XCTAssertEqual(row.path, organized.appendingPathComponent("Invoice From Acme.png").path)
+        settings.mutate { $0.subfolderRule = .byType }
+        let plan = try processor(NeverCalledAnalyzer()).sortPlan(settings: settings.get)
+        return (row, try XCTUnwrap(plan.moves.first), organized)
+    }
+
+    /// One step of a sort, the way `sort(_:progress:)` runs it.
+    private static func sortStep(_ p: ScreenshotProcessor, _ move: SortPlan.Move, root: URL) {
+        var report = SortReport()
+        p.sortOne(move, root: root, batch: UUID(), into: &report)
+        XCTAssertEqual(report.moved, 1, "the sort moved the file")
+    }
+
+    /// The sort moves the file while the model works: the analysis is applied to the row at its new path.
+    func testASortDuringTheAnalysisLeavesOneRowAtTheSortedPath() async throws {
+        let (row, move, organized) = try await receiptWaitingForASort()
+        let analyzer = HookedAnalyzer(analysis(title: "Invoice From Acme", description: "Paid"))
+        let p = processor(analyzer, now: later)
+        analyzer.hook.set { Self.sortStep(p, move, root: organized) }
+        let sorted = organized.appendingPathComponent("Receipts/Invoice From Acme.png").standardizedFileURL
+
+        let outcome = try await p.reanalyze(rowID: row.id)
+
+        XCTAssertEqual(outcome, .updated(finalURL: sorted, renamed: false, moved: false, titleKept: nil,
+                                         suggestedTitle: nil))
+        try assertIndexMatchesDisk([sorted.path])
+        XCTAssertEqual(try index.lookup(id: row.id)?.description, "Paid")
+    }
+
+    /// The sort moves the file after Analyze Again read the row again but before it places the file (the first
+    /// clock read after the analysis is in that window): `place` finds no file, and saving would have upserted the
+    /// old path as a second, file-less row. The row is read again and the analysis applied at its new path.
+    func testASortBetweenTheRowReadAndThePlaceLeavesOneRowPerFile() async throws {
+        let (row, move, organized) = try await receiptWaitingForASort()
+        let afterAnalysis = Locked<(@Sendable () -> Void)?>(nil)
+        let analyzer = HookedAnalyzer(analysis(title: "Invoice From Acme", description: "Paid"))
+        let settings = self.settings!
+        let later = self.later
+        let p = ScreenshotProcessor(analyzer: analyzer, imagePreparer: PassthroughImagePreparer(), metadataWriter: writer,
+                                    index: index, undoLog: undoLog, settings: { settings.get },
+                                    now: { afterAnalysis.mutate { hook in defer { hook = nil }; return hook }?(); return later })
+        analyzer.hook.set { afterAnalysis.set { Self.sortStep(p, move, root: organized) } }
+        let sorted = organized.appendingPathComponent("Receipts/Invoice From Acme.png").standardizedFileURL
+
+        let outcome = try await p.reanalyze(rowID: row.id)
+
+        XCTAssertNil(afterAnalysis.get, "the sort ran")
+        XCTAssertEqual(outcome, .updated(finalURL: sorted, renamed: false, moved: false, titleKept: nil,
+                                         suggestedTitle: nil))
+        try assertIndexMatchesDisk([sorted.path])
+        let updated = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertEqual(updated.description, "Paid")
+        XCTAssertEqual(updated.note, "analyzed again", "no stale “rename failed” from the first try")
+        XCTAssertNotNil(writer.attributes.get[sorted.path], "Finder metadata at the file's new path")
+    }
+
+    /// The sort moves the file after `place` found nothing to do (moving is off) and before the row is saved.
+    func testASortBetweenThePlaceAndTheSaveLeavesOneRowPerFile() async throws {
+        let (row, move, organized) = try await receiptWaitingForASort()
+        settings.mutate { $0.moveEnabled = false }
+        let afterPlace = Locked<(@Sendable () -> Void)?>(nil)
+        let hooked = HookedMetadataWriter(writer) { afterPlace.mutate { hook in defer { hook = nil }; return hook }?() }
+        let settings = self.settings!
+        let later = self.later
+        let p = ScreenshotProcessor(analyzer: StubAnalyzer(analysis(title: "Invoice From Acme", description: "Paid")),
+                                    imagePreparer: PassthroughImagePreparer(), metadataWriter: hooked, index: index,
+                                    undoLog: undoLog, settings: { settings.get }, now: { later })
+        afterPlace.set { Self.sortStep(p, move, root: organized) }
+        let sorted = organized.appendingPathComponent("Receipts/Invoice From Acme.png").standardizedFileURL
+
+        let outcome = try await p.reanalyze(rowID: row.id)
+
+        XCTAssertEqual(outcome, .updated(finalURL: sorted, renamed: false, moved: false, titleKept: nil,
+                                         suggestedTitle: nil))
+        try assertIndexMatchesDisk([sorted.path])
+        XCTAssertEqual(try index.lookup(id: row.id)?.description, "Paid")
+    }
+
     /// Only `done` rows are analyzed again, checked before the send and again after it (a `process` run may have
     /// taken the path meanwhile). Nothing is written either way.
     func testARowThatIsNotDoneIsRefusedBeforeOrAfterTheAnalysis() async throws {
@@ -713,6 +799,26 @@ final class HookedAnalyzer: ScreenshotAnalyzer, @unchecked Sendable {
     func analyze(_ image: ImagePayload, context: AnalysisContext) async throws -> ScreenshotAnalysis {
         try hook.get?()
         return analysis
+    }
+}
+
+/// Passes writes to `inner`, running `hook` before each: another action lands right after `place`.
+final class HookedMetadataWriter: FileMetadataWriter, @unchecked Sendable {
+    let inner: any FileMetadataWriter
+    let hook: @Sendable () -> Void
+
+    init(_ inner: any FileMetadataWriter, hook: @escaping @Sendable () -> Void) {
+        self.inner = inner
+        self.hook = hook
+    }
+
+    func readExtendedAttribute(_ name: String, of url: URL) throws -> Data? {
+        try inner.readExtendedAttribute(name, of: url)
+    }
+
+    func writeExtendedAttribute(_ name: String, data: Data, to url: URL) throws {
+        hook()
+        try inner.writeExtendedAttribute(name, data: data, to: url)
     }
 }
 
