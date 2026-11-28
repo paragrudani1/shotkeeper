@@ -499,3 +499,13 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: **PR #18 merged into `t3/wave1-search`** (`ed0df9e`; wave 1 04, reading text with the measured
   settings). Wave 1 tickets 07 (read on demand) and 08 (Read Text in Existing Screenshots) started in parallel;
   they are the last two before wave 1's final review and merge to main.
+- 2026-11-28: **Queue test flake: root cause in the tests, already on main.** Fixed waits counted `Task.yield()`s and
+  then carried on: under load a release came before the handler waited, which caused the hang, and a cancelled
+  `AsyncStream` reader dropped statuses, which caused the failure. No lost wakeup was found in the queue itself.
+  PR #35 (tests only): stream-based waits, a `CallGate` helper, and a 60 s `awaitOrFail` so a hang fails with a
+  message. It passed 60 parallel runs of the queue tests and 35 of the full suite with 0 failures. Main → `t3/wave2`
+  will conflict in `ProcessingQueueTests.swift`; take the fix and rename to wave 2's API. Leftover risk: wave 2's
+  `waitUntil` and `ScreenshotIndexTests:496` still give up after 2 s of real time.
+- 2026-11-28: **PR #34** (wave 3 03, the Find Screenshots action) opened and its review started. Notable: a new
+  `LaunchSetupGate` delays first-launch setup by 1 s, so a launch started by a shortcut shows no window. The review
+  judges whether Parag should approve this.
