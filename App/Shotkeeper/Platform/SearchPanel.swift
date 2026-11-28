@@ -481,6 +481,7 @@ final class SearchPanelController {
                           cancelName: { [weak self] in self?.resultActions.cancelName() },
                           reveal: { [weak self] in self?.resultActions.reveal($0) },
                           quickLook: { [weak self] in self?.toggleQuickLook() },
+                          dragOut: { [weak self] in self?.resultActions.draggedOut($0) },
                           processExisting: { [weak self] in
                               self?.hide()
                               self?.onProcessExisting()
@@ -509,6 +510,7 @@ final class SearchPanelController {
         preview.updateController()
         preview.reloadData()
         preview.orderFrontRegardless()  // Shotkeeper is not the active app
+        resultActions.quickLookOpened()
     }
 
     /// Quick Look asks the responder chain for a controller. While its own panel is key (the user clicked into it),

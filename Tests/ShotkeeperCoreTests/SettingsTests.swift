@@ -161,6 +161,7 @@ final class SettingsTests: XCTestCase {
         s.filenameDatePrefix = true
         s.searchShortcut = HotKeyShortcut(keyCode: KeyCode.k, modifiers: [.control, .option])
         s.subfolderRule = .byTypeThenSource
+        s.opensRecordedSince = Date(timeIntervalSince1970: 1_800_000_000)
         let everyPropertySet = s
 
         let properties = Mirror(reflecting: everyPropertySet).children.compactMap(\.label)
@@ -175,6 +176,26 @@ final class SettingsTests: XCTestCase {
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(Set(json.keys), Set(properties), "every property has a CodingKeys case")
         XCTAssertEqual(AppSettings.decode(data), everyPropertySet, "every property is read in init(from:)")
+    }
+
+    /// Clean-up ticket 04: a settings file from before `opensRecordedSince` decodes with it unset (and keeps the
+    /// rest); the first launch sets it once and later launches never move it; it survives a save and a load.
+    func testOpensRecordedSinceIsSetOnceAndDecodesFromOldFiles() throws {
+        let old = AppSettings.decode(Data(#"{"renameEnabled":false,"subfolderRule":"bySource"}"#.utf8))
+        XCTAssertNil(old.opensRecordedSince)
+        XCTAssertFalse(old.renameEnabled)
+        XCTAssertEqual(old.subfolderRule, .bySource)
+        XCTAssertNil(AppSettings.decode(Data(#"{"opensRecordedSince":"not a date"}"#.utf8)).opensRecordedSince)
+
+        var s = old
+        let first = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertTrue(s.startCountingOpens(at: first))
+        XCTAssertEqual(s.opensRecordedSince, first)
+        let reloaded = AppSettings.decode(try s.encoded())
+        XCTAssertEqual(reloaded.opensRecordedSince, first)
+        var later = reloaded
+        XCTAssertFalse(later.startCountingOpens(at: first.addingTimeInterval(86_400)), "never moved later")
+        XCTAssertEqual(later, reloaded)
     }
 
     func testRoundTrip() throws {
