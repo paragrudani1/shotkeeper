@@ -745,3 +745,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   `AppCoordinator.allowUploads` only if the question and `UserUploadRequests.generation` are unchanged since the press.
   New copy: "Analyze Again is off: the index is not open". A high-effort review started. In parallel, an agent is
   merging main (auto-update plus PR 46) into `t3/wave3`.
+- 2026-11-28: PR 47 review (high): fix first. The consent core is sound (exact `.asksFirst(request, generation)`
+  match, the card cleared before any check, grant + re-read + enqueue in one main-actor step). Blocker: with Full
+  Keyboard Access, Space reaches controls behind the card. Tab to ✎ and Space opens the editor, and the ↩ meant as Save
+  then sends Allow and grants uploads. Should-fixes: the app test copies `FileActions.analyzeAgain` instead of calling
+  it; the "is off" line is unreachable because readiness reports `.notConfigured` first. A fix agent started.
