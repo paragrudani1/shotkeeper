@@ -642,9 +642,15 @@ final class ScreenshotIndexTests: XCTestCase {
         let index = try ScreenshotIndex.inMemory()
         let changes = index.changes()
         let received = Locked(0)
-        let iterating = Task { for await _ in changes { received.mutate { $0 += 1 } } }
+        // The iterating task signals each change, so the test waits for the event rather than polling for 2 s of
+        // real time, which a CPU-starved worker could outlast (2026-11-28).
+        let (arrivals, arrived) = AsyncStream.makeStream(of: Void.self)
+        let iterating = Task { for await _ in changes { received.mutate { $0 += 1 }; arrived.yield() } }
         try index.save(.testRow("/a.png"))
-        for _ in 0..<2_000 where received.get == 0 { try await Task.sleep(nanoseconds: 1_000_000) }
+        _ = await awaitResult("the iterating task to receive the change", seconds: 60) {
+            for await _ in arrivals { return true }
+            return false
+        }
         XCTAssertEqual(received.get, 1, "the task is iterating")
         XCTAssertEqual(index.subscriberCount, 1)
 
