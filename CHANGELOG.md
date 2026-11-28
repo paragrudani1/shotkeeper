@@ -21,7 +21,8 @@ Sort Existing Screenshots…:
   Screenshots… in Settings first says how many files it will move, how many are already in place and how many it can't
   find, then sorts them by what Shotkeeper already knows about them. Nothing is uploaded and no file is renamed.
 - Files you moved or renamed yourself, and files you put back with Undo, are left alone. The menu shows "Sorting into
-  subfolders: N left" with Stop Sorting, and one toast at the end offers Undo All.
+  subfolders: N left" with Stop Sorting, and one toast at the end offers Undo All. The menu's Undo is off while the
+  sort runs and then takes back the whole sort.
 
 Edit name:
 
@@ -37,7 +38,8 @@ Analyze Again:
   with Undo keeps its name and place. A failed analysis leaves the screenshot as it was, and a rename or move can be
   undone.
 - If your current model's destination isn't allowed yet, Shotkeeper asks first in the search window. Nothing is sent
-  while Shotkeeper is paused or for a screenshot that matches an exclude rule. The text read from the image stays on
+  while Shotkeeper is paused (a request still waiting when you pause is dropped, not sent later) or for a screenshot
+  that matches an exclude rule. The text read from the image stays on
   your Mac.
 
 ## 0.2.0 (2026-11-28)

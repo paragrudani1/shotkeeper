@@ -565,6 +565,52 @@ not created twice.
   usable backend, so ⇧⌘E beeps as "not available". It should be renamed for what it checks now. Left alone here
   because it is an app-only change that needs another `macos-app` run.
 
+- 2026-11-28 (PR 48 final review, `31a4c8e`): **Analyze Again refuses while paused (story 50).** Before, the press
+  never checked Pause: the queue held the job and sent it after the Pause ended, with no second click; core's
+  refusal only covered a run inside the window. Now:
+  - At the press: core `AnalyzeAgainAvailability.paused(until:)` comes first, whatever the backend, from the queue's
+    status (either Pause in the menu, timed or until resumed) or the settings' pause window (set at the click, before
+    the queue's status arrives). The line is design §5.3's "Refused, paused" ("Not analyzed: Shotkeeper is paused
+    until 3:42 PM. Resume from the menu bar first.", "is paused." with no end time); ✦ stays enabled, as that row
+    says. Allow on a consent card opened before the Pause grants nothing and shows the same line.
+  - A job already waiting when the Pause starts: the spec says "refuse while Shotkeeper is paused" and decision 12
+    "refuses while paused", nothing about held jobs. Read as: a job that has not been sent when the Pause starts is
+    refused then, not sent after the Pause ends (Pause means "send nothing now", and sending later without a new
+    click is the surprise story 47 rules out for destination changes). `ProcessingQueue.pause(until:)` drops
+    `.reanalyze` jobs (`QueueJobEnd.droppedByPause`): waiting ones at once, one asked for while paused at once, a
+    running one before its next attempt (an attempt being sent finishes; it can't be called back). `.process` jobs
+    are held as before. The drop is reported in the same stream as the job states (`jobUpdates()`,
+    `QueueJobUpdate.ended`), so the tracker never sees the job vanish first and call it a failure; it reports
+    `.refused(.paused)`, shown as the line above (panel) or the error toast (panel hidden).
+- 2026-11-28 (PR 48 final review): **the menu's Undo is off while a sort runs.** It enabled from `canUndo` alone, so
+  mid-run ⌘Z undid the files moved so far while the run went on. Spec: "one Undo All"; design §4 shows only Stop
+  Sorting meanwhile. `MenuViewState.canUndo` is false while `sorting.progress != nil` (the row is drawn disabled and
+  ⌘Z skips it), and `FileActions.undoLast()` does nothing then. Chosen over "Undo stops the run first": that would be
+  a second, partial Undo Sort the design doesn't have.
+- 2026-11-28 (PR 48 final review): **`place` reverts a move it can't record.** It kept the move with a note, unlike
+  `rename` and `sortOne`, and Analyze Again places through it. Now an undo record that can't be written moves the
+  file back (no-replace) and counts as failed (note "kept name: undo record not written (…)"; Analyze Again reports
+  `.renameFailed` and keeps the row's title). Only if the move back fails too does the file stay where it went,
+  noted "undo record not written (…)", with the row following it. The rule "every move has an undo record or is
+  reverted" holds in `process`, `reanalyze`, `rename` and Sort Existing.
+- 2026-11-28 (PR 48 final review): **`SortReport.rowsNotUpdated` removed.** It was never shown or tested, and there
+  is nothing for the user to do about it (the row was checked just before the move; a concurrent Analyze Again's
+  conditional write follows the file). A sort failure whose move back also failed now names where the file is
+  (`finalURL`), not where it was.
+- 2026-11-28 (PR 48 final review): **subfolder rule Off: Analyze Again doesn't move a file out of a subfolder.** The
+  spec conflicts: step 8 applies "the pipeline's move rule with today's settings" (organized folder root), while
+  "Out of Scope" says nothing moves screenshots back out of subfolders when sorting is turned off, other than Undo.
+  Safer reading: with the rule Off, a file anywhere inside the organized folder is renamed in place
+  (`reanalysisDestination`). Files outside it still move into the organized folder as before. A watched folder
+  inside the organized folder counts as inside, so its files also stay (Analyze Again doesn't know the watched
+  folder); that is the no-move side.
+- 2026-11-28 (PR 48 final review): **Sort Existing skips a watched folder inside the organized folder.** The path
+  prefix filter took any `done` row below the organized folder, so with the watched folder inside it, files
+  processed there (moving off, or a failed move) would be sorted out of it, against "Out of Scope". Now
+  `sortPlan(settings:watchedFolder:)` (the app passes `FolderCapture.folderToWatch`) leaves out rows at any depth
+  inside the watched folder when it lies inside the organized folder. When the two are the same folder, every file
+  counts as the organized folder's (they can't be told apart).
+
 ## Spec stories against the code (ticket 10, 2026-11-28)
 Each story of `../specs/subfolders-and-retitle-2026-11.md` and the test or code that meets it (core tests unless
 marked "app"). A dated deviation is named where one applies. VoiceOver, focus and Finder behaviour are only checked
@@ -641,7 +687,11 @@ Analyze Again
     `SetupModelTests.testUserUploadRequestsAreInvalidatedWhenTheDestinationChanges`.
 48. `SearchAnalyzeAgainTests.testAvailabilityComesFromTheGate` (local is ready without consent),
     `testTheButtonsTooltipsAndHints` ("…on this Mac").
-49–50. `ReanalyzeTests.testMissingExcludedAndPausedAreRefusedWithoutAnUpload`, `testRefusalsSayWhyAndChangeNothing`.
+49–50. `ReanalyzeTests.testMissingExcludedAndPausedAreRefusedWithoutAnUpload`, `testRefusalsSayWhyAndChangeNothing`;
+  50 at the press and in the queue (PR 48 final review): `SearchAnalyzeAgainTests.testAPressWhilePausedRefuses…`,
+  `testAvailabilityIsPausedWhileShotkeeperIsPaused`, `testTheTrackerReportsAJobDroppedByAPauseAsRefusedPaused`,
+  `ProcessingQueueTests.testAPauseDropsWaitingReanalyzeJobsAndHoldsProcessJobs` and four more,
+  `CoordinatorTests.testAnalyzeAgainIsRefusedWhilePausedAndAJobDroppedByAPauseSaysSo`.
 51. `testQueueStatesShowOnTheLineAndTheRowAndAreAnnounced`, `ProcessingQueueTests.testJobStatesReportTheHoldReason`.
 52. `ProcessingQueueTests.testAFrontJobBehindFiftyWaitingJobsRunsNextAndStillTakesAToken`.
 53. `testAnalyzingAgainUpdatesTheRowAndRenamesTheFile`, `testAReanalysisIsPublishedAsAnUpdate`.
@@ -881,3 +931,9 @@ Deviation recorded above (2026-11-28, Parag: "just release"). Nothing below was 
   tests (twice: after the merge and after the spelling fix); `scripts/lint.sh` ok, no new `lint-allow`. Pushed to
   `t3/wave2` as a fast-forward; CI run 46189632922: `linux-core` and `macos-app` green. Its artifact has 266 PNGs;
   `menu-sorting-dark` shows Stop Sorting under Process Existing and Check for Updates… between About and Quit.
+- 2026-11-28 (PR 48 final review, `31a4c8e`): `SCRATCH=.build/linux-w2-final scripts/test-linux.sh` green, 843 tests;
+  `scripts/lint.sh` ok, no new `lint-allow`. Changed tests that used a Pause to keep `.reanalyze` jobs waiting now
+  keep the queue busy with a blocked `.process` job instead (a Pause drops them); the 429-after-Pause and
+  job-state-stream tests use a `.process` job. App tests added: `SortExistingAppTests.testTheMenusUndoIsOffWhileASortRuns`,
+  `CoordinatorTests.testAnalyzeAgainIsRefusedWhilePausedAndAJobDroppedByAPauseSaysSo` (compile only in CI,
+  `macos-app`).
