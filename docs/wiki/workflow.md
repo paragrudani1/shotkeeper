@@ -605,3 +605,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   environment and secrets via Parag's logged-in `gh`, and an encrypted backup in `~/ShotkeeperSecrets` for Parag to
   move later. Secrets are never printed or sent anywhere except GitHub secrets. **Release plan (chief of staff):** ship
   0.2.0 from main as soon as wave 1 and auto-update are in; waves 2 and 3 follow as 0.3.0 through auto-update.
+- 2026-11-28: **PR #39** (wave 1 final review fixes) opened against `t3/wave1-search`: README for wave 1, wiki lines
+  marked superseded, one `queuedByRunCondition` SQL fragment, domain-and-code errors in the measure script, and story 5
+  done (a midnight re-search while the panel is open). `docs/wiki/mac-checklist-wave1.md` has 33 items: 3 an agent
+  can check, 30 that need a person (now only a record, per Parag's preference). Next: merge #39, then wave 1 → main.
