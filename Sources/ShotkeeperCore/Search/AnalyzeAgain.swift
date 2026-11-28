@@ -24,21 +24,34 @@ public enum AnalyzeAgainAvailability: Equatable, Sendable {
     /// Set up but not allowed asks first, with the question Settings asks (`BackendGate.consentRequest(for:)`) and
     /// `generation` (`UserUploadRequests.generation` now), so an Allow after any backend, endpoint or grant change
     /// grants nothing (`SearchWindowState.allowConsent(current:)`).
+    ///
+    /// A custom endpoint whose URL was typed but has no identity (no http(s) scheme or no host, e.g.
+    /// "gpu-box.lan:8080") is `.endpointUnidentified` (design §5.3, "Not available, unidentified endpoint"). The gate
+    /// checks the URL first, so such settings read `.notConfigured("Custom endpoint URL is not set")`, never
+    /// `.needsConsent` (review of PR #47); an empty URL keeps the gate's reason ("needs a model").
     public init(settings: AppSettings, readiness: BackendReadiness, generation: Int) {
+        if readiness != .ready, Self.hasIncompleteEndpoint(settings) {
+            self = .endpointUnidentified
+            return
+        }
         switch readiness {
         case .ready:
             self = .available(AnalyzeAgainDestination(target: UploadTarget(settings: settings)))
         case .notConfigured:
             self = .unavailable(reason: BackendGate.reason(for: readiness) ?? "the model is not ready yet")
         case .needsConsent:
-            if UploadTarget(settings: settings) == .unidentifiedEndpoint {
-                self = .endpointUnidentified
-            } else if let request = BackendGate.consentRequest(for: settings) {
+            if let request = BackendGate.consentRequest(for: settings) {
                 self = .asksFirst(AnalyzeAgainConsent(request: request, generation: generation))
             } else {
                 self = .unavailable(reason: BackendGate.consentReason)  // nothing to name: not expected
             }
         }
+    }
+
+    /// The custom endpoint is selected and a URL was entered, but it names no endpoint that could be allowed.
+    static func hasIncompleteEndpoint(_ settings: AppSettings) -> Bool {
+        settings.backend == .customEndpoint && settings.customEndpointURL != nil
+            && UploadTarget(settings: settings) == .unidentifiedEndpoint
     }
 }
 
@@ -503,9 +516,11 @@ extension SearchWindowState {
                                   accessibilityHint: yours ? hint + ". Your name is kept." : hint)
     }
 
-    /// ✦ or ⇧⌘E on the selected row. Ignored while a picker or the name editor is open (`SearchPanelController`
-    /// doesn't call it then). The app sets `analyzeAgainAvailability` from the coordinator right before (the
-    /// `ConsentRequest` and generation captured at the press).
+    /// ✦ or ⇧⌘E on the selected row. ⇧⌘E is not sent while a picker or the name editor has the keyboard
+    /// (`SearchPanelController` routes keys there first); a click on ✦ while either is open closes it before the card
+    /// opens. While the card is open, or the row's job is queued or running, nothing happens (`.alreadyQueued`). The
+    /// app sets `analyzeAgainAvailability` from the coordinator right before (the `ConsentRequest` and generation
+    /// captured at the press).
     public mutating func pressAnalyzeAgain() -> AnalyzeAgainPress {
         guard let selected else { return .noSelection }
         if analyzeAgainJobs[selected.id] != nil || consentCard != nil { return .alreadyQueued }
@@ -643,10 +658,10 @@ extension SearchWindowState {
 
     // MARK: Undo on a not-saved line
 
-    /// "Undo" on the selected row's not-saved line: what to undo. Nil unless that line offers this Undo. The button
-    /// leaves the line at once, so a second click undoes nothing.
+    /// "Undo" on the selected row's not-saved line: what to undo. Nil unless that line offers this Undo, and while the
+    /// consent card is open. The button leaves the line at once, so a second click undoes nothing.
     public mutating func undoFromStatusLine(_ recordID: UUID) -> AnalyzeAgainUndo? {
-        guard let selected, var line = statusLines[selected.id], line.button?.action == .undo(recordID) else { return nil }
+        guard consentCard == nil, let selected, var line = statusLines[selected.id], line.button?.action == .undo(recordID) else { return nil }
         line.button = nil
         statusLines[selected.id] = line
         return AnalyzeAgainUndo(rowID: selected.id, recordID: recordID)
@@ -672,12 +687,16 @@ extension SearchWindowState {
         return line.text
     }
 
+    /// "Fix Settings…" on a status line: whether Settings › Model opens. False while the consent card is open: no
+    /// control behind the card acts (review of PR #47).
+    public var fixSettingsFromStatusLine: Bool { consentCard == nil }
+
     // MARK: Use This Name
 
     /// "Use This Name" on the selected row's line: what to rename. Nil when the selection is not on a row with that
-    /// suggestion, or its save is already running.
+    /// suggestion, when its save is already running, or while the consent card is open.
     public mutating func useSuggestedName(_ title: String) -> SuggestedNameCommit? {
-        guard let selected, !suggestedNameSaves.contains(selected.id),
+        guard consentCard == nil, let selected, !suggestedNameSaves.contains(selected.id),
               statusLines[selected.id]?.button?.action == .useSuggestedName(title) else { return nil }
         suggestedNameSaves.insert(selected.id)
         return SuggestedNameCommit(rowID: selected.id, title: title)

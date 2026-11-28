@@ -275,7 +275,7 @@ final class SearchResultActions {
     func statusLineButton(_ action: SearchStatusLineAction) {
         switch action {
         case .useSuggestedName(let title): useSuggestion(title)
-        case .fixSettings: fixSettings()
+        case .fixSettings: if model.state.fixSettingsFromStatusLine { fixSettings() }  // not behind the consent card
         case .undo(let recordID): undoNotSaved(recordID)
         }
     }

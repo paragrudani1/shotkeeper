@@ -242,7 +242,8 @@ struct PanelIconButtonStyle: ButtonStyle {
         let looksDisabled: Bool
         let looksPressed: Bool
         @Environment(\.isEnabled) private var enabled
-        private var isEnabled: Bool { enabled && !looksDisabled }
+        /// ✦ drawn pressed stays drawn enabled while the controls behind the consent card are disabled (`SearchView`).
+        private var isEnabled: Bool { (enabled || looksPressed) && !looksDisabled }
         @State private var hovering = false
 
         var body: some View {

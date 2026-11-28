@@ -214,7 +214,9 @@ extension Fixtures {
         settings.customEndpointURL = URL(string: "http://gpu-box.lan:8080/v1")
         settings.customModelName = "inkling-2-mini"
         settings.uploadGrants = []
-        return AnalyzeAgainAvailability(settings: settings, readiness: .needsConsent, generation: 0)
+        // The real gate's answer (a saved token for Cloudflare): set up, not allowed.
+        let readiness = BackendGate.readiness(settings: settings, hasClairicToken: true)
+        return AnalyzeAgainAvailability(settings: settings, readiness: readiness, generation: 0)
     }
 
     static func searchAnalyze(_ stage: AnalyzeSnapshot) -> some View {

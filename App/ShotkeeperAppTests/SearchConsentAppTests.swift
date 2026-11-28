@@ -4,23 +4,44 @@ import XCTest
 @testable import Shotkeeper
 
 /// Analyze Again asks first (wave 2 ticket 09) in the panel, with the real coordinator: the card opens for a
-/// destination with no grant, ↩ grants through Settings' path (`AppCoordinator.allowUploads`) and a request can then
-/// be issued, a settings change while the card is open grants nothing, Esc and hiding cancel, and typing goes nowhere.
-/// The rules are core's (`SearchConsentCardTests`). The test coordinator has no queue, so the enqueue step is
-/// replaced by a probe that issues the request as `FileActions.analyzeAgain` does and records it.
+/// destination with no grant, ↩ grants through Settings' path (`AppCoordinator.allowUploads`) and the real
+/// `FileActions.analyzeAgain` then issues the request and enqueues the job, a settings change while the card is open
+/// grants nothing, Esc and hiding cancel, and typing goes nowhere. The rules are core's (`SearchConsentCardTests`).
+/// Only the queue is the test's (`RecordingHost`): its handler records the job instead of analyzing, so nothing is
+/// sent anywhere.
 @MainActor
 final class SearchConsentAppTests: TempDirectoryTestCase {
     private var coordinator: AppCoordinator!
     private var controller: SearchPanelController!
+    private var host: RecordingHost!
     private var announced: [String] = []
     private var beeps = 0
-    /// Rows the probe enqueued, each with the request issued for it at that moment.
-    private var enqueued: [(Int64, UserUploadRequest)] = []
+    /// What the test queue's handler received: each job with the request it carried.
+    private let handled = LockedValue<[(QueueJob, UserUploadRequest?)]>([])
 
     private var model: SearchViewModel { controller.model }
     private var index: ScreenshotIndex { coordinator.index! }
 
     private let endpoint = URL(string: "http://gpu-box.lan:8080/v1")!
+
+    /// The coordinator as `FileActions.analyzeAgain` sees it (`AnalyzeAgainHost`), except the queue: settings,
+    /// readiness, user requests and the tracker are the coordinator's own.
+    @MainActor
+    private final class RecordingHost: AnalyzeAgainHost {
+        unowned let coordinator: AppCoordinator
+        let queue: ProcessingQueue?
+
+        init(coordinator: AppCoordinator, queue: ProcessingQueue) {
+            self.coordinator = coordinator
+            self.queue = queue
+        }
+
+        var settings: AppSettings { coordinator.settings }
+        var readiness: BackendReadiness { coordinator.readiness }
+        var userUploadRequests: UserUploadRequests { coordinator.userUploadRequests }
+        func analyzeAgainEnqueued(_ rowID: Int64) { coordinator.analyzeAgainEnqueued(rowID) }
+        func analyzeAgainNotEnqueued(_ rowID: Int64) { coordinator.analyzeAgainNotEnqueued(rowID) }
+    }
 
     private func start() throws {
         coordinator = .forTesting(in: directory)
@@ -30,21 +51,21 @@ final class SearchConsentAppTests: TempDirectoryTestCase {
         }, sources: { try index.sources() }))
         controller.resultActions.announce = { [unowned self] in self.announced.append($0) }
         controller.beep = { [unowned self] in self.beeps += 1 }
-        // As the app delegate wires it (`ShotkeeperApp`), except the queue.
+        let handled = handled
+        host = RecordingHost(coordinator: coordinator, queue: ProcessingQueue(jobHandler: { job, request in
+            handled.withValue { $0.append((job, request)) }
+        }))
+        coordinator.fileActions.analyzeAgainHost = host
+        // As the app delegate wires it (`ShotkeeperApp`).
         controller.resultActions.analyzeAgainAvailability = { [unowned self] in self.coordinator.analyzeAgainAvailability }
+        controller.resultActions.enqueueAnalyzeAgain = { [unowned self] rowID in
+            self.coordinator.fileActions.analyzeAgain(rowID: rowID)
+        }
         controller.resultActions.grantConsent = { [unowned self] request in
             self.coordinator.allowUploads(to: request.destination, endpoint: request.endpoint,
                                           openRouterModel: request.openRouterModel)
         }
-        controller.resultActions.enqueueAnalyzeAgain = { [unowned self] rowID in
-            guard self.coordinator.readiness == .ready else { return BackendGate.consentReason }
-            let requests = self.coordinator.userUploadRequests
-            guard let request = requests.request(forSelectedIn: self.coordinator.settings, madeIn: requests.generation) else {
-                return BackendGate.consentReason
-            }
-            self.enqueued.append((rowID, request))
-            return nil
-        }
+        coordinator.onAnalyzeAgainJobs = { [unowned self] jobs in self.controller.resultActions.analyzeAgainJobsChanged(jobs) }
         // A custom endpoint, set up (no token needed) but not allowed.
         coordinator.updateSettings {
             $0.backend = .customEndpoint
@@ -58,8 +79,12 @@ final class SearchConsentAppTests: TempDirectoryTestCase {
     private func close() {
         controller.hide()
         controller = nil
+        host = nil
         coordinator = nil
     }
+
+    /// The jobs the test queue received so far (it runs them at once and records them).
+    private var enqueued: [(QueueJob, UserUploadRequest?)] { handled.value }
 
     @discardableResult
     private func screenshot(_ name: String) throws -> URL {
@@ -98,12 +123,17 @@ final class SearchConsentAppTests: TempDirectoryTestCase {
         XCTAssertEqual(grant.destination, .customEndpoint)
         XCTAssertEqual(grant.endpoint, CustomEndpointIdentity(url: endpoint))
         XCTAssertEqual(coordinator.readiness, .ready)
-        XCTAssertEqual(enqueued.map { $0.0 }, [rowID])
-        XCTAssertNotNil(coordinator.userUploadRequests.authorization(for: enqueued.first?.1),
-                        "issued with the generation after the grant")
+        // `FileActions.analyzeAgain` passed its checks and told the coordinator: its tracker and the panel show the job.
+        XCTAssertEqual(coordinator.analyzeAgain.jobs[rowID], .queued)
         XCTAssertEqual(model.state.analyzeAgainJobs[rowID], .queued)
         XCTAssertEqual(model.state.statusLine?.text, "Waiting to analyze…")
         XCTAssertEqual(announced.last, "Waiting to analyze")
+        // The queue got the job with a request issued in the generation after the grant.
+        let queued = await waitUntil { self.enqueued.count == 1 }
+        XCTAssertTrue(queued, "the queue received the job")
+        XCTAssertEqual(enqueued.first?.0, .reanalyze(rowID: rowID))
+        XCTAssertNotNil(coordinator.userUploadRequests.authorization(for: enqueued.first?.1),
+                        "issued with the generation after the grant")
         XCTAssertTrue(controller.isVisible)
     }
 
@@ -145,6 +175,12 @@ final class SearchConsentAppTests: TempDirectoryTestCase {
         XCTAssertEqual(controller.panel.commandKeyHandler?(paste), true, "⌘V is ignored too")
         XCTAssertTrue(controller.handle(.chip(.code)), "consumed")
         XCTAssertEqual(model.state.chip, .all)
+        // ✎ and the pills behind the card (Full Keyboard Access + Space) do nothing (review of PR #47).
+        XCTAssertFalse(controller.resultActions.editName())
+        XCTAssertFalse(model.state.isEditingName)
+        XCTAssertFalse(model.toggleSourcePicker())
+        model.toggleDatePicker()
+        XCTAssertFalse(model.state.isPickerOpen)
         XCTAssertNotNil(model.state.consentCard, "still asking")
 
         XCTAssertTrue(controller.handle(.close))
@@ -160,19 +196,37 @@ final class SearchConsentAppTests: TempDirectoryTestCase {
         XCTAssertTrue(enqueued.isEmpty)
     }
 
-    /// An endpoint without an identity: off, with the reason, and a beep for ⇧⌘E; never asked.
-    func testAnUnidentifiedEndpointIsOffAndExplainsItself() async throws {
+    /// A custom endpoint URL that names no endpoint ("gpu-box.lan:8080", no scheme): the real gate reads
+    /// `.notConfigured`, and Analyze Again is off with design §5.3's line and a beep for ⇧⌘E; never asked.
+    func testAnIncompleteEndpointURLIsOffAndExplainsItself() async throws {
         try start()
         defer { close() }
         try screenshot("Settings window dialog")
-        let unidentified = AnalyzeAgainAvailability.endpointUnidentified
-        controller.resultActions.analyzeAgainAvailability = { unidentified }
+        coordinator.updateSettings { $0.customEndpointURL = URL(string: "gpu-box.lan:8080") }
+        XCTAssertEqual(coordinator.readiness, .notConfigured("Custom endpoint URL is not set"))
+        XCTAssertEqual(coordinator.analyzeAgainAvailability, .endpointUnidentified)
         await showPanel()
 
         XCTAssertTrue(controller.handle(.analyzeAgain))
         XCTAssertEqual(beeps, 1)
         XCTAssertNil(model.state.consentCard)
-        XCTAssertEqual(model.state.statusLine?.lead, "Analyze Again is off:")
+        XCTAssertEqual(model.state.statusLine, .analyzeAgainEndpointUnidentified)
+        XCTAssertTrue(coordinator.settings.uploadGrants.isEmpty)
+        XCTAssertTrue(enqueued.isEmpty)
+    }
+
+    /// No URL at all: the gate's reason, "Analyze Again needs a model: Custom endpoint URL is not set."
+    func testAMissingEndpointURLNeedsAModel() async throws {
+        try start()
+        defer { close() }
+        try screenshot("Settings window dialog")
+        coordinator.updateSettings { $0.customEndpointURL = nil }
+        await showPanel()
+
+        XCTAssertTrue(controller.handle(.analyzeAgain))
+        XCTAssertEqual(beeps, 1)
+        XCTAssertNil(model.state.consentCard)
+        XCTAssertEqual(model.state.statusLine?.text, "Analyze Again needs a model: Custom endpoint URL is not set.")
         XCTAssertTrue(enqueued.isEmpty)
     }
 }
