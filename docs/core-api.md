@@ -142,7 +142,7 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     left, as Vision reports it).
   - `TextRecognitionRunner` (actor): `start()` reads the rows still `pending`, then each row that becomes `pending`
     (index `changes()`), one at a time, newest first, at utility priority; `stop()` (quit) starts no new row.
-    `drain()` reads until none is left. Missing file → `.failed` "file missing" (`fileMissingReason`); a recognizer
+    `drain()` (internal, for tests) reads until none is left. Missing file → `.failed` "file missing" (`fileMissingReason`); a recognizer
     error → `.failed` "could not read the text (<domain> <code>)", never its description. Writes go through
     `setRecognizedText`, so a row whose content changed, or that was renamed or moved back by Undo, during the read is
     read again (at its new path). A write that throws ends the pass; the row stays `pending` until the next change or
@@ -266,7 +266,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `accessibilityLabel`/`Hint`; nil hides it; a never-read row shows `.copyText`); late-copy rule:
     `requestCopyText(pasteboardChangeCount:)` remembers a `.wait` or `.readFirst` as `waitingTextCopy` (only the last counts; moving the selection, a new query or hiding drops it), then after
     each refresh `resolveWaitingTextCopy(pasteboardChangeCount:) -> LateTextCopy?` (`.waiting`, `.dropped`,
-    `.perform(outcome)`). `SearchKeyMap`: ⇧⌘C (`.copyText`, trigger `.shiftCommand("c")`).
+    `.perform(outcome)`); `cancelWaitingTextCopy(id:)` drops a copy waiting for row `id` when its read will not happen
+    (the request threw, or the runner did not queue the row); a copy waiting for another row is kept. `SearchKeyMap`: ⇧⌘C (`.copyText`, trigger `.shiftCommand("c")`).
   - Edit name (wave 2 ticket 07, 2026-11-28, `Search/NameEditor.swift`): `SearchWindowState.nameEditor:
     NameEditorState?` (`rowID`, `path`, `text`, `problem`, `isSaving`), `editingText`, `isEditingName`,
     `beginEditing()` (false without a selection or with a picker open), `setEditingText(_:)`, `cancelEdit()`,
@@ -281,9 +282,11 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `SearchResultItem.metadata(time:organizedFolder:)` (`SearchMetadataRow.help`, `accessibilityLabel`).
     `SearchKeyMap`: ⌘E (`.editName`), ⇧⌘E (`.analyzeAgain`, ticket 08).
   - `SearchKeyMap` (added 2026-11-28): the search window's key table. `bindings` (`SearchKeyBinding`: a `SearchKeyTrigger`
-    `.plain(keyCode:)` or `.command(Character)` → a `SearchKey`: up, down, open, close, space, copyImage, reveal,
-    quickLook, `chip(_)`), `plain(keyCode:modifiers:)` (no ⌘⌥⌃⇧), `command(keyCode:modifiers:characters:)` (typed ASCII
+    `.plain(keyCode:)`, `.command(Character)` or `.shiftCommand(Character)` (⇧⌘ plus a letter; ⇧⌘C and ⇧⌘E are bound) → a
+    `SearchKey`: up, down, open, close, space, copyImage, reveal, quickLook, `chip(_)`, dateFilter (⌘D), sourceFilter
+    (⌘S), deleteBackward, copyText (⇧⌘C), editName (⌘E), analyzeAgain (⇧⌘E)), `plain(keyCode:modifiers:)` (no ⌘⌥⌃⇧), `command(keyCode:modifiers:characters:)` (typed ASCII
     letter/digit, else the ANSI physical key via `physicalCharacter(_:)`), `commandShortcutText(for:)` ("⌘C"),
+    `shortcutHint(for:)` (" (⌘D)", the tooltip ending, built from `bindings`),
     `reservedCommandCharacters` (A V X Z H M Q stay free). `SearchKeyMapTests` fail when two actions share a key. The app
     only translates `NSEvent`s (`SearchPanel.swift`) and performs the action (`SearchPanelController.handle`).
 - **Setup/** (first-run setup; the app renders it)

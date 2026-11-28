@@ -10,8 +10,10 @@ import Vision
 ///   https://developer.apple.com/documentation/vision/vnrecognizetextrequest
 ///   https://developer.apple.com/documentation/vision/recognizing-text-in-images
 /// - Vision runs on the device: "all of Vision's processing happens on the user's device" [V3] [WV19].
-/// - One code path on every supported macOS: not the macOS 15 `RecognizeTextRequest` [V2] [WV24], so results don't
-///   differ by OS. Revision 3 and `automaticallyDetectsLanguage` need macOS 13 [V1]; the app targets 14.
+/// - `VNRecognizeTextRequest`, not the macOS 15 `RecognizeTextRequest` [V2] [WV24], even though the app now targets
+///   macOS 15: `scripts/measure-vision.swift` uses this request, and it produced the measured settings
+///   (docs/research/vision-ocr-settings.md), so the app's results stay identical to the measured ones. Revision 3 and
+///   `automaticallyDetectsLanguage` need macOS 13 [V1].
 ///
 /// Privacy: the recognized lines are only returned to `TextRecognitionRunner`, never logged. Errors are Vision's
 /// own (`TextRecognitionRunner` stores only their domain and code).

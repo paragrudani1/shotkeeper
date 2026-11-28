@@ -91,7 +91,7 @@ public actor TextRecognitionRunner {
     /// called or a write throws. Returns at once when a pass is already running (that pass looks for the next row after
     /// each one, so it also reads rows queued meanwhile). A refused write (hash or path changed) goes on: the next row is
     /// that one again, re-read.
-    public func drain() async {
+    func drain() async {
         guard !isDraining else { return }
         isDraining = true
         defer { isDraining = false }

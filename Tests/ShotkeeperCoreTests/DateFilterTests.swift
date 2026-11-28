@@ -32,6 +32,18 @@ final class DateFilterTests: XCTestCase {
                        days("2026-10-23T00:00:00Z", "2026-11-22T00:00:00Z"), "today plus the 29 days before it")
     }
 
+    func testTheNextDayStartsAtLocalMidnight() {
+        XCTAssertEqual(CalendarDay.nextDayStart(after: at("2026-11-21T23:59:30Z"), calendar: utc), at("2026-11-22T00:00:00Z"))
+        XCTAssertEqual(CalendarDay.nextDayStart(after: at("2026-11-22T00:00:00Z"), calendar: utc), at("2026-11-23T00:00:00Z"),
+                       "at midnight the new day has begun; the next change is a day later")
+        // 23:00 UTC is already the 22nd in Berlin (UTC+1), so its next day starts at 23:00 UTC on the 22nd.
+        XCTAssertEqual(CalendarDay.nextDayStart(after: at("2026-11-21T23:00:00Z"), calendar: calendar("Europe/Berlin")),
+                       at("2026-11-22T23:00:00Z"))
+        // Clocks go forward at 02:00 on 2026-03-29 in Berlin: that day is 23 hours long.
+        XCTAssertEqual(CalendarDay.nextDayStart(after: at("2026-03-29T10:00:00Z"), calendar: calendar("Europe/Berlin")),
+                       at("2026-03-29T22:00:00Z"))
+    }
+
     func testDayEdges() {
         let today = DateFilter.today.interval(now: now, calendar: utc)
         XCTAssertTrue(today.contains(at("2026-11-21T00:00:00Z")), "midnight belongs to the new day")
