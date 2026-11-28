@@ -880,3 +880,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   that day passed. I re-ran PR 52's macos-app to unblock 0.3.0, and started a high-effort root-cause agent (candidate
   causes: v4 actions forced onto Node 24; download by name instead of artifact id). Lesson: merge-if-green covers PRs,
   but nothing watches main's push runs. Check main's CI after every merge.
+- 2026-11-29: PR 53's re-run (46199183050, attempt 2) failed a different test:
+  `SearchDateFilterAppTests.testAnOpenPanelSearchesAgainAtLocalMidnight` (expected 23:00:01, got 22:59:30, at about
+  23:15 UTC). That looks clock-dependent. I re-ran it again and started a fix agent (PR into main) to make it
+  deterministic, or to fix the app if the midnight re-search is really wrong.
