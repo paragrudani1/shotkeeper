@@ -492,3 +492,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: **PR #33 merged into `t3/wave3`** (`5187852`; wave 3 02, `FindScreenshotsRequest`). The review found
   no should-fix items: results match the search window, the +20 lookahead edge is tested, and the request maps cleanly
   onto the frozen identifiers. Wave 3 ticket 03 (the Find Screenshots action) started.
+- 2026-11-28: PR #18 fixes pushed (`f97143c`): `setRecognizedText(…ifPath:)` refuses a write after a rename or Undo,
+  and the row is read again at its new path; a throwing write ends the pass instead of looping; stored text stays at
+  or under 100,000 characters including the marker; a fractional height never reads the image header. Each bug was
+  mutation-checked. 559 Linux tests pass. It merges once `macos-app` is green.
