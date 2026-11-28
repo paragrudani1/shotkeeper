@@ -624,3 +624,14 @@ Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration bran
 - 2026-11-28: the consolidated real-Mac checklist for wave 1 is [mac-checklist-wave1](mac-checklist-wave1.md).
 - 2026-11-28: README describes wave 1. It makes no claim that macOS Spotlight finds text inside screenshots: that
   check is still pending.
+- 2026-11-28: **`testAnOpenPanelSearchesAgainAtLocalMidnight` failed once in CI (run 46199183050, attempt 2): a race
+  in the test, not the time of day.** The clock, the calendar and the midnight wait all came from the injected values;
+  the failure at 23:15 UTC (00:15 in Berlin, the test's zone) was a coincidence. The fake sleep returned at once, so
+  the panel's opening search (22:59:30) and the midnight search (23:00:01) ran on two threads at the same time.
+  The stub recorded them in the order they finished, and the test read `.last`. The app was right: the opening
+  search was cancelled and its answer never shown. The fake midnight wait now ends only after the opening search has
+  run, and the test checks both searches in order. `testAnOpeningSearchThatFinishesAfterTheMidnightSearchIsNotShown`
+  forces the order that failed and checks the stale answer is not shown. Core:
+  `testJustBeforeAndJustAfterLocalMidnightInAnyTimeZone` (6 zones from UTC−11 to UTC+14, a day after a DST change,
+  New Year). Wave 3's `FindScreenshotsRequest` takes `now` and `calendar` as parameters, and its tests fix both; the
+  intent passes `Date()` and `.current` when the action runs, which is correct for a one-shot action.

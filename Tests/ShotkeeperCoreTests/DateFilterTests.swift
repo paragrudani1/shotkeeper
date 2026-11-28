@@ -44,6 +44,30 @@ final class DateFilterTests: XCTestCase {
                        at("2026-03-29T22:00:00Z"))
     }
 
+    /// The open panel's midnight search (spec story 5) at 30 s before and 1 s after local midnight, in zones on both
+    /// sides of UTC and on a daylight-saving day: the wait ends at midnight, and "today" before and after it are the
+    /// two days that meet there. Only the given clock and calendar decide; the machine's clock and zone do not.
+    func testJustBeforeAndJustAfterLocalMidnightInAnyTimeZone() {
+        let zones = ["UTC", "Europe/Berlin", "America/Los_Angeles", "Asia/Kolkata", "Pacific/Kiritimati", "Pacific/Pago_Pago"]
+        for zone in zones {
+            let local = calendar(zone)
+            for day in [CalendarDay(year: 2026, month: 11, day: 29), CalendarDay(year: 2026, month: 3, day: 30),
+                        CalendarDay(year: 2027, month: 1, day: 1)] {
+                let midnight = day.start(in: local)
+                let before = midnight.addingTimeInterval(-30), after = midnight.addingTimeInterval(1)
+                XCTAssertEqual(CalendarDay.nextDayStart(after: before, calendar: local), midnight, "\(zone) \(day)")
+                XCTAssertEqual(CalendarDay.nextDayStart(after: before, calendar: local).timeIntervalSince(before), 30,
+                               "the panel waits 30 s, \(zone) \(day)")
+                XCTAssertEqual(DateFilter.today.interval(now: before, calendar: local).upperBound, midnight,
+                               "before midnight today ends there, \(zone) \(day)")
+                XCTAssertEqual(DateFilter.today.interval(now: after, calendar: local).lowerBound, midnight,
+                               "after midnight today starts there, \(zone) \(day)")
+                XCTAssertEqual(DateFilter.yesterday.interval(now: after, calendar: local),
+                               DateFilter.today.interval(now: before, calendar: local), "\(zone) \(day)")
+            }
+        }
+    }
+
     func testDayEdges() {
         let today = DateFilter.today.interval(now: now, calendar: utc)
         XCTAssertTrue(today.contains(at("2026-11-21T00:00:00Z")), "midnight belongs to the new day")
