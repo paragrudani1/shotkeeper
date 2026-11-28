@@ -198,9 +198,11 @@ deviations go here. Ticket 02 created this page; later tickets append dated line
   (`appkit-gotchas.md`, 2026-11-21: re-activate the recorded app if `NSApp.isActive`). `FrontAppTracker` (started in
   `AppDelegate.init`) remembers the last other app from `NSWorkspace.didActivateApplicationNotification`, and only
   this action passes it as `show(returningFocusTo:)`'s fallback; ⌥⌘S and the menu pass none, so their behaviour is
-  unchanged (with Settings open, Esc after ⌥⌘S still leaves Settings in front). Known gaps: after the action launched
-  the app there is no earlier app (nil, as before), and with a Shotkeeper window in front the action's Esc goes to the
-  last other app. The real-Mac check confirms Esc returns the keyboard.
+  unchanged (with Settings open, Esc after ⌥⌘S still leaves Settings in front). Known gaps: with a Shotkeeper window in
+  front the action's Esc goes to the last other app. *Corrected 2026-11-28 (review of PR #38):* after the action
+  launched the app, `start()` in `AppDelegate.init` probably recorded the user's app already, so that case is likely not
+  a gap; the real-Mac check records it ("Esc after a cold launch by `SK Search` returns the keyboard to Terminal or
+  Shortcuts"). The real-Mac check confirms Esc returns the keyboard.
 - 2026-11-28: **logs: timings only.** Category `shortcuts`: "Search in Shotkeeper started N ms after launch, M ms
   after launch finished" (or "before"). Not the text, nor whether there was any.
 - 2026-11-28: **no new snapshots** (tickets README): the existing panel and states. App test

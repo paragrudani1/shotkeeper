@@ -3,8 +3,9 @@ import AppKit
 /// The last other app that became active, for "Search in Shotkeeper": the system activates Shotkeeper before the
 /// action runs (`openAppWhenRun`), so when the panel opens, the app the user was in is no longer
 /// `NSWorkspace.frontmostApplication`. The panel gives the keyboard back to this app on dismiss, as it does after ⌥⌘S
-/// (`docs/wiki/appkit-gotchas.md`). Started in `AppDelegate.init`, before an intent can run; on a launch made by the
-/// action itself it has seen no other app yet and returns nil (the panel then behaves as before this tracker).
+/// (`docs/wiki/appkit-gotchas.md`). Started in `AppDelegate.init`, before an intent can run. On a launch made by the
+/// action itself, `start()` records the frontmost app at that moment, probably still the user's app (Shotkeeper is
+/// usually not active yet); the real-Mac check records what actually happens (review of PR #38).
 @MainActor
 final class FrontAppTracker {
     private(set) var lastOtherApp: NSRunningApplication?
