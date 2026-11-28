@@ -7,7 +7,8 @@ import ShotkeeperCore
 ///
 /// The coordinator is the wiring point; behaviour that grows with features lives in its parts:
 /// - `capture` (`FolderCapture`): the watched folder and Process Existing.
-/// - `fileActions` (`FileActions`): undo and rename of processed files; re-sort, Bin and re-analyse go there.
+/// - `fileActions` (`FileActions`): undo and rename of processed files, "Sort Existing Screenshots…"
+///   (`fileActions.sorting`); Bin and re-analyze go there.
 /// - `textRunner` (core `TextRecognitionRunner` with `VisionTextRecognizer`): reads the text of analysed screenshots.
 /// - `existingText` (`ExistingTextReading`): "Read Text in Existing Screenshots…" and "Stop Reading Text".
 /// - Test Connection is in `ConnectionTest.swift`.
@@ -40,9 +41,12 @@ final class AppCoordinator {
     private var message = ExpiringMessage()
     /// Whether the chosen backend may analyze screenshots now. Updated on every settings or secret change.
     private(set) var readiness: BackendReadiness = .notConfigured("Starting")
-    /// The menu's "Recent" rows (last 5 processed), the "Undo: <title>" target and the index count.
+    /// The menu's "Recent" rows (last 5 processed), the Undo target and the index count.
     private(set) var recentItems: [RecentItem] = []
-    private(set) var undoCandidate: UndoRecord?
+    /// What the menu's Undo takes back: the newest record, or the whole last sort (`UndoAction.isBatch`).
+    private(set) var undoAction: UndoAction?
+    /// The newest undoable record ("Undo: <title>").
+    var undoCandidate: UndoRecord? { undoAction?.records.last }
     private(set) var indexedCount: Int?
     /// Bumped after each rename; the menu bar icon pulses when it changes.
     private(set) var renamePulse = 0
@@ -527,9 +531,12 @@ final class AppCoordinator {
         }
     }
 
-    /// Shows `content`, or with rename toasts off, a restored file's line as the menu message.
+    /// Shows `content`, or with rename toasts off, a restored file's line as the menu message. A sort's toasts and
+    /// errors show either way (`ToastContent.showsWhenRenameToastsAreOff`).
     func showToast(_ content: ToastContent) {
-        if settings.showRenameToast { onToast?(content) } else if case .restored(let restored) = content {
+        if settings.showRenameToast || content.showsWhenRenameToastsAreOff {
+            onToast?(content)
+        } else if case .restored(let restored) = content {
             lastMessage = "\(restored.label): \(restored.title)"
         }
     }
@@ -543,7 +550,7 @@ final class AppCoordinator {
         guard let index else { return }
         recentItems = RecentItems.make(from: (try? index.recentProcessed(limit: RecentItems.limit)) ?? [])
         indexedCount = (try? index.stats())?.done
-        undoCandidate = processor?.lastUndoable()
+        undoAction = processor?.lastUndoAction()
         existingText.refreshCount()
     }
 

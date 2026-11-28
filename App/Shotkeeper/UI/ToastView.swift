@@ -146,7 +146,9 @@ struct ToastView: View {
                         Text(toast.title).font(.system(size: 14, weight: .semibold)).lineLimit(2)
                             .padding(.trailing, 22)
                         if let subline = toast.subline {
-                            Text(subline).font(.system(size: 11)).foregroundStyle(Brand.secondaryText).lineLimit(1)
+                            // Two lines: a stopped sort can say "Stopped, 120 left where they are · 3 could not be moved".
+                            Text(subline).font(.system(size: 11)).foregroundStyle(Brand.secondaryText).lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Spacer(minLength: 0)
@@ -155,7 +157,7 @@ struct ToastView: View {
                     Spacer(minLength: 0)
                     if toast.canUndo {
                         Button(toast.undoTitle, action: actions.undo).buttonStyle(PanelSecondaryButtonStyle())
-                            .help("Restore the original names")
+                            .help(toast.undoHelp)
                     }
                     Button(toast.primaryTitle, action: actions.viewInSearch).buttonStyle(BrandPrimaryButtonStyle())
                         .help("Open Search")

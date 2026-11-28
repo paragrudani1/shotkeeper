@@ -210,6 +210,97 @@ not created twice.
   another process could swap a checked folder for a link before the move. Closing it needs directory-descriptor calls
   (`openat`, `renameatx_np`). The move stays no-replace, so nothing is overwritten. Only a process running as the user
   could do it, and that process could move the file anyway.
+- 2026-11-28 (`ae27c87`, ticket 05): **Sort Existing in core: `ScreenshotProcessor+Sort.swift`.** `sortPlan(settings:)`
+  reads `done`, not restored rows whose path is inside the organized folder (any depth), counts **missing** (no file
+  at the path) and **in place** (parent folder = rule folder), and plans the rest. The rule folder comes from 04's
+  helper, split so it takes a stored type and source: `destination(contentType:source:settings:facets:folderNames:)`
+  (`destination(for:settings:)` calls it), with `index.sources()` and each folder listing read once per plan. A
+  `done` row without a type counts as Other. Rule Off or moving off gives an empty plan: moving files back out of
+  subfolders is out of scope. Tests: `SortExistingTests` (plan counts, Off, folder reuse in another spelling).
+- 2026-11-28 (`ae27c87`): **the run.** Per file: the file must be at the planned path **and** its row (by id) still
+  there, `done` and not restored, else it is skipped as missing (a Finder rename, a delete, an Undo or Analyze Again
+  meanwhile). Then `makeSubfolder` (04's, now internal: one level at a time, never through a link), `organize(url,
+  stem: nil, into:)`, undo record, `updatePath`. Unlike `place`, there is **no fallback to the organized folder**: for a
+  file already somewhere in the organized folder that would be a pointless move, so a folder that can't be made fails
+  that file with its reason ("“Receipts” is a file, not a folder"; `SubfolderProblem` now maps in `UserFacingError`).
+  An undo record that can't be written moves the file back (no-replace) and fails it ("the undo record could not be
+  written"); if even that move fails, the row follows the file so it is not lost. **Stop is task cancellation**,
+  checked before each file, so every file is moved with its record and row, or untouched. Tests:
+  `testStopEndsTheRunBetweenFilesAndLeavesTheRestWhereTheyAre` (cancels from the progress callback: no timing),
+  `testAFileThatVanishesOrIsRenamedDuringTheRunIsSkippedNotFailed`,
+  `testWhenTheUndoRecordCannotBeWrittenTheFileIsMovedBackAndCountsAsFailed`,
+  `testAFolderThatCannotBeMadeFailsThatFileOnlyAndNamesTheReason`.
+- 2026-11-28 (`ae27c87`): **one undo batch per sort.** `UndoRecord.batch` (the clean-up spec's optional `batch` UUID,
+  used here first; old JSONL lines have none and decode as nil). Undo All undoes the toast's ids; the menu's Undo
+  (`lastUndoAction()` / `undoLastAction()`) takes back every still-undoable record of the newest record's batch and
+  reads **"Undo Sort: 180 screenshots"** (the clean-up design's §9 grammar; wave 2's design §8 has only "Undo Move:").
+  A batch with one record left reads "Undo Sort: 1 screenshot". A batch has no kind yet, so wave 4 adds one before
+  its trash batches reach the menu. Tests: `testTheMenusUndoTakesBackTheWholeLastSort`,
+  `SortTextTests.testTheWholeLastSortReadsUndoSortWithItsCount`, `UndoLogTests.testABatchSurvivesRestartAndOldLinesWithoutOneStillRead`.
+- 2026-11-28 (`ae27c87`): **Undo All measured, batch undo added.** Undo All of 1,000 sorted files took **25.07 s**
+  with `undo(id:)` per record (each reads the whole log; Linux Docker test box), so `UndoLog.undo(ids:at:)` reads it
+  once, with the same no-replace revert: **0.28 s**. Each undo line is still written right after its move, but the
+  log is flushed to disk once at the end; a crash in between can only leave a record that looks undoable while its
+  file is already back, and undoing it then fails without touching anything. `ScreenshotProcessor.undo(ids:)` uses it
+  (toast Undo All, process batches too). `testUndoAllOfAThousandSortedFiles` keeps a loose 10 s backstop. The sort
+  of those 1,000 files took about 13 s on the same box (an fsync per undo record, kept: CODING_STANDARDS #1); the
+  real-Mac number is for ticket 10.
+- 2026-11-28 (ticket 05): **deviation: the summary toast is not fed through `ToastBatcher.beginRun`.** `beginRun`
+  turns each file's event into an updated batch toast as it arrives, so a sort would show a toast that changes with
+  every file, while the design shows progress in Settings and the menu and one toast at the end. `SortText.toast(for:)`
+  builds the toast from the `SortReport` instead (`BatchToast.kind = .sorted`, with `failedCount` and `stoppedLeft`).
+- 2026-11-28 (ticket 05): **wording the design leaves open** (`SortTextTests`). Singular forms ("Sort 1 screenshot into
+  subfolders?", "It moves into a folder … with its name unchanged", "1 is already…", "1 was moved … and is left
+  alone", "The 1 screenshot in “S” is already in the right folder.", "1 of 2 screenshots is back"). A stopped run with
+  failures: "Stopped, 119 left where they are · 1 could not be moved" (the batch subline may take two lines now).
+  Nothing moved: no batch toast (nothing to view or undo); if every file tried failed, an error toast "Could not sort:
+  <first reason>"; the menu says "No screenshots were sorted. …". The status line "Sorting into subfolders: N left"
+  replaces Idle only, like "Reading text", and wins over it. "Moved back" for one file names the folder it is back in;
+  "will not sort these files again" only when every record came from a sort, else "will not move these files again".
+- 2026-11-28 (chief of staff, review of PR #41; replaces the open question "the sort toast follows the setting"):
+  **a sort the user started always shows its result**, even with "Show a toast after each rename" off: the batch
+  toast, "Could not sort: …", and "Moved back" after Undo All or the menu's "Undo Sort". That setting is about
+  confirmations of automatic renames. The rule is `ToastContent.showsWhenRenameToastsAreOff` (true for errors, a
+  `.sorted` batch and a restored toast `fromSort`), read by `AppCoordinator.showToast`. Rename batches, single renames
+  and undone renames or non-sort moves still follow the setting. Tests: `SortTextTests`
+  `testASortsToastsShowEvenWithRenameToastsOff`, `testRenameConfirmationsStillFollowTheSetting`; app
+  `SortExistingAppTests.testASortShowsItsToastsWithRenameToastsOff`.
+- 2026-11-28 (review of PR #41): **"Moved back" is decided by where the records came from.** `RestoredToast.fromSort`
+  is true when the undone records share one `UndoRecord.batch`; `movedBack` is `fromSort` or every record move-only. A
+  sort's "Name 2" clash renamed that file, and used to switch the whole Undo All toast to the rename wording. Until wave
+  4 adds an undo record kind, a batch means a sort (commented at `UndoAction.isBatch` and `MenuText.undoItem(action:)`).
+  Test: `SortTextTests.testUndoAllOfASortWithANameClashStillSaysMovedBack`.
+- 2026-11-28 (review of PR #41): **batch undo reports what moved even if the log write fails.** `UndoLog.undo(ids:at:)`
+  returns `BatchUndo(restored, failed, logError)` and throws only when the log can't be read (nothing moved yet). An
+  undo line or the final flush that fails after a file is back goes into `logError`, best effort, and the record stays
+  in `restored`. `ScreenshotProcessor.undo(ids:)` runs `recordRestored` for each one and passes the problem on as
+  `UndoBatchResult.logProblem`. Before, a failed flush was caught with `try?` and every file counted as failed, so the
+  index kept pointing at the sorted paths. The app ignores `logProblem` for now. The worst case is a record that looks
+  undoable after a crash, and undoing it fails without touching anything. Tests:
+  `UndoLogTests.testABatchUndoWhoseFlushFailsStillReportsTheRestoredFiles`,
+  `SortExistingTests.testUndoAllWhoseLogFlushFailsStillUpdatesTheIndexForEveryRestoredFile` (the flush goes through an
+  internal `synchronize` seam on `UndoLog`).
+- 2026-11-28 (review of PR #41): **Analyze Again racing a sort.** After `place` and Finder metadata, and before any
+  index write, reanalyze reads its row again by id. If the row's path changed and this run did not move the file (a
+  sort or Edit name moved it after the post-analysis read), nothing is written. The whole update step runs once more
+  on the row at its new path, with today's settings. A second move in that window gives `.refused(.missing)`. Before,
+  `save` (an upsert by path) inserted a second row at the old path with no file. A per-row lock was not needed: every
+  other writer moves the file and its row together, so a changed path is the signal. Tests (`ReanalyzeTests`):
+  `testASortDuringTheAnalysisLeavesOneRowAtTheSortedPath`, `testASortBetweenTheRowReadAndThePlaceLeavesOneRowPerFile`
+  (the sort runs on the first clock read after the analysis, between the read and `place`), and
+  `testASortBetweenThePlaceAndTheSaveLeavesOneRowPerFile` (it runs from the Finder metadata writer). `sortOne` is
+  internal so tests can run one sort step at an exact moment.
+- 2026-11-28 (review of PR #41): a moved file whose `index.updatePath` fails is counted in `SortReport.rowsNotUpdated`.
+  It is no longer dropped silently. The file is still in `movedPaths` with its undo record. New test
+  `SortExistingTests.testAfterASortThenARenameTheMenusUndoTakesTheRenameFirst`: the menu's Undo takes the newer rename
+  ("Undo: Acme Invoice"), then "Undo Sort: 2 screenshots".
+- 2026-11-28 (ticket 05): **app.** `SortExistingRun` (`FileActions+Subfolders.swift`, `coordinator.fileActions.sorting`,
+  observable) runs the plan and the sort in detached tasks; progress hops to the main actor and never goes back. The
+  alert is a SwiftUI `.alert` on the Settings row (a sheet on the Settings window); "Nothing to sort" has OK only.
+  VoiceOver: `ToastContent.announcement` is posted when the toast appears ("Moved back", "Sorted 180 screenshots").
+  The `sort-confirm` and `sort-nothing` snapshots are drawn stand-ins of the alert (offscreen rendering can't show a
+  native sheet), like the Settings toolbar stand-in; the real alert is a real-Mac check. App test:
+  `SortExistingAppTests` (awaits each step; no polling).
 - 2026-11-28 (ticket 07): **Edit name in the search window.** Core `Search/NameEditor.swift` (editor state, save,
   results) and `Search/SearchStatusLine.swift`; `SearchKeyMap` ⌘E `.editName` (character `e`, key code 14) and ⇧⌘E
   `.analyzeAgain`; `ManualRenameResult.takenStem` (the clash's wanted name). App: `FileActions+Retitle.swift`
@@ -350,6 +441,19 @@ not created twice.
   `testSuggestedTitleWriteMarksModelAndKeepsNote`, and the two reanalyze/read-existing tests in `ReanalyzeTests`.
   Still a read-modify-`save`: reanalyze's final `save` of the row read after `analyze` (wave 2 behaviour); a Stop
   landing between that read and the save re-queues the row, and a read finishing then is read again.
+- 2026-11-28 (ticket 05): `SCRATCH=.build/linux-w2-05 scripts/test-linux.sh` green, 716 tests; `scripts/lint.sh` ok, no
+  new `lint-allow` (every move in `FileOrganizer`). Mutation checks, each restored afterwards: dropping the
+  cancellation check fails the Stop test; dropping the row re-check fails the vanish test; dropping the move-back
+  fails the undo-record test; the per-record undo took 25 s against the 10 s backstop. The app compiles only in CI:
+  the `macos-app` job and the eight new snapshots are pending. Real-Mac checks (sheet alert over Settings, progress
+  row and Stop, Stop Sorting with Settings closed, Finder after a few hundred files, Undo All and "Moved back", View
+  in Search) are open for ticket 10.
+- 2026-11-28 (review of PR #41, after merging `t3/wave2` with wave 1 from `main`; no conflicts):
+  `SCRATCH=.build/linux-w2-05f scripts/test-linux.sh` green, 726 tests; `scripts/lint.sh` ok, no new `lint-allow`.
+  Mutation checks, each restored afterwards: skipping reanalyze's re-read before writing fails both "between" race
+  tests (two rows, one without a file). The analyzer-hook race test passes either way, because the read after the
+  analysis already covers it. Deciding "Moved back" by names only fails the clash test. A throwing final flush fails
+  both flush tests. The `macos-app` CI job (new app test `testASortShowsItsToastsWithRenameToastsOff`) is pending.
 - 2026-11-28 (ticket 07): `SCRATCH=.build/linux-w2-07 scripts/test-linux.sh` green, 715 tests; `scripts/lint.sh` ok, no
   new `lint-allow`. Mutation checks, each restored: consuming the pending rename on a refresh that still shows the old
   path, keeping it when the selection moves, keeping a `clearsWhenLeft` line, letting a late result touch a newer
@@ -360,3 +464,9 @@ not created twice.
   `testTheEditNameClashSnapshotRenamesTheSelectedInvoice` now checks that the selected invoice is the row renamed.
   App changes (`testARenameOutOfTheTypedSearchMovesTheSelectionAfterTheRefresh`, `testEscapeWhileSavingShowsNoResult`,
   the waiter's timeout) compile only in CI (`macos-app`, pending).
+- 2026-11-28 (ticket 07, merged `t3/wave2` with PR #41, ticket 05): conflicts only in `docs/core-api.md` (the
+  `FileActions` row keeps 05's menu Undo and 07's `FileActions+Retitle.swift`) and this page (both tickets' lines
+  kept, 05's first); no code changes. `SCRATCH=.build/linux-w2-07-merge scripts/test-linux.sh` green, 752 tests;
+  `scripts/lint.sh` ok. A sort that moves the row open in the name editor: the change feed gives the row its new path
+  and Save renames it there; a Save before that refresh lands reports the file is no longer there. An Edit name during
+  a sort makes the sort skip that file as missing.

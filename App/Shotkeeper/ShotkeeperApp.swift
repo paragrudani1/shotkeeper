@@ -110,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .pause: coordinator.pause(minutes: 10)
         case .resume: coordinator.resume()
         case .processExisting: Task { _ = await coordinator.capture.processExistingScreenshots() }
+        case .stopSorting: coordinator.fileActions.sorting.stop()
         case .readExistingText: confirmReadExistingText()
         case .stopReadingText: Task { await coordinator.existingText.stop() }
         case .search: showSearch()
