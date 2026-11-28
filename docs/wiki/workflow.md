@@ -662,3 +662,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   whole release on every push with throwaway keys. A high-effort review started.
 - 2026-11-28: PR 41 (wave 2 ticket 05, Sort Existing) merged into `t3/wave2` as `752c5ec` via merge-if-green at
   `f0b593c`, both checks green.
+- 2026-11-28: The PR 42 fix agent pushed `92d7d8c`: all four should-fixes plus nits (`finishEdit` returns `.notShown`
+  when the editor closed mid-save, so nothing is shown). It found that `ScreenshotProcessor.rename` writes path and
+  title in two index writes, so a refresh in between can lose the selection and the "no longer matches" line. Decision
+  (chief of staff): fix it in ticket 08, which changes rename anyway, by writing path and title in one statement.
+  After PR 41 merged, PR 42 conflicted with `t3/wave2`; a merge agent started.
