@@ -850,3 +850,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   `renameNoReplace` from the Trash URL (no `mkdir`, no copy, `EXDEV` reported), and records stop setting
   `restored_by_undo` (`ScreenshotProcessor.swift:308/315`). Owed by **ticket 09**: the error order (ENOENT on the
   source, folder gone, EEXIST, EPERM). The PR body's wiki lines go into `clean-up.md` after the merge.
+- 2026-11-29: The clean-up 05 agent opened PR 54, the read-only duplicates window (head `ed3269b`, 885 Linux tests,
+  13 snapshots). Departures: a pinned-header `ScrollView` instead of `List`, rows restored by Undo can't be ticked, a
+  sixth Keep tooltip, the "N files checked" line shown from 1,000 files, and ⌘⌫ beeping until 07. Riskiest unrun
+  real-Mac check: the hidden ⌘ buttons against the app menu's Select All and Close. A high-effort review started.
+  Ticket 04 waits for PR 50.
