@@ -412,3 +412,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: **PR #32** (`SourceKey.fold` drops Cf format characters, keeps ZWJ/ZWNJ) opened against
   `t3/wave1-search`. The display name can still carry an invisible mark; folder names are covered by #30's sanitiser
   fix (same Cf rule). On Linux, Foundation's diacritic folding already strips U+200C; macOS is unchecked.
+- 2026-11-28: PR #30 fixes pushed (`256abfc` merge with #27, `b16e40e` fixes). There is now **one placement path**:
+  `destination(for:)` plus the `Destination`-based `place` with `Placement.failed`, used by both `process` and
+  `reanalyze`. Analyze Again moves to the new type's folder (mutation-checked). The sanitiser drops Cf except
+  ZWNJ/ZWJ and trims dashes at both ends ("../../etc" → "etc"). Known limits recorded in the wiki: a ZWJ inside a word
+  can still make a look-alike name; subdivision flags lose their tags. 597 Linux tests pass.
