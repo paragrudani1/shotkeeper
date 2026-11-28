@@ -547,3 +547,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   launch gate and the CI assertion on the frozen parameter names). Wave 3 ticket 04 (Search in Shotkeeper plus the Siri
   phrase) started. The real-Mac checks for 03 and 04 (Parag builds the test shortcuts once, then the Mac agent runs
   them) are batched into wave 3 ticket 06.
+- 2026-11-28: **PR #37 review: fix first.** On its own it is correct. Combined with #36, Stop can throw away a row
+  the user asked for and leave a Copy Text waiting forever (proven in a trial merge). Merge #36 first, then fix #37 on
+  top. **Parag chose a proper column now** over the marker in `text_error` (recommended: marker now, column later).
+  Chief of staff's call on how: amend **migration 3** itself, because it is wave 1's own and has never shipped (main
+  is v2), so wave 2's migration 4 stays. A fix agent is doing the column and the 07/08 fixes (`requestText` takes a row
+  out of the run, a ⇧⌘C wait calls `readNow`, Stop cancels waiting copies).
