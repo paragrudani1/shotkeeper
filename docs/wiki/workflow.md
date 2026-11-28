@@ -843,3 +843,10 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: After PR 49 merged, PR 50 conflicted with `t3/cleanup` in `docs/wiki/clean-up.md` (both created it) and
   the wiki index. I merged the base myself (`077806a`): PR 49's header and Decisions first, then a "Ticket 01"
   section, and one combined index line. Lint ok.
+- 2026-11-28: PR 53 review (high): merge after doc and test fixes. 0.3.0 skips `trash` and `gone` lines, gone records
+  drop out of the menu's Undo, and the labels match design §9. I fixed the should-fixes myself in `69b558e`: the shared
+  move back is now marked temporary, the old-lines test gains a 0.3.0 sort line with `batch`, and the test name no
+  longer claims the contract (16 UndoLog tests pass). Owed by **ticket 07**: the `.trash` undo becomes
+  `renameNoReplace` from the Trash URL (no `mkdir`, no copy, `EXDEV` reported), and records stop setting
+  `restored_by_undo` (`ScreenshotProcessor.swift:308/315`). Owed by **ticket 09**: the error order (ENOENT on the
+  source, folder gone, EEXIST, EPERM). The PR body's wiki lines go into `clean-up.md` after the merge.
