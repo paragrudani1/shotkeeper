@@ -213,6 +213,8 @@ final class ReadExistingTextMenuTests: XCTestCase {
         XCTAssertEqual(message(.finished, read: 1, failed: 1), "Read the text in 1 screenshot. 1 could not be read.")
         XCTAssertEqual(message(.finished, read: 0, failed: 2), "The text in 2 screenshots could not be read.")
         XCTAssertEqual(message(.finished, read: 0, failed: 1), "The text in 1 screenshot could not be read.")
+        XCTAssertEqual(message(.finished, read: 0, failed: 0), "Finished reading text.",
+                       "every row left the run (asked for in search, or analysed again): not \"in 0 screenshots\"")
         XCTAssertEqual(message(.stopped, read: 38, failed: 3), "Stopped reading text. 38 screenshots were read.")
         XCTAssertEqual(message(.stopped, read: 1, failed: 0), "Stopped reading text. 1 screenshot was read.")
         XCTAssertEqual(message(.stopped, read: 0, failed: 0), "Stopped reading text. 0 screenshots were read.")

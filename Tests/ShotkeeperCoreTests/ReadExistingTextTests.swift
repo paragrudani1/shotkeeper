@@ -61,6 +61,10 @@ final class ReadExistingTextTests: XCTestCase {
             XCTAssertEqual(try index.lookup(byPath: path)?.textStatus, .pending, path)
         }
         XCTAssertEqual(try index.existingTextToReadCount(), 0, "nothing is left to ask for")
+        XCTAssertEqual(try index.lookup(byPath: old.path)?.textStatusBeforeRun, .notRequested)
+        let failedQueued = try XCTUnwrap(index.lookup(byPath: failed.path))
+        XCTAssertEqual(failedQueued.textStatusBeforeRun, .failed)
+        XCTAssertEqual(failedQueued.textError, failed.textError, "`text_error` keeps the old reason while queued")
         let recognizer = StubTextRecognizer([.success([line("Invoice")])])
         await TextRecognitionRunner(index: index, recognizer: recognizer).drain()
         XCTAssertEqual(recognizer.reads.get.map(\.lastPathComponent), ["new.png", "failed.png", "old.png"])
@@ -69,6 +73,7 @@ final class ReadExistingTextTests: XCTestCase {
             XCTAssertEqual(after.textStatus, .done, path)
             XCTAssertEqual(after.recognizedText, "Invoice", path)
             XCTAssertNil(after.textError, path)
+            XCTAssertNil(after.textStatusBeforeRun, "\(path): a read row is no longer the run's")
         }
         XCTAssertEqual(try index.lookup(byPath: done.path)?.recognizedText, "Total 42.00", "a read row is not read again")
     }
@@ -241,6 +246,8 @@ final class ReadExistingTextTests: XCTestCase {
         XCTAssertEqual(failedAfter.textStatus, .failed)
         XCTAssertEqual(failedAfter.textError, failed.textError, "the old reason is back")
         XCTAssertEqual(failedAfter.textRecognizedBy, failed.textRecognizedBy)
+        XCTAssertNil(failedAfter.textStatusBeforeRun)
+        XCTAssertNil(neverAfter.textStatusBeforeRun)
         XCTAssertEqual(try index.lookup(byPath: readFirst.path)?.recognizedText, "Order #A-20417", "a read row keeps its text")
         XCTAssertEqual(try index.lookup(byPath: newScreenshot.path)?.textStatus, .pending, "new screenshots stay queued")
         XCTAssertEqual(try index.existingTextToReadCount(), 2, "the menu offers them again")
@@ -260,6 +267,135 @@ final class ReadExistingTextTests: XCTestCase {
         XCTAssertEqual(after.textStatus, .failed)
         XCTAssertEqual(after.textError, failed.textError)
         XCTAssertNil(after.recognizedText)
+    }
+
+    // MARK: Rows the user asks for during a run (index)
+
+    /// `requestText` on a row the run queued keeps it `pending` and clears its run column, so neither Stop nor a
+    /// relaunch's `resume()` treats it as the run's.
+    func testRequestTextTakesARunRowOutOfTheRun() async throws {
+        let failed = try row("failed.png", text: .failed)
+        try await ReadExistingText(index: index).start()
+        let changes = index.changes()
+
+        XCTAssertTrue(try index.requestText(id: failed.id))
+
+        let after = try XCTUnwrap(index.lookup(byPath: failed.path))
+        XCTAssertEqual(after.textStatus, .pending)
+        XCTAssertNil(after.textStatusBeforeRun)
+        XCTAssertEqual(after.textError, failed.textError, "the reason stays until the read writes over it")
+        XCTAssertEqual(try index.queuedExistingTextIDs(), [])
+        var iterator = changes.makeAsyncIterator()
+        let change = await iterator.next()
+        XCTAssertEqual(change, IndexChange(.updated, id: failed.id, path: failed.path), "the run hears it")
+        XCTAssertTrue(try index.requestText(id: failed.id), "asked again: still pending")
+        XCTAssertEqual(try index.unqueueExistingText(), [])
+    }
+
+    // MARK: Rows the user asks for during a run (ticket 07 meets ticket 08; PR #37 review blocker)
+
+    /// "Read text" from search (`readNow`) on a row the run queued takes it out of the run: Stop leaves it `pending`,
+    /// and the runner reads it.
+    func testARowAskedForDuringTheRunStaysQueuedOnStopAndIsRead() async throws {
+        let asked = try row("asked.png", text: nil, takenAt: 1_000)
+        let other = try row("other.png", text: .failed, takenAt: 2_000)
+        let reading = ReadExistingText(index: index)
+        let updates = reading.updates
+        try await reading.start()
+        let recognizer = StubTextRecognizer([.success([line("Receipt 2024")])])
+        let runner = TextRecognitionRunner(index: index, recognizer: recognizer)
+
+        let queued = try await runner.readNow(id: asked.id)
+        XCTAssertTrue(queued)
+        let left = await collect(updates, until: { $0.left == 1 })
+        XCTAssertEqual(left.last?.left, 1, "the asked-for row is no longer this run's")
+        try await reading.stop()
+
+        XCTAssertEqual(try index.lookup(byPath: asked.path)?.textStatus, .pending, "Stop leaves a row the user asked for")
+        XCTAssertEqual(try index.lookup(byPath: other.path)?.textStatus, .failed, "the run's other row is put back")
+        await runner.drain()
+        XCTAssertEqual(recognizer.reads.get.map(\.lastPathComponent), ["asked.png"])
+        XCTAssertEqual(try index.lookup(byPath: asked.path)?.recognizedText, "Receipt 2024")
+    }
+
+    /// ⇧⌘C on a row the run queued (`.wait`) reads it now (story 36), as the app does; Stop then leaves it, and the
+    /// waiting copy happens when the text arrives. Before the fix, Stop put the row back to never read and the copy
+    /// waited for a read that never came.
+    func testCopyTextWaitingOnARunRowSurvivesStopAndCopies() async throws {
+        let shown = try row("shown.png", text: nil) { $0.title = "Receipt" }
+        let reading = ReadExistingText(index: index)
+        try await reading.start()
+        var state = SearchWindowState()
+        XCTAssertTrue(state.apply(try index.search(state.query), for: state.query))
+        state.select(0)
+        XCTAssertEqual(state.selected?.id, shown.id)
+        let outcome = state.requestCopyText(pasteboardChangeCount: 41)
+        XCTAssertEqual(outcome, .wait(id: shown.id))
+        let runner = TextRecognitionRunner(index: index, recognizer: StubTextRecognizer([.success([line("Total 9.99")])]))
+        guard case .wait(let id) = outcome else { return XCTFail("\(outcome)") }
+        let marked = try await runner.readNow(id: id)  // what the app does for `.wait` (SearchResultActions)
+        XCTAssertTrue(marked)
+
+        try await reading.stop()
+        XCTAssertTrue(state.apply(try index.search(state.query), for: state.query))
+        XCTAssertEqual(state.resolveWaitingTextCopy(pasteboardChangeCount: 41), .waiting, "still being read")
+        await runner.drain()
+        XCTAssertTrue(state.apply(try index.search(state.query), for: state.query))
+        XCTAssertEqual(state.resolveWaitingTextCopy(pasteboardChangeCount: 41), .perform(.copy("Total 9.99")))
+    }
+
+    /// The backstop: Stop returns the rows it put back, so the app drops a Copy Text still waiting for one of them
+    /// (its read request had not reached the index yet, or failed).
+    func testStopReturnsTheRowsItPutBack() async throws {
+        let never = try row("never.png", text: nil, takenAt: 1_000)
+        let failed = try row("failed.png", text: .failed, takenAt: 2_000)
+        let asked = try row("asked.png", text: nil, takenAt: 3_000)
+        let reading = ReadExistingText(index: index)
+        try await reading.start()
+        XCTAssertTrue(try index.requestText(id: asked.id))
+
+        let restored = try await reading.stop()
+
+        XCTAssertEqual(Set(restored), [never.id, failed.id])
+        var state = SearchWindowState()
+        XCTAssertTrue(state.apply(try index.search(state.query), for: state.query))
+        let position = try XCTUnwrap(state.items.firstIndex { $0.id == never.id })
+        state.select(position)
+        XCTAssertEqual(state.requestCopyText(pasteboardChangeCount: 41), .readFirst(id: never.id))
+        for id in restored { state.cancelWaitingTextCopy(id: id) }
+        XCTAssertNil(state.waitingTextCopy)
+    }
+
+    func testARunWhoseRowsAllLeftItFinishesWithNothingCounted() async throws {
+        let asked = try row("asked.png", text: nil)
+        let reading = ReadExistingText(index: index)
+        let updates = reading.updates
+        try await reading.start()
+
+        XCTAssertTrue(try index.requestText(id: asked.id))
+
+        let seen = await collect(updates, until: { $0.phase != .reading })
+        XCTAssertEqual(seen.last, ReadExistingTextProgress(phase: .finished, left: 0, read: 0, failed: 0))
+        XCTAssertEqual(seen.last.flatMap(MenuText.readExistingTextResult), "Finished reading text.")
+    }
+
+    // MARK: Counts file
+
+    /// The counts file never keeps an ended run's counts (a new run also writes zeros before it queues, so a crash
+    /// between queueing and the first update resumes from zero).
+    func testAnEndedRunLeavesZeroCounts() async throws {
+        let state = dir.url.appendingPathComponent("read-existing-text.json")
+        try row("a.png", text: nil, takenAt: 2_000)
+        try row("b.png", text: nil, takenAt: 1_000)
+        let reading = ReadExistingText(index: index, stateFile: state)
+        let updates = reading.updates
+        try await reading.start()
+        await TextRecognitionRunner(index: index, recognizer: StubTextRecognizer([.success([line("Total")])])).drain()
+        let seen = await collect(updates, until: { $0.phase != .reading })
+        XCTAssertEqual(seen.last?.read, 2)
+
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: state)) as? [String: Int]
+        XCTAssertEqual(saved, ["read": 0, "failed": 0])
     }
 
     func testARowAnalysedAgainDuringTheRunStaysQueuedOnStop() async throws {

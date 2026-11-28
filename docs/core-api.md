@@ -45,10 +45,10 @@ At launch, re-enqueue `index.entries(withStatus: .pending)` and `.failed` if you
 |---|---|---|
 | `FolderCapture` (`coordinator.capture`) | `App/Shotkeeper/Coordinator/FolderCapture.swift` | Folder watcher, `ScreenshotDetector`, re-queue of `pending` rows, Process Existing (`ProcessExistingRequests`). |
 | `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast()`, `undo(ids:)`, `rename(_:to:)` through `ScreenshotProcessor`. |
-| `ExistingTextReading` (`coordinator.existingText`) | `App/Shotkeeper/Coordinator/ExistingTextReading.swift` | "Read Text in Existing Screenshots…" / "Stop Reading Text" over core `ReadExistingText`: `progress`, `countToRead`, `start()`, `stop()`, `resume()` (in `startServices()`, before the runner starts). |
+| `ExistingTextReading` (`coordinator.existingText`) | `App/Shotkeeper/Coordinator/ExistingTextReading.swift` | "Read Text in Existing Screenshots…" / "Stop Reading Text" over core `ReadExistingText`: `progress`, `countToRead`, `start()`, `stop()` (hands the put-back ids to `onRowsPutBack`, wired to the search panel), `resume()` (in `startServices()`, before the runner starts). |
 | `textRunner` (private) | `App/Shotkeeper/Coordinator/AppCoordinator.swift` | `TextRecognitionRunner` with `VisionTextRecognizer`: `start()` in `startServices()`, `stop()` in `stopServices()`; `readTextNow(id:)` (ticket 07) calls `readNow(id:)` for the search panel. |
 | Test Connection | `App/Shotkeeper/Coordinator/ConnectionTest.swift` | `testConnection(settings:secrets:)` (generated image only). |
-| `SearchResultActions` | `App/Shotkeeper/Platform/SearchResultActions.swift` | Open / Copy Image / Reveal / Copy Text on a search result; `clickCopyTextBadge()`; `readText` (wired to `readTextNow(id:)`). `WorkspaceActions`: the `NSWorkspace`/pasteboard calls. |
+| `SearchResultActions` | `App/Shotkeeper/Platform/SearchResultActions.swift` | Open / Copy Image / Reveal / Copy Text on a search result; `clickCopyTextBadge()`; `readText` (wired to `readTextNow(id:)`; ⇧⌘C on a queued row calls it too); `readsCancelled(_:)` (rows Stop put back drop their waiting copy). `WorkspaceActions`: the `NSWorkspace`/pasteboard calls. |
 Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and pause/hold state are kept). Do not rebuild the queue for it.
 
 ## Types by folder
@@ -84,12 +84,15 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `.failed` (reason in `textError`, never recognized text), plus `textRecognizedBy`. Nothing else in the row changes.
     `newestPendingTextRow()`: the runner's next row (newest `COALESCE(captured_at, processed_at)`, then id).
     `lookup(id:)`. Read existing (ticket 08): `existingTextToReadCount()` (`done` rows with `textStatus` nil or
-    `.failed`), `queueExistingForText() -> [Int64]` (marks them `.pending`; while queued, `textError` holds the state to
-    go back to, `IndexedScreenshot.isQueuedByReadExisting`), `unqueueExistingText() -> [Int64]` (Stop: those still
-    `.pending` go back to nil or `.failed` with the old reason), `queuedExistingTextIDs()`. Each write publishes
-    `.updated` per row.
+    `.failed`), `queueExistingForText() -> [Int64]` (marks them `.pending` and sets `textStatusBeforeRun`
+    (`TextStatusBeforeRun` `.notRequested`/`.failed`, column `text_status_before_run`; `textError` keeps the old
+    reason), `IndexedScreenshot.isQueuedByReadExisting`), `unqueueExistingText() -> [Int64]` (Stop: those still
+    `.pending` with the column set go back to nil or `.failed` with their reason), `queuedExistingTextIDs()`. Each
+    write publishes `.updated` per row. `setRecognizedText` clears the column.
     `requestText(id:) -> Bool` (ticket 07): sets `pending` on a `done` row whose `textStatus` is NULL or `.failed`
-    (`textError` kept until the read writes over it); true when the row is `pending` now (also when it already was).
+    (`textError` kept until the read writes over it); on a row a run queued it clears `textStatusBeforeRun` (the row
+    leaves the run, so Stop leaves it); true when the row is `pending` now (also when it already was).
+    `recordManualRename(path:title:)`: a manual rename's title and "renamed by the user" note in one UPDATE.
     `pendingTextRow(id:)`: the row while it is `pending`, else nil.
     Search matches recognized text too (AND over all FTS columns) at the lowest weight: `ScreenshotIndex.ftsColumns`
     holds the FTS columns and their bm25 weights (title 10, tags 6, description 3, key_text 1, source 2,
@@ -129,7 +132,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `pending` (`requestText`) and reads it next, before the rows already queued; a read in progress finishes first;
     the latest request is read first. The mark's `.updated` change wakes a started runner.
   - `ReadExistingText` (actor, ticket 08): `start() -> Int` queues the rows (no upload, no consent: the runner reads
-    them on the Mac), `stop()` puts unread ones back, `resume()` continues a run at launch (counts in `stateFile`),
+    them on the Mac), `stop() -> [Int64]` puts unread ones back and returns their ids (the app drops a Copy Text
+    waiting for one), `resume()` continues a run at launch (counts in `stateFile`),
     `progress` / `updates` (`ReadExistingTextProgress`: `phase` `.reading`/`.finished`/`.stopped`, `left`, `read`,
     `failed`). It uses the runner only through the index's change feed.
   - `RecognizedText.result(from:) -> TextRecognitionResult`: reading order (top to bottom; lines whose vertical

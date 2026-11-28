@@ -23,6 +23,9 @@ final class ExistingTextReading {
     /// How many screenshots a new run would read; the menu item is hidden at 0.
     private(set) var countToRead = 0
     @ObservationIgnored weak var host: (any ExistingTextReadingHost)?
+    /// The ids Stop put back as they were: the search panel drops a Copy Text still waiting for one of them
+    /// (`SearchResultActions.readsCancelled`). A backstop: a row the user asked for has already left the run.
+    @ObservationIgnored var onRowsPutBack: @MainActor ([Int64]) -> Void = { _ in }
     @ObservationIgnored private var index: ScreenshotIndex?
     @ObservationIgnored private var core: ReadExistingText?
     @ObservationIgnored private var updatesTask: Task<Void, Never>?
@@ -62,7 +65,7 @@ final class ExistingTextReading {
     /// "Stop Reading Text". Returns once the rows not read yet are back as they were.
     func stop() async {
         guard let core else { return }
-        do { try await core.stop() } catch { host?.lastMessage = Self.problem(error) }
+        do { onRowsPutBack(try await core.stop()) } catch { host?.lastMessage = Self.problem(error) }
     }
 
     private func apply(_ update: ReadExistingTextProgress) {

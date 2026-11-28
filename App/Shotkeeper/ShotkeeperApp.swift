@@ -65,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         searchPanel.onProcessExisting = { Task { _ = await coordinator.capture.processExistingScreenshots() } }
         if let index = coordinator.index { searchPanel.indexChanges = { index.changes() } }
         searchPanel.resultActions.readText = { id in try await coordinator.readTextNow(id: id) }
+        coordinator.existingText.onRowsPutBack = { [weak self] ids in self?.searchPanel.resultActions.readsCancelled(ids) }
         settingsOpener.prepare()
         // Closing Settings commits tokens being typed (the field's onDisappear may not run before the window goes).
         _ = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in

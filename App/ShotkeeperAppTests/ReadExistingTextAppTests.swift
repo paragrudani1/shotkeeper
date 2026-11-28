@@ -28,8 +28,12 @@ final class ReadExistingTextAppTests: TempDirectoryTestCase {
         XCTAssertTrue(reading.rows.contains(.stopReadingText))
         XCTAssertFalse(reading.rows.contains(.readExistingText))
 
-        // Services are not started in a unit test, so nothing is read: Stop puts both rows back.
+        // Services are not started in a unit test, so nothing is read: Stop puts both rows back and hands their ids
+        // to the search panel (which drops a Copy Text waiting for one of them).
+        var putBack: [Int64] = []
+        coordinator.existingText.onRowsPutBack = { putBack += $0 }
         await coordinator.existingText.stop()
+        XCTAssertEqual(putBack.count, 2)
         let stopped = await waitUntil { coordinator.lastMessage == "Stopped reading text. 0 screenshots were read." }
         XCTAssertTrue(stopped, "the last message")
         XCTAssertNil(coordinator.existingText.progress)

@@ -17,6 +17,17 @@ public enum TextStatus: String, Codable, Sendable, CaseIterable {
     case failed
 }
 
+/// The text state a row had before "Read Text in Existing Screenshots…" queued it: what Stop puts back
+/// (`IndexedScreenshot.textStatusBeforeRun`, column `text_status_before_run`). A row's `textStatus` NULL means "never
+/// requested", so this is its own type: here nil means "not queued by a run".
+public enum TextStatusBeforeRun: String, Codable, Sendable, CaseIterable {
+    /// `textStatus` was nil (never requested): Stop sets it back to nil.
+    case notRequested = "not_requested"
+    /// `textStatus` was `.failed`: Stop sets it back to `.failed`. The reason stays in `textError` while the row is
+    /// queued (a read writes over it), so it needs no copy.
+    case failed
+}
+
 /// One row of the index.
 public struct IndexedScreenshot: Equatable, Sendable {
     /// Assigned by the index; 0 for a row not yet saved.
@@ -52,10 +63,13 @@ public struct IndexedScreenshot: Equatable, Sendable {
     /// The recognizer id plus its settings (e.g. `vision-r3-accurate-h1/96-lc0`), so a settings change can find
     /// rows to re-read.
     public var textRecognizedBy: String?
-    /// Short reason for `textStatus == .failed` (e.g. "file missing"). Never contains recognized text.
-    /// While the row is `pending` from "Read Text in Existing Screenshots…", it holds the state to go back to on Stop
-    /// instead (`isQueuedByReadExisting`, `ScreenshotIndex.queueExistingForText()`).
+    /// Short reason for `textStatus == .failed` (e.g. "file missing"). Never contains recognized text. Kept while a
+    /// failed row is queued again (`pending`), until the read writes over it.
     public var textError: String?
+    /// Set while the row is `pending` because "Read Text in Existing Screenshots…" queued it: the state Stop puts
+    /// back. nil for every other row, also a `pending` one queued by a new screenshot or by `requestText(id:)`.
+    /// Cleared when the row is read, asked for (`requestText`), saved as a fresh entry, or put back.
+    public var textStatusBeforeRun: TextStatusBeforeRun?
 
     public init(id: Int64 = 0, path: String, originalFilename: String, contentHash: String, capturedAt: Date? = nil,
                 processedAt: Date? = nil, title: String? = nil, titleConfidence: Double? = nil, sourceAppOrSite: String? = nil,
@@ -63,7 +77,8 @@ public struct IndexedScreenshot: Equatable, Sendable {
                 dateMentioned: String? = nil, producedBy: String? = nil, billedInputTokens: Int? = nil,
                 status: ProcessingStatus = .pending, lastError: String? = nil, note: String? = nil,
                 restoredByUndo: Bool = false, recognizedText: String? = nil, textStatus: TextStatus? = nil,
-                textRecognizedBy: String? = nil, textError: String? = nil) {
+                textRecognizedBy: String? = nil, textError: String? = nil,
+                textStatusBeforeRun: TextStatusBeforeRun? = nil) {
         self.id = id
         self.path = path
         self.originalFilename = originalFilename
@@ -88,14 +103,13 @@ public struct IndexedScreenshot: Equatable, Sendable {
         self.textStatus = textStatus
         self.textRecognizedBy = textRecognizedBy
         self.textError = textError
+        self.textStatusBeforeRun = textStatusBeforeRun
     }
 
     /// `pending` because "Read Text in Existing Screenshots…" queued it, and not read yet: Stop puts it back.
     /// False for a row queued by a new screenshot's analysis.
     public var isQueuedByReadExisting: Bool {
-        guard textStatus == .pending, let textError else { return false }
-        return textError == ScreenshotIndex.queuedNeverRequested
-            || textError.hasPrefix(ScreenshotIndex.queuedAfterFailurePrefix)
+        textStatus == .pending && textStatusBeforeRun != nil
     }
 
     /// Copies the analysis fields in.
@@ -327,6 +341,28 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
+    /// A manual rename (`ScreenshotProcessor.rename`): sets the title of the row at `path` to `title` and adds
+    /// "renamed by the user" to its note, in one statement. Not a read-modify-`save`: a text read or a Stop of "Read
+    /// Text in Existing Screenshots…" between the read and the save would be undone by writing the old text columns
+    /// back. Returns false when no row has that path; publishes `.updated` otherwise.
+    @discardableResult
+    public func recordManualRename(path: String, title: String) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            try db.query("""
+                UPDATE screenshots SET title = ?, note = CASE WHEN note IS NULL THEN ? ELSE note || '; ' || ? END
+                WHERE path = ? RETURNING id
+                """, [.text(title), .text(Self.renamedByUserNote), .text(Self.renamedByUserNote), .text(path)]) {
+                changes.append(IndexChange(.updated, id: $0.int64(0), path: path))
+            }
+            publish(changes)
+            return !changes.isEmpty
+        }
+    }
+
+    /// The note a manual rename adds.
+    static let renamedByUserNote = "renamed by the user"
+
     /// The conditional text write (spec "Text recognition: when it runs"): sets the text columns of row `id` only if
     /// its `content_hash` still equals `contentHash` (the one read before recognizing), its `path` still equals `path`
     /// (the file that was read) and its `textStatus` is still `.pending`. Returns whether it applied; publishes
@@ -336,7 +372,8 @@ public final class ScreenshotIndex: @unchecked Sendable {
     /// `pending` and is read again at its new path.
     ///
     /// Sets `textStatus` from `result` (`.done`, `.noText`, `.failed`), `recognizedText` (nil unless `.text`),
-    /// `textError` (nil unless `.failed`) and `textRecognizedBy`; nothing else, so the analysis and `status` stay.
+    /// `textError` (nil unless `.failed`) and `textRecognizedBy`, and clears `textStatusBeforeRun` (the row is read,
+    /// so it is no longer a run's to put back); nothing else, so the analysis and `status` stay.
     /// Privacy: the recognized text goes only into `recognized_text`. A failure reason must never contain it, and
     /// nothing here logs it.
     @discardableResult
@@ -350,7 +387,8 @@ public final class ScreenshotIndex: @unchecked Sendable {
         return try lock.withLock {
             var changes: [IndexChange] = []
             try db.query("""
-                UPDATE screenshots SET text_status = ?, recognized_text = ?, text_error = ?, text_recognized_by = ?
+                UPDATE screenshots SET text_status = ?, recognized_text = ?, text_error = ?, text_recognized_by = ?,
+                    text_status_before_run = NULL
                 WHERE id = ? AND content_hash = ? AND path = ? AND text_status = ? RETURNING path
                 """, [.text(status.rawValue), .optional(text), .optional(error), .text(recognizedBy), .int(id),
                       .text(contentHash), .text(path), .text(TextStatus.pending.rawValue)]) {
@@ -363,18 +401,21 @@ public final class ScreenshotIndex: @unchecked Sendable {
 
     /// Queues row `id` for reading on request (ticket 07: Copy Text on a never-read row, "Read text again"): sets
     /// `textStatus` to `.pending` if the row is analysed (`done`) and was never read (NULL) or `failed`. A row already
-    /// `pending` is left as it is. Nothing else changes; `textError` is kept until the read writes over it. Returns
-    /// whether the row is `pending` now; publishes `.updated` only when it set it, so an open search shows "Reading
-    /// text…".
+    /// `pending` stays so; if "Read Text in Existing Screenshots…" queued it, it leaves that run (`textStatusBeforeRun`
+    /// cleared), so Stop no longer puts back a row the user asked for (ticket 08). `textError` is kept until the read
+    /// writes over it. Returns whether the row is `pending` now; publishes `.updated` only when it changed the row, so
+    /// an open search shows "Reading text…" and the run counts the row out.
     @discardableResult
     public func requestText(id: Int64) throws -> Bool {
         try lock.withLock {
             var changes: [IndexChange] = []
             try db.query("""
-                UPDATE screenshots SET text_status = ?
-                WHERE id = ? AND status = ? AND (text_status IS NULL OR text_status = ?) RETURNING path
+                UPDATE screenshots SET text_status = ?, text_status_before_run = NULL
+                WHERE id = ? AND status = ?
+                    AND (text_status IS NULL OR text_status = ? OR (text_status = ? AND text_status_before_run IS NOT NULL))
+                RETURNING path
                 """, [.text(TextStatus.pending.rawValue), .int(id), .text(ProcessingStatus.done.rawValue),
-                      .text(TextStatus.failed.rawValue)]) {
+                      .text(TextStatus.failed.rawValue), .text(TextStatus.pending.rawValue)]) {
                 changes.append(IndexChange(.updated, id: id, path: $0.text(0) ?? ""))
             }
             publish(changes)
@@ -415,20 +456,20 @@ public final class ScreenshotIndex: @unchecked Sendable {
     /// Marks the rows `existingTextToReadCount()` counts `pending`, so the text runner reads them (newest first, like
     /// every `pending` row). Returns their ids; publishes `.updated` for each (that wakes the runner).
     ///
-    /// The state to go back to on Stop is kept in the row, so it survives a quit: while such a row is `pending`, its
-    /// `text_error` is `queuedNeverRequested`, or `queuedAfterFailurePrefix` followed by the old reason
-    /// (`IndexedScreenshot.isQueuedByReadExisting`). `text_recognized_by` is left as it was. No new column, so no
-    /// migration (ticket 01 owns wave 1's only one). The runner's conditional write replaces `text_error` when the row
-    /// is read; the processor's fresh entry for a re-analysed file clears it, so that row stays `pending` on Stop.
+    /// The state to go back to on Stop is kept in the row, so it survives a quit: `text_status_before_run` is
+    /// `not_requested` or `failed` (`TextStatusBeforeRun`); a failed row keeps its reason in `text_error`.
+    /// `text_recognized_by` is left as it was. The runner's conditional write clears the column when the row is read,
+    /// `requestText(id:)` when the user asks for the row, and the processor's fresh entry for a re-analysed file; such
+    /// rows stay `pending` on Stop.
     @discardableResult
     public func queueExistingForText() throws -> [Int64] {
         try lock.withLock {
             var changes: [IndexChange] = []
             try db.query("""
                 UPDATE screenshots SET text_status = 'pending',
-                    text_error = CASE WHEN text_status IS NULL THEN ? ELSE ? || COALESCE(text_error, '') END
+                    text_status_before_run = CASE WHEN text_status IS NULL THEN ? ELSE ? END
                 WHERE \(Self.existingTextToReadCondition) RETURNING id, path
-                """, [.text(Self.queuedNeverRequested), .text(Self.queuedAfterFailurePrefix)]) {
+                """, [.text(TextStatusBeforeRun.notRequested.rawValue), .text(TextStatusBeforeRun.failed.rawValue)]) {
                 changes.append(IndexChange(.updated, id: $0.int64(0), path: $0.text(1) ?? ""))
             }
             publish(changes)
@@ -436,21 +477,21 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
-    /// Stop: rows still `pending` from `queueExistingForText()` go back to never requested (nil) or `.failed` with
-    /// their old reason. Rows already read, and rows queued by new screenshots, are not touched. Returns their ids;
-    /// publishes `.updated` for each. A read in progress for one of them is then refused by the conditional write.
+    /// Stop: rows still `pending` from `queueExistingForText()` go back to never requested (nil, no reason) or
+    /// `.failed` with the reason they kept. Rows already read, rows the user asked for, and rows queued by new
+    /// screenshots are not touched. Returns their ids; publishes `.updated` for each. A read in progress for one of
+    /// them is then refused by the conditional write.
     @discardableResult
     public func unqueueExistingText() throws -> [Int64] {
-        let never = SQLiteValue.text(Self.queuedNeverRequested)
-        let prefix = Self.queuedAfterFailurePrefix
-        return try lock.withLock {
+        try lock.withLock {
             var changes: [IndexChange] = []
             try db.query("""
                 UPDATE screenshots SET
-                    text_status = CASE WHEN text_error = ? THEN NULL ELSE 'failed' END,
-                    text_error = CASE WHEN text_error = ? THEN NULL ELSE NULLIF(substr(text_error, ?), '') END
-                WHERE text_status = 'pending' AND (text_error = ? OR substr(text_error, 1, ?) = ?) RETURNING id, path
-                """, [never, never, .int(Int64(prefix.count + 1)), never, .int(Int64(prefix.count)), .text(prefix)]) {
+                    text_status = CASE WHEN text_status_before_run = ? THEN 'failed' ELSE NULL END,
+                    text_error = CASE WHEN text_status_before_run = ? THEN text_error ELSE NULL END,
+                    text_status_before_run = NULL
+                WHERE text_status = 'pending' AND text_status_before_run IS NOT NULL RETURNING id, path
+                """, [.text(TextStatusBeforeRun.failed.rawValue), .text(TextStatusBeforeRun.failed.rawValue)]) {
                 changes.append(IndexChange(.updated, id: $0.int64(0), path: $0.text(1) ?? ""))
             }
             publish(changes)
@@ -463,18 +504,11 @@ public final class ScreenshotIndex: @unchecked Sendable {
         try lock.withLock {
             var ids: [Int64] = []
             try db.query("""
-                SELECT id FROM screenshots WHERE text_status = 'pending' AND (text_error = ? OR substr(text_error, 1, ?) = ?)
-                """, [.text(Self.queuedNeverRequested), .int(Int64(Self.queuedAfterFailurePrefix.count)),
-                      .text(Self.queuedAfterFailurePrefix)]) { ids.append($0.int64(0)) }
+                SELECT id FROM screenshots WHERE text_status = 'pending' AND text_status_before_run IS NOT NULL
+                """) { ids.append($0.int64(0)) }
             return ids
         }
     }
-
-    /// `text_error` of a row queued by `queueExistingForText()` whose text was never requested. ASCII, so SQLite's
-    /// `substr` and Swift's `count` agree on its length. Never recognized text.
-    static let queuedNeverRequested = "read existing; was not requested"
-    /// Prefix of `text_error` of a row queued by `queueExistingForText()` after a failed read; the old reason follows.
-    static let queuedAfterFailurePrefix = "read existing; was failed: "
 
     private static let existingTextToReadCondition = "status = 'done' AND (text_status IS NULL OR text_status = 'failed')"
 
@@ -689,6 +723,10 @@ public final class ScreenshotIndex: @unchecked Sendable {
                     bind: { .optional($0.textRecognizedBy) }, read: { $0.textRecognizedBy = $1.text }),
         IndexColumn("text_error", "TEXT", addedIn: 3,
                     bind: { .optional($0.textError) }, read: { $0.textError = $1.text }),
+        // 2026-11-28 (wave 1, ticket 08): what "Read Text in Existing Screenshots…" puts back on Stop. Added to
+        // migration 3 before it shipped (Parag's decision; wiki "search-filters-and-text", ticket 08).
+        IndexColumn("text_status_before_run", "TEXT", addedIn: 3, bind: { .optional($0.textStatusBeforeRun?.rawValue) },
+                    read: { $0.textStatusBeforeRun = $1.text.flatMap(TextStatusBeforeRun.init(rawValue:)) }),
     ]
 
     /// Applied in order by `SQLiteDatabase.migrate`; `user_version` is the last one applied. Versions are 1, 2, 3, ...
@@ -728,7 +766,7 @@ public final class ScreenshotIndex: @unchecked Sendable {
         ]),
         SQLiteMigration(version: 2, statements: addColumns("restored_by_undo")),
         SQLiteMigration(version: 3, statements:
-            addColumns("recognized_text", "text_status", "text_recognized_by", "text_error")
+            addColumns("recognized_text", "text_status", "text_recognized_by", "text_error", "text_status_before_run")
                 + rebuildFTS(ftsColumns.map(\.name)) + [
             // Story 23: the date filter's condition, matched exactly by the expression (SQLite uses an expression index
             // only for the identical expression: https://www.sqlite.org/expridx.html).

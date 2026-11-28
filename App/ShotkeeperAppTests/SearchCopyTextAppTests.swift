@@ -318,6 +318,42 @@ final class SearchCopyTextAppTests: XCTestCase {
         XCTAssertEqual(pasteboard.changeCount, before)
     }
 
+    /// Story 36 (PR #37 review): ⇧⌘C on a queued row reads it now, ahead of the queue. A row queued by "Read Text in
+    /// Existing Screenshots…" leaves that run, so Stop leaves it queued and the copy still happens.
+    func testShiftCommandCOnARowQueuedByARunReadsItNowAndStopLeavesIt() async throws {
+        try start()
+        defer { close() }
+        var row = try await show(status: nil)
+        XCTAssertEqual(try index.queueExistingForText(), [row.id])
+        await controller.model.waitForPendingSearch()
+        let queued = await waitUntil { self.controller.model.state.copyTextBadge == .reading }
+        XCTAssertTrue(queued)
+
+        XCTAssertTrue(controller.handle(.copyText))
+        await controller.resultActions.readRequest?.value
+        XCTAssertEqual(readRequests, [row.id], "read now, ahead of the queue")
+        XCTAssertNil(try index.lookup(id: row.id)?.textStatusBeforeRun, "no longer the run's")
+        let putBack = try await ReadExistingText(index: index).stop()
+        XCTAssertEqual(putBack, [], "Stop leaves it")
+        row = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertEqual(row.textStatus, .pending)
+        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash, ifPath: row.path)
+        let copied = await waitUntil { self.pasteboard.string(forType: .string) == "Order #A-20417" }
+        XCTAssertTrue(copied)
+    }
+
+    /// The backstop: rows Stop put back drop a Copy Text waiting for them; a copy waiting for another row is kept.
+    func testRowsPutBackByStopDropTheirWaitingCopy() async throws {
+        try start()
+        defer { close() }
+        let row = try await show(status: .pending)
+        XCTAssertTrue(controller.handle(.copyText))
+        controller.resultActions.readsCancelled([row.id + 1])
+        XCTAssertEqual(controller.model.state.waitingTextCopy?.id, row.id)
+        controller.resultActions.readsCancelled([row.id])
+        XCTAssertNil(controller.model.state.waitingTextCopy)
+    }
+
     // MARK: The change feed (refreshes while the panel is shown)
 
     /// Saves `count` pending rows and shows the panel with all of them listed.

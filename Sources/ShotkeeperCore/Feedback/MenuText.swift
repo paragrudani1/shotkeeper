@@ -159,11 +159,15 @@ public enum MenuText {
     }
 
     /// The menu's last message when a run ends; nil while it runs. Design §5 gives the first three; "The text in 2
-    /// screenshots could not be read." (nothing read, some failed) and the singular forms are added here.
+    /// screenshots could not be read." (nothing read, some failed), "Finished reading text." (every row left the run
+    /// before it was read: the user asked for it in search, or it was analysed again) and the singular forms are
+    /// added here.
     public static func readExistingTextResult(_ progress: ReadExistingTextProgress) -> String? {
         switch progress.phase {
         case .reading:
             return nil
+        case .finished where progress.read == 0 && progress.failed == 0:
+            return "Finished reading text."
         case .finished where progress.read == 0 && progress.failed > 0:
             return "The text in \(screenshots(progress.failed)) could not be read."
         case .finished:

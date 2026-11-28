@@ -67,12 +67,13 @@ public actor ReadExistingText {
     @discardableResult
     public func start() throws -> Int {
         let changes = index.changes() // subscribed before queueing, so no read of a queued row is missed
-        let ids = try index.queueExistingForText()
-        guard !ids.isEmpty else { return 0 }
         if progress == nil {
             read = 0
             failed = 0
+            save() // before queueing: a quit right after it must not resume with an earlier run's counts
         }
+        let ids = try index.queueExistingForText()
+        guard !ids.isEmpty else { return 0 }
         waiting.formUnion(ids)
         watch(changes)
         report(.reading)
@@ -95,14 +96,17 @@ public actor ReadExistingText {
     }
 
     /// "Stop Reading Text": the rows not read yet go back as they were (never requested, or failed with their old
-    /// reason). Rows queued by new screenshots stay `pending`; rows already read keep their text. A read in progress
-    /// is not stored (its row is no longer `pending`).
-    public func stop() throws {
-        let restored = Set(try index.unqueueExistingText())
-        guard progress != nil else { return }
+    /// reason). Rows queued by new screenshots or asked for by the user (`ScreenshotIndex.requestText`) stay
+    /// `pending`; rows already read keep their text. A read in progress is not stored (its row is no longer
+    /// `pending`). Returns the ids put back, so the search panel can drop a Copy Text still waiting for one of them.
+    @discardableResult
+    public func stop() throws -> [Int64] {
+        let restored = try index.unqueueExistingText()
+        guard progress != nil else { return restored }
         for id in waiting.subtracting(restored) { settle(id) } // read before Stop, its change not handled yet
         waiting = []
         report(.stopped)
+        return restored
     }
 
     private func watch(_ changes: AsyncStream<IndexChange>) {
@@ -129,7 +133,8 @@ public actor ReadExistingText {
         switch row?.textStatus {
         case .done?, .noText?: read += 1
         case .failed?: failed += 1
-        // Gone from the index, or analysed again (the processor queued its new content): not this run's any more.
+        // Gone from the index, analysed again (the processor saved a fresh entry), or asked for by the user
+        // (`requestText` took it out of the run): not this run's any more, and not counted.
         case .pending?, nil: break
         }
         return true
@@ -144,6 +149,9 @@ public actor ReadExistingText {
             progress = nil
             watchTask?.cancel()
             watchTask = nil
+            read = 0
+            failed = 0
+            save() // the run is over: the file never keeps counts a later run could pick up
         }
         continuation.yield(update)
     }

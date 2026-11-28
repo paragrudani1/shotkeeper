@@ -535,6 +535,8 @@ final class ScreenshotProcessorTests: XCTestCase {
         XCTAssertEqual(read(dir.url.appendingPathComponent("Desktop/Acme - March invoice.png")), "taken")
         let row = try XCTUnwrap(index.lookup(byPath: expected.path))
         XCTAssertEqual(row.title, "Acme - March invoice")
+        XCTAssertEqual(row.note, "renamed by the user")
+        XCTAssertEqual(row.textStatus, .pending, "the text columns are not written by a rename")
         XCTAssertNil(try index.lookup(byPath: current.path))
         XCTAssertEqual(try index.search("march").map(\.path), [expected.path])
         XCTAssertEqual(try undoLog.records().last?.id, result.undoRecordID)
