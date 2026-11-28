@@ -796,3 +796,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   and a job hit by Pause while offline shows "paused" until it's back online. In both cases the queue drops the job and
   nothing is sent. CI passed on `31a4c8e`, and I pushed the held docs commit `caa43cc` to `t3/wave2`. Merge follows
   that commit's CI.
+- 2026-11-28: PR 48 (wave 2) merged into main as `08a677e` via merge-if-green at `caa43cc`. Plan change (chief of
+  staff): wave 3 integrates now without the README Spotlight claim, ticket 05 follows the overnight check, and 0.3.0
+  ships waves 2 and 3 as soon as wave 3 lands. That is sooner feedback, in line with Parag's "just release". The
+  clean-up integration branch `t3/cleanup` was cut from main at `08a677e` rather than from wave 2 as the tickets README
+  says, because wave 2 is on main now. Four agents started: wave 3 integration (ticket 06), clean-up 01 (migration 5),
+  02 (trash choke point) and 05 (duplicates window). 03 starts when a slot frees.
