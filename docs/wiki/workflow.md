@@ -916,3 +916,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-29: PR 53 (clean-up 03) merged into `t3/cleanup` as `6756d40` via merge-if-green at `69b558e`. Its "Wiki
   lines to add" are still owed to `docs/wiki/clean-up.md`; the ticket 07 brief carries them. Ticket 07 starts when
   PR 54 (05) merges.
+- 2026-11-29: PR 54 (clean-up 05) merged into `t3/cleanup` as `0d5adf5` via merge-if-green at `0734d0c`. Clean-up 07
+  (Move to Trash, the critical path) started from `0d5adf5`. Its brief carries every owed item: the `.trash` undo via
+  `renameNoReplace`, no `restored_by_undo` on trash records, symlinks, logging the real "no Trash" error code, no menu
+  Undo during a run, PR 53's wiki lines, and real-Mac check 4 (SMB) as a ship gate. Ticket 06 waits for PR 55.
