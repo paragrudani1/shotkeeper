@@ -709,3 +709,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   Left as-is: the `gh` error-text and asset-state citations, and the repeated SHA-1 grep.
 - 2026-11-28: PR 44 merged into main as `e97774f` via merge-if-green at `96c4e42`. I tagged `v0.2.0` (annotated) on
   `e97774f` and pushed it; release run 46176681894 started.
+- 2026-11-28: **0.2.0 released.** Release run 46176681894 succeeded (build, then publish). Log: the identity is
+  `6F33B4F0…4B5B` "Shotkeeper Release", the .p12 was removed after import, "DR shape: ok", and the DR is `certificate
+  leaf = H"6f33b4f0…"`; the feed served the new appcast on attempt 1. Release
+  https://github.com/paragrudani1/shotkeeper/releases/tag/v0.2.0 is published, not a draft, with `Shotkeeper-0.2.0.zip`
+  (4,602,303 bytes) and `appcast.xml`. The live appcast has version 200, short version 0.2.0, minimum macOS 15.0 and
+  an `edSignature`. No one has run it on a real Mac yet; Parag reports problems as feedback.
