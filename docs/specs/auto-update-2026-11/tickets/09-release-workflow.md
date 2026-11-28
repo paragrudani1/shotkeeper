@@ -26,6 +26,9 @@ workflow file adds only wiring, the keychain steps, `generate_appcast` and `gh r
       generate`; Release build with `CODE_SIGNING_ALLOWED=NO` and the plan's `MARKETING_VERSION` /
       `CURRENT_PROJECT_VERSION` overrides; plist check with the expected versions and `SUPublicEDKey`; one artifact
       (`ditto`-archived app, Sparkle `bin/`, plan output).
+      *Changed 2026-11-28 (PR 43 review): the artifact no longer carries Sparkle `bin/`; `publish` fetches Sparkle
+      2.10.1 itself against the SHA-256 pinned in `scripts/fetch-sparkle-tools.sh`, re-derives the plan from the tag,
+      and signs by the certificate SHA-1. See `docs/wiki/auto-update.md`.*
 - [ ] Job `publish` (`environment: release`, `contents: write`, needs `build`; only system tools and
       `generate_appcast`): random keychain password masked with `::add-mask::`; `.p12` decoded to `$RUNNER_TEMP`,
       keychain commands in the spec's order ([G1]), `.p12` deleted right after import; signing script with

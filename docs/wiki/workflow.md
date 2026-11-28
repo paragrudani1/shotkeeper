@@ -686,3 +686,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   started with five extra requirements: consent checked at the click, its own route for "Use This Name", one index write
   for rename, the save path read from the index, and the reanalyze/Stop race. AGENTS.md gained a worktree rule after the
   branch-reset slip.
+- 2026-11-28: PR 43 fix agent pushed `34d86c7`: publish fetches Sparkle 2.10.1 itself (`scripts/fetch-sparkle-tools.sh`,
+  SHA-256 from Sparkle's `Package.swift`), the build artifact holds no Sparkle tools, publish re-derives every plan value
+  from the tag (a tampered notes name could have put the keychain into the public appcast), there is an exact 64-byte
+  signature check, signing is by certificate SHA-1, and a stale draft makes the run refuse. Ticket 09 got a dated
+  "changed" note (the requirements are unchanged).
