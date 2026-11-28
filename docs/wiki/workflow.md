@@ -832,3 +832,11 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   downgrade note was wrong (an older build doesn't re-queue the row), `markPutBack` now says it trusts its caller, and
   the `recordOpened` doc matches its return value. Ticket 09 must run the put-back rule before the hash lookup. Left:
   the long doc lines in `+Reanalyze.swift` (several predate this PR).
+- 2026-11-28: PR 49 (clean-up 02) merged into `t3/cleanup` as `b444bc3` at `ee570ea`. Docs PR 51 merged into main as
+  `120b707` at `0c6caa9`. It touches only docs plus the AGENTS.md worktree rule, and has no CI checks because of the
+  paths filter, so I used a direct `--match-head-commit` merge instead of merge-if-green. PR 52 final review (high):
+  merge, no blockers. Launch, privacy and no-upload are clean. Should-fix: `show(typing:)` changes the query under an
+  open consent card. Nits: pin the `AppEnum` names in the CI metadata check, run the metadata check in the release
+  build, de-duplicate the timing code. Story 19 needs only a test at the clean-up integration
+  (`FindScreenshotsRequestTests`); `searchSQL`'s `s.status = 'done'` already filters. A fix agent started and merges
+  main (with the docs) into `t3/wave3` first. PR 53 (clean-up 03, undo batches) opened; a review started.
