@@ -49,6 +49,14 @@ Status: version 0.1.0, early. Read [Known limits](#known-limits) before relying 
 
 App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, `index.sqlite` and `undo.jsonl`.
 
+## Shortcuts
+
+- **Find Screenshots** returns the screenshot files that match some text, plus optional type, date and source
+  filters, best match first, ranked as in the search window (one file by default, up to 50). It runs in the
+  background without opening a window, reads only Shotkeeper's index on your Mac, and leaves the files where they
+  are. To add it, open a shortcut in the Shortcuts editor and search for "Find Screenshots" in the editor's action
+  search ("Search for apps and actions").
+
 ## Privacy
 
 - **Clairic (cloud):** each screenshot is downscaled on your Mac (longest side 1280 px by default) and sent to

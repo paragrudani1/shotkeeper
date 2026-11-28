@@ -243,4 +243,49 @@ final class FindScreenshotsRequestTests: XCTestCase {
         let index = try self.index([shot("a"), shot("b")])
         XCTAssertEqual(try names(FindScreenshotsRequest(limit: 50), in: index, missing: ["a", "b"]), [])
     }
+
+    // MARK: files(in:indexProblem:...): the action's adapter input, with the approved error copy
+
+    /// Design `docs/design/shortcuts-actions.md` §4, "Errors": the search window's two failure messages, with the steps
+    /// changed for a shortcut.
+    func testAnIndexThatNeverOpenedStopsTheShortcutWithTheProblemSentence() {
+        let problem = UserFacingProblem(message: "the index file is damaged")
+        XCTAssertThrowsError(try FindScreenshotsRequest(text: "a").files(in: nil, indexProblem: problem,
+                                                                       fileExists: { _ in true }, now: now, calendar: utc)) {
+            XCTAssertEqual($0 as? FindScreenshotsFailure, FindScreenshotsFailure(message:
+                "The screenshot index could not be opened. The index file is damaged. Your screenshots are not affected. "
+                + "Quit and reopen Shotkeeper, then run the shortcut again."))
+        }
+    }
+
+    func testASearchThatFailsStopsTheShortcutWithoutThePathOrTheRawError() throws {
+        let dir = try TempDir()
+        let url = dir.url.appendingPathComponent("index.sqlite")
+        let index = try ScreenshotIndex(fileURL: url)
+        try index.save(shot("a"))
+        try SQLiteDatabase(path: url.path).execute("DROP TABLE screenshots_fts")
+        XCTAssertThrowsError(try FindScreenshotsRequest(text: "a").files(in: index, indexProblem: nil,
+                                                                       fileExists: { _ in true }, now: now, calendar: utc)) {
+            // SQLITE_ERROR is 1 (https://www.sqlite.org/rescode.html); SQLite's own "no such table" text is not shown.
+            XCTAssertEqual($0 as? FindScreenshotsFailure, FindScreenshotsFailure(message:
+                "Search failed. The index could not be read (SQLite error 1). Run the shortcut again, or quit and reopen Shotkeeper."))
+        }
+    }
+
+    func testAnOpenIndexGivesTheSameFilesAsRun() throws {
+        let index = try self.index([shot("stripe receipt a"), shot("stripe receipt b"), shot("lunch")])
+        let request = FindScreenshotsRequest(text: "stripe", limit: 5)
+        let files = try request.files(in: index, indexProblem: nil, fileExists: { $0.lastPathComponent != "stripe receipt a.png" },
+                                      now: now, calendar: utc)
+        XCTAssertEqual(files, [URL(fileURLWithPath: path("stripe receipt b"))])
+    }
+
+    func testAnIndexThatNeverOpenedWithoutAKnownProblemStillSaysWhatToDo() {
+        XCTAssertThrowsError(try FindScreenshotsRequest().files(in: nil, indexProblem: nil, fileExists: { _ in true },
+                                                                now: now, calendar: utc)) {
+            XCTAssertEqual(($0 as? FindScreenshotsFailure)?.message,
+                           "The screenshot index could not be opened. The index is not open. Your screenshots are not "
+                           + "affected. Quit and reopen Shotkeeper, then run the shortcut again.")
+        }
+    }
 }

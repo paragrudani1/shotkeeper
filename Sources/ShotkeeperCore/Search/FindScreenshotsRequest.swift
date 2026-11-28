@@ -39,4 +39,30 @@ public struct FindScreenshotsRequest: Equatable, Sendable {
                                     calendar: calendar).rows
         return Array(rows.lazy.map { URL(fileURLWithPath: $0.path) }.filter(fileExists).prefix(limit))
     }
+
+    /// What the action's `perform()` calls: `run`, with every failure turned into the approved copy
+    /// (`docs/design/shortcuts-actions.md` §4, "Errors"). `index` is nil when it never opened at launch; `indexProblem`
+    /// says why.
+    public func files(in index: ScreenshotIndex?, indexProblem: UserFacingProblem?, fileExists: (URL) -> Bool,
+                      now: Date, calendar: Calendar) throws(FindScreenshotsFailure) -> [URL] {
+        guard let index else {
+            let problem = indexProblem ?? UserFacingProblem(message: "the index is not open")
+            throw FindScreenshotsFailure(message: "The screenshot index could not be opened. \(problem.sentence) "
+                                         + "Your screenshots are not affected. Quit and reopen Shotkeeper, then run the shortcut again.")
+        }
+        do {
+            return try run(in: index, fileExists: fileExists, now: now, calendar: calendar)
+        } catch {
+            throw FindScreenshotsFailure(message: "Search failed. \(UserFacingError.problem(for: error).sentence) "
+                                         + "Run the shortcut again, or quit and reopen Shotkeeper.")
+        }
+    }
+}
+
+/// Why Find Screenshots stopped, as Shortcuts shows it: what failed, `UserFacingProblem.sentence`, what to do. Never a
+/// path, a raw error or recognized text.
+public struct FindScreenshotsFailure: Error, Equatable, Sendable {
+    public let message: String
+
+    public init(message: String) { self.message = message }
 }

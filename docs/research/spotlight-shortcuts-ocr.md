@@ -199,6 +199,10 @@ files works on 14 (`AppIntent` + `ReturnsValue<[IntentFile]>`). `IndexedEntity` 
   valid" [W24a]. That suits Shotkeeper, because it renames and moves files (**inferred**).
 - How Shortcuts treats an `IntentFile` that points at a user file in place (copy or reference, and the
   `removedOnCompletion` default) is not described in prose (**silent**; only the property names are listed in [AI11]).
+  - Correction 2026-11-28 (PR 34 review): the `removedOnCompletion` default is documented. Its own page,
+    https://developer.apple.com/documentation/appintents/intentfile/removedoncompletion (macOS 13+): "Indicates whether
+    the file should be automatically deleted from disk when the Shortcut is done running. `false` by default." The
+    copy-or-reference question stays **silent**.
 
 ### Running in the background vs bringing the app forward
 - Without `supportedModes`, the system "typically" runs the intent in the background [AI15]. `OpenIntent` and

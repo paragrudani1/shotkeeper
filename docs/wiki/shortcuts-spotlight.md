@@ -69,3 +69,85 @@ deviations go here. Ticket 02 created this page; later tickets append dated line
   the order, dropping the lookahead, a lookahead of 100, and ignoring the source each turn at least one test red.
 - 2026-11-28: `scripts/lint.sh --self-test` and `scripts/lint.sh` green; a core file importing `AppIntents` or
   `@preconcurrency import CoreSpotlight` is reported.
+
+## Ticket 03: "Find Screenshots" action (2026-11-28)
+
+### What was built
+- `App/Shotkeeper/Intents/` (new; ticket 04 adds to it):
+  - `FindScreenshotsIntent.swift`: the `AppIntent`, with the design note's identifiers, title, description,
+    parameter titles, help, prompts and summary ("Find screenshots of ‹Text›", then Type, Date, Source, Limit). No
+    `openAppWhenRun`. `perform()` maps the parameters to `FindScreenshotsRequest` and returns
+    `ReturnsValue<[IntentFile]>`: each file is the screenshot **in place** (`IntentFile(fileURL:filename:type:)`, its
+    file name, `UTType(filenameExtension:)`), with `removedOnCompletion = false` set explicitly. Nothing is copied,
+    moved, renamed or written.
+  - `ShortcutsOptions.swift`: `ScreenshotTypeOption` and `DateOption` (`AppEnum`), raw values written out as literals,
+    each mapped to `ContentType?` / `DateFilter?`. App test `ShortcutsOptionsTests` pins every raw value and label.
+  - `ShortcutsAppAccess.swift`: the index opened at launch (or its problem) plus the launch gate, registered with
+    `AppDependencyManager.shared` in `AppDelegate.init`, right after the coordinator opens the index and before
+    `applicationDidFinishLaunching` [AI14]. The intent reads it through `@AppDependency`.
+- Core: `FindScreenshotsRequest.files(in:indexProblem:...)` throws `FindScreenshotsFailure` with the design note's two
+  error messages (§4 "Errors"): "The screenshot index could not be opened. ‹sentence› Your screenshots are not
+  affected. Quit and reopen Shotkeeper, then run the shortcut again." and "Search failed. ‹sentence› Run the shortcut
+  again, or quit and reopen Shotkeeper." ‹sentence› is `UserFacingError.problem(for:)`'s, so never a path, raw error or
+  recognized text. Core `LaunchSetupGate` decides whether setup opens at launch.
+- Logs (unified log, subsystem `dev.shotkeeper.Shotkeeper`): category `shortcuts` has one line per run, with the
+  file count, the limit, the run time and how long after launch the intent started; on failure only the times.
+  Category `launch` has the launch's Apple event class/ID (four-character codes) and `launchIsDefaultLaunch`. No
+  query text, titles or paths.
+- CI `macos-app`, step "Check App Intents metadata" after the Release build: fails if `Shotkeeper.app` lacks
+  `Contents/Resources/Metadata.appintents`, or its `extract.actionsdata` lacks one of `EXPECTED_INTENTS` (now
+  `FindScreenshotsIntent`) among the keys of `actions`, or if `FindScreenshotsIntent`'s parameter names are not
+  exactly `text, contentType, date, source, limit` (`actions.<intent>.parameters[].name`, as run 46160170106 printed
+  them; added 2026-11-28, PR 34 review). File and shape pinned from the probe's CI run 46149736973
+  (2026-11-28: `extract.actionsdata` + `version.json`; `actions` keyed `FindProbeScreenshots`, `OpenProbePanel`). The
+  step also prints each action's parameter names, so the first run on this PR confirms the file for the real app.
+- README: a "Shortcuts" section with one line on the action and where to find it (the editor's action search).
+
+### Decisions and notes
+- 2026-11-28: **intent launches and the setup window.** Nothing in `docs/research/` says whether a launch the system
+  makes to run an intent is told apart in `applicationDidFinishLaunching`, and Linux can't check. Chosen suppression,
+  on first launch only (setup not yet seen): setup opens `LaunchSetupGate.intentGrace` (1 s) after launch instead of at
+  once, and not at all if an intent's `perform()` started in that second or AppKit's `launchIsDefaultLaunch` is
+  false. A suppressed setup opens from the menu's "Finish Setup…" (already shown while setup is unfinished). Cost: a
+  user's first launch shows setup 1 s later. The real-Mac check reads the `launch` and `shortcuts` log lines to record
+  what an intent launch looks like (Apple event, default flag, ms from launch to `perform()`), and whether 1 s is
+  enough; the result goes here.
+- 2026-11-28 (PR 34 review, approved by Parag 2026-11-28): **the launch gate is the 1 s delay plus the "an intent
+  started" flag only.** `launchIsDefaultLaunch` no longer hides setup: Apple's page says it is also false "if the app
+  had saved state that will be restored" (https://developer.apple.com/documentation/appkit/nsapplication/launchisdefaultuserinfokey),
+  so a user's own launch could lose setup. It is still logged (category `launch`). Opening the app again while setup is
+  unfinished (`applicationShouldHandleReopen`) shows setup, also after an intent launch; `LaunchSetupGate.showsSetupOnReopen`.
+  Setup shown by the launch delay or a reopen never restarts a setup window that is already open (it comes to the
+  front). The intent's log line also gives the ms since `applicationDidFinishLaunching` ("before" if it started first).
+- 2026-11-28: **"with setup unfinished the action returns an empty list"** holds because nothing is indexed before
+  setup finishes: the index opens (empty) at launch and the action returns `[]`, not an error. There is no separate
+  setup check in the intent, so a user who re-runs setup from Settings still finds the screenshots already indexed.
+- 2026-11-28: **no `openAppWhenRun` and no window:** the intent touches no UI. An intent launch starts the app's
+  normal services (watching, as after any launch) and shows the menu bar item; no search panel or setup window.
+- 2026-11-28: **[Δ design] no Source placeholder.** The design note asks for the placeholder "App or site".
+  `String.IntentInputOptions` has only keyboard type, capitalization, multiline, autocorrect, smart quotes and smart
+  dashes (https://developer.apple.com/documentation/swift/string/intentinputoptions), and `docs/research/` has no
+  placeholder API. Shortcuts shows the parameter title "Source" in the empty field instead. Approved by Parag
+  2026-11-28.
+- 2026-11-28: **[Δ design] the result variable is not named "Screenshots".** No documented API sets the display name
+  of an intent's result (`ReturnsValue` has none, https://developer.apple.com/documentation/appintents/returnsvalue).
+  As the design note foresaw, the next step sees the action's title. The real-Mac check records what it shows.
+  Approved by Parag 2026-11-28.
+- 2026-11-28: **Type, Date and Limit are non-optional with defaults** (Any, Any time, 1), Text and Source are
+  `String?`. None is required in Shortcuts, so a blank action means "the newest screenshot". These types are part of
+  what saved shortcuts store: keep them.
+- 2026-11-28: **the AppShortcutsProvider (`ShotkeeperShortcuts`) is ticket 04's**: its only App Shortcut is "Search in
+  Shotkeeper", and an empty provider is pointless.
+
+### Verification
+- 2026-11-28: core tests on Linux (`scripts/test-linux.sh`): 4 new `FindScreenshotsRequestTests` for `files`, 4
+  `LaunchSetupGateTests`. The intent, enums and registration compile only in CI (`macos-app`); the app test
+  `ShortcutsOptionsTests` runs there too. The CI step was run locally against fake bundles: passes with the intent
+  named, fails with it missing and with no `Metadata.appintents`.
+- 2026-11-28 (PR 34 review fixes): `scripts/lint.sh` and the Linux core tests green (646 tests);
+  `LaunchSetupGateTests` now has 5 tests (adds `testReopeningAfterAnIntentLaunchShowsSetup`,
+  `testLaunchFinishedIsRecordedForTheIntentLog`). The frozen-parameter check was run locally on a fake
+  `extract.actionsdata`: passes with the five names, fails with one renamed. The reopen path has no app seam: it is a
+  real-Mac check, with "setup comes to the front on a first launch from Finder".
+- Pending: `macos-app` CI on the PR, and the real-Mac checks (PR body): the action in the editor's action search,
+  `SK Find`/`SK Find 3` results, files unchanged in place, launch with Shotkeeper quit, the Desktop privacy prompt.
