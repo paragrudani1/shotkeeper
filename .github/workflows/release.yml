@@ -262,18 +262,21 @@ jobs:
           rm -rf "$W/rehearsal"
 
       # [G1] keychain steps (in scripts/import-signing-cert.sh, which makes and masks the keychain password). The
-      # decoded .p12 lives only in $RUNNER_TEMP and the script removes it right after the import.
+      # decoded .p12 lives only in $RUNNER_TEMP and the script removes it right after the import. The .p12 and the
+      # keychain go in a folder of their own ($RUNNER_TEMP/keys, which must not exist yet), never inside $W, where the
+      # build job's zip was unpacked.
       - name: Import the release certificate into a temporary keychain
         env:
           SIGNING_CERT_P12_BASE64: ${{ secrets.SIGNING_CERT_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.SIGNING_CERT_P12_PASSWORD }}
         run: |
           set -euo pipefail
-          W="$RUNNER_TEMP/release"
+          K="$RUNNER_TEMP/keys"
           umask 077
-          printf '%s' "$SIGNING_CERT_P12_BASE64" | base64 -D -o "$W/release.p12"
-          /bin/bash scripts/import-signing-cert.sh "$W/release.keychain-db" "$W/release.p12"
-          if ! security find-identity -p codesigning "$W/release.keychain-db" | grep -q "$RELEASE_CERT_SHA1"; then
+          mkdir "$K"
+          printf '%s' "$SIGNING_CERT_P12_BASE64" | base64 -D -o "$K/release.p12"
+          /bin/bash scripts/import-signing-cert.sh "$K/release.keychain-db" "$K/release.p12"
+          if ! security find-identity -p codesigning "$K/release.keychain-db" | grep -q "$RELEASE_CERT_SHA1"; then
             echo "::error::The imported identity is not the Shotkeeper Release certificate $RELEASE_CERT_SHA1"
             exit 1
           fi
@@ -284,7 +287,7 @@ jobs:
         run: |
           set -euo pipefail
           W="$RUNNER_TEMP/release"
-          /bin/bash scripts/sign-app.sh --keychain "$W/release.keychain-db" "$RELEASE_CERT_SHA1" "$W/app/Shotkeeper.app"
+          /bin/bash scripts/sign-app.sh --keychain "$RUNNER_TEMP/keys/release.keychain-db" "$RELEASE_CERT_SHA1" "$W/app/Shotkeeper.app"
 
       - name: Zip the signed app and verify the zip
         run: |
@@ -353,7 +356,7 @@ jobs:
         if: always()
         run: |
           W="$RUNNER_TEMP/release"
-          for kc in "$W/rehearsal.keychain-db" "$W/release.keychain-db"; do
+          for kc in "$W/rehearsal.keychain-db" "$RUNNER_TEMP/keys/release.keychain-db"; do
             if [ -e "$kc" ]; then security delete-keychain "$kc" || true; fi
           done
-          rm -rf "$W"
+          rm -rf "$W" "$RUNNER_TEMP/keys"

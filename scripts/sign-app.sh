@@ -330,7 +330,7 @@ fi
 [ "$#" -eq 2 ] || usage
 IDENTITY="$1"
 APP="$2"
-if [ "$IDENTITY" != "-" ] && ! printf '%s\n' "$IDENTITY" | grep -Eqx '[0-9A-Fa-f]{40}'; then
+if [ "$IDENTITY" != "-" ] && ! [[ "$IDENTITY" =~ ^[0-9A-Fa-f]{40}$ ]]; then
   echo "sign-app: unknown identity (expected - or a certificate's SHA-1, 40 hex digits)" >&2
   exit 2
 fi
