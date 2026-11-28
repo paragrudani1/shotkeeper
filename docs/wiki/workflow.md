@@ -553,3 +553,5 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   Chief of staff's call on how: amend **migration 3** itself, because it is wave 1's own and has never shipped (main
   is v2), so wave 2's migration 4 stays. A fix agent is doing the column and the 07/08 fixes (`requestText` takes a row
   out of the run, a ⇧⌘C wait calls `readNow`, Stop cancels waiting copies).
+- 2026-11-28: **PR #36 merged into `t3/wave1-search`** (`785818a`; wave 1 07, read on demand). Only #37 (08) remains
+  in wave 1. Its fix agent merges this tip.
