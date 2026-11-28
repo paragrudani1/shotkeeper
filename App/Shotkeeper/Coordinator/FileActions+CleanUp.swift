@@ -22,6 +22,10 @@ final class CleanUpCheck {
     @ObservationIgnored var processor: ScreenshotProcessor?
     /// The scope from the settings snapshot and the watched folder; set by the coordinator.
     @ObservationIgnored var scope: @MainActor () -> CleanUpScope? = { nil }
+    /// The scope the last check used: the header's tooltip reads it instead of building the scope on every render.
+    private(set) var checkedScope: CleanUpScope?
+    /// The whole-content digest (`ContentDigest`); tests inject a slow one to close the window mid-check.
+    @ObservationIgnored var digest: @Sendable (URL) throws -> UInt64 = { try ContentDigest.compute(for: $0) }
     /// VoiceOver announcements (design §11). Replaced in tests.
     @ObservationIgnored var announce: @MainActor (String) -> Void = { CleanUpCheck.post($0) }
     @ObservationIgnored var beep: @MainActor () -> Void = { NSSound.beep() }
@@ -43,6 +47,7 @@ final class CleanUpCheck {
             state.failCheck()  // the index did not open
             return
         }
+        checkedScope = scope
         state.watchedName = scope.watchedFolder.map(Self.displayName)
         state.organizedName = scope.organizedFolder.map(Self.displayName)
         state.sameFolder = scope.watchedFolder != nil && scope.watchedFolder == scope.organizedFolder
@@ -53,8 +58,9 @@ final class CleanUpCheck {
                 self.state.report(progress)
             }
         }
+        let digest = self.digest
         let work = Task.detached { () -> Result<CleanUpPlan, any Error> in
-            Result { try processor.cleanUpPlan(scope: scope, progress: progress) }
+            Result { try processor.cleanUpPlan(scope: scope, digest: digest, progress: progress) }
         }
         self.work = work
         let result = await work.value
@@ -71,7 +77,8 @@ final class CleanUpCheck {
         }
     }
 
-    /// Stop (Esc, ⌘.) while checking: nothing is listed until a check finishes.
+    /// Stop (Esc, ⌘.) while checking, and closing the window (`WindowPresenter.showCleanUp`): cancels the walk, and
+    /// nothing is listed until a check finishes.
     func stop() {
         guard state.isChecking else { return }
         generation += 1

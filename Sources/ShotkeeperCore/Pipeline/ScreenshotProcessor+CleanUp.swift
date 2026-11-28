@@ -144,9 +144,13 @@ extension ScreenshotProcessor {
     /// no index row, no undo line and no setting, and calls no analyzer.
     ///
     /// 1. Walk the watched folder (direct children) and the organized folder (any depth), never following symbolic
-    ///    links or entering hidden folders or packages; keep the files `scope` accepts.
+    ///    links or entering hidden folders (a "." name, or Finder's hidden flag on macOS, so `~/Library` is never
+    ///    walked) or packages; keep the files `scope` accepts. A file reached by two paths (hard links: the same
+    ///    volume and file number) is kept once, at the first path walked.
     /// 2. Group by size. Only sizes seen at least twice, with at least one copy that has a `done` row, are read.
-    /// 3. Digest those files in full (`digest`); equal size and digest form a group.
+    /// 3. Fingerprint each of those files, then digest it in full (`digest`); equal size and digest form a group. The
+    ///    fingerprint comes first so a change during the digest shows in ticket 07's "changed since listed" check;
+    ///    a file whose fingerprinted size differs from the walk's changed after the walk and is left out.
     /// 4. List a group only when one of its copies has a `done` row; order its copies by the default Keep rule:
     ///    restored by Undo, `done` row, inside the organized folder, oldest capture date, shortest path then
     ///    alphabetical.
@@ -159,16 +163,25 @@ extension ScreenshotProcessor {
     public func cleanUpPlan(scope: CleanUpScope,
                             digest: (URL) throws -> UInt64 = ContentDigest.compute(for:),
                             progress: (CleanUpProgress) -> Void = { _ in }) throws -> CleanUpPlan {
+        try cleanUpPlan(scope: scope, digest: digest, progress: progress, isHiddenFolder: CleanUpWalk.isHiddenFolder)
+    }
+
+    /// - Parameter isHiddenFolder: Finder's hidden flag (`CleanUpWalk.isHiddenFolder`, Darwin only); tests inject one
+    ///   so the rule runs on Linux.
+    func cleanUpPlan(scope: CleanUpScope, digest: (URL) throws -> UInt64, progress: (CleanUpProgress) -> Void,
+                     isHiddenFolder: (URL) -> Bool) throws -> CleanUpPlan {
         let checkedAt = now()
         let rows = try CleanUpRows(index: index)
         var plan = CleanUpPlan(watched: .notSet, organized: .notSet, knownScreenshots: rows.doneCount,
                                checkedAt: checkedAt)
         var walk = CleanUpWalk(scope: scope, rows: rows)
         if let watched = scope.watchedFolder {
-            plan.watched = try walk.visit(root: watched, recursive: false, progress: progress)
+            plan.watched = try walk.visit(root: watched, recursive: false, isHiddenFolder: isHiddenFolder,
+                                          progress: progress)
         }
         if let organized = scope.organizedFolder {
-            plan.organized = try walk.visit(root: organized, recursive: true, progress: progress)
+            plan.organized = try walk.visit(root: organized, recursive: true, isHiddenFolder: isHiddenFolder,
+                                            progress: progress)
         }
         plan.filesChecked = walk.files.count
         plan.skipped.unreadable = walk.unreadable
@@ -178,12 +191,18 @@ extension ScreenshotProcessor {
         let bySize = Dictionary(grouping: walk.files, by: \.size)
         let toCompare = bySize.values.filter { $0.count > 1 && $0.contains { rows.isDone($0.rowPath) } }
             .flatMap { $0 }.sorted { $0.path < $1.path }
-        var byKey: [String: [CleanUpWalk.File]] = [:]
+        var byKey: [String: [(file: CleanUpWalk.File, fingerprint: String)]] = [:]
         for (offset, file) in toCompare.enumerated() {
             try Task.checkCancellation()
             do {
-                let value = try digest(file.url)
-                byKey["\(file.size)-\(String(value, radix: 16))", default: []].append(file)
+                // Fingerprint before the digest: a later change makes the listed fingerprint stale, which ticket 07
+                // refuses. A size that differs from the walk's means the file changed in between: left out (Check
+                // Again lists it).
+                let fingerprint = try ContentFingerprint.computeWithSize(for: file.url)
+                if fingerprint.size == file.size {
+                    let value = try digest(file.url)
+                    byKey["\(file.size)-\(String(value, radix: 16))", default: []].append((file, fingerprint.value))
+                }
             } catch {
                 plan.skipped.unreadable += 1
             }
@@ -191,16 +210,8 @@ extension ScreenshotProcessor {
         }
 
         var listedPaths: Set<String> = []
-        for (key, files) in byKey where files.count > 1 && files.contains(where: { rows.isDone($0.rowPath) }) {
-            var copies: [CleanUpCandidate] = []
-            for file in files {
-                guard let fingerprint = try? ContentFingerprint.compute(for: file.url) else {
-                    plan.skipped.unreadable += 1
-                    continue
-                }
-                copies.append(rows.candidate(for: file, fingerprint: fingerprint))
-            }
-            guard copies.count > 1, copies.contains(where: \.isDone) else { continue }
+        for (key, files) in byKey where files.count > 1 && files.contains(where: { rows.isDone($0.file.rowPath) }) {
+            var copies = files.map { rows.candidate(for: $0.file, fingerprint: $0.fingerprint) }
             copies.sort(by: Self.keepsBefore)
             plan.duplicateGroups.append(CleanUpGroup(id: key, copies: copies,
                                                      keepReason: Self.keepReason(copies[0], over: copies[1])))
@@ -297,12 +308,20 @@ struct CleanUpWalk {
         var path: String { url.path }
     }
 
+    /// A file's identity on disk: hard links to one file share it.
+    private struct FileID: Hashable {
+        var volume: UInt64
+        var file: UInt64
+    }
+
     let scope: CleanUpScope
     let rows: CleanUpRows
     private(set) var files: [File] = []
     private(set) var unreadable = 0
     private(set) var outsideScope = 0
     private var seen: Set<String> = []
+    /// Where each file's first path is in `files`.
+    private var fileByID: [FileID: Int] = [:]
 
     init(scope: CleanUpScope, rows: CleanUpRows) {
         self.scope = scope
@@ -310,7 +329,9 @@ struct CleanUpWalk {
     }
 
     /// Walks `root` (its direct children, or every folder below it), adding in-scope files.
-    mutating func visit(root: URL, recursive: Bool, progress: (CleanUpProgress) -> Void) throws -> CleanUpPlan.FolderState {
+    /// - Parameter isHiddenFolder: Finder's hidden flag (`Self.isHiddenFolder`); a folder it accepts is not entered.
+    mutating func visit(root: URL, recursive: Bool, isHiddenFolder: (URL) -> Bool,
+                        progress: (CleanUpProgress) -> Void) throws -> CleanUpPlan.FolderState {
         let fm = FileManager.default
         var isFolder: ObjCBool = false
         guard fm.fileExists(atPath: root.path, isDirectory: &isFolder), isFolder.boolValue else { return .missing }
@@ -328,7 +349,7 @@ struct CleanUpWalk {
                 }
                 let type = attributes[.type] as? FileAttributeType
                 if type == .typeDirectory {
-                    if recursive, !CleanUpScope.isPackageName(name), !Self.isPackage(url) {
+                    if recursive, !CleanUpScope.isPackageName(name), !Self.isPackage(url), !isHiddenFolder(url) {
                         folders.append((url, resolved.appendingPathComponent(name, isDirectory: true)))
                     }
                     continue
@@ -346,12 +367,36 @@ struct CleanUpWalk {
                 let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
                 let created = (attributes[.creationDate] as? Date) ?? (attributes[.modificationDate] as? Date)
                     ?? Date(timeIntervalSince1970: 0)
-                files.append(File(url: url, rowPath: rowPath, size: size, created: created, location: location))
+                let file = File(url: url, rowPath: rowPath, size: size, created: created, location: location)
+                // A hard link to a file already walked is the same file, not a copy of it: listed once, at the path
+                // with an index row if only the later one has it (so a link on the Desktop can't hide the indexed
+                // file), else at the first path walked.
+                if let volume = (attributes[.systemNumber] as? NSNumber)?.uint64Value,
+                   let number = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value {
+                    let id = FileID(volume: volume, file: number)
+                    if let earlier = fileByID[id] {
+                        if !rows.hasRow(files[earlier].rowPath), rows.hasRow(rowPath) { files[earlier] = file }
+                        continue
+                    }
+                    fileByID[id] = files.count
+                }
+                files.append(file)
                 if files.count % 100 == 0 { progress(.listing(files: files.count)) }
             }
         }
         progress(.listing(files: files.count))
         return .listed
+    }
+
+    /// A folder Finder hides without a "." name (`~/Library`): walking it is slow and can bring up privacy prompts
+    /// for other apps' data when the organized folder is the home folder (research §4's reason for skipping the
+    /// Trash). Darwin only; Linux has no such flag (the "." rule applies everywhere).
+    static func isHiddenFolder(_ url: URL) -> Bool {
+        #if canImport(Darwin)
+        return (try? url.resourceValues(forKeys: [.isHiddenKey]))?.isHidden == true
+        #else
+        return false
+        #endif
     }
 
     /// A macOS package (an app, a Photos library): its insides are not the user's loose files.

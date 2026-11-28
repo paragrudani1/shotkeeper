@@ -6,12 +6,16 @@ import SwiftUI
 @MainActor
 final class WindowPresenter {
     private var windows: [String: NSWindow] = [:]
+    private var closeObservers: [String: any NSObjectProtocol] = [:]
 
     /// - Parameters:
     ///   - minSize: the smallest content size the user can resize to; nil leaves AppKit's default.
     ///   - frameAutosaveName: remembers the window's frame between openings and launches.
+    ///   - onClose: called every time the window closes, however it is closed: `close(id:)`, the close button,
+    ///     File > Close (⌘W from the main menu). Set when the window is built; a later `show` keeps the first one.
     func show<Content: View>(id: String, title: String, size: NSSize, resizable: Bool = true, minSize: NSSize? = nil,
-                             frameAutosaveName: String? = nil, @ViewBuilder content: () -> Content) {
+                             frameAutosaveName: String? = nil, onClose: (@MainActor () -> Void)? = nil,
+                             @ViewBuilder content: () -> Content) {
         if let window = windows[id] {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
@@ -26,16 +30,26 @@ final class WindowPresenter {
         window.center()
         if let frameAutosaveName { window.setFrameAutosaveName(frameAutosaveName) }  // applies a saved frame
         windows[id] = window
+        if let onClose {
+            // Posted synchronously on the main thread by `NSWindow.close`, which every close path ends in.
+            closeObservers[id] = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification, object: window, queue: nil
+            ) { _ in MainActor.assumeIsolated { onClose() } }
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
 
     func isShown(id: String) -> Bool { windows[id]?.isVisible == true }
 
+    /// The window shown for `id`, also after the close button closed it (tests send it events).
+    func window(id: String) -> NSWindow? { windows[id] }
+
     /// Closes and forgets the window, so the next `show` builds fresh content.
     func close(id: String) {
         windows[id]?.close()
         windows[id] = nil
+        if let observer = closeObservers.removeValue(forKey: id) { NotificationCenter.default.removeObserver(observer) }
     }
 }
 

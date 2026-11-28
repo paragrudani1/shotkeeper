@@ -90,6 +90,81 @@ final class CleanUpAppTests: TempDirectoryTestCase {
         XCTAssertEqual(state.rows, [.pause, .processExisting, .cleanUp, .stopSorting, .search, .settings, .about, .quit])
     }
 
+    /// What a slow digest saw: it blocks until its task is cancelled (or 10 s pass), like a walk of a big folder.
+    private final class SlowDigest: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _started = 0
+        private var _ended = 0
+        private var _cancelled = 0
+        var started: Int { lock.withLock { _started } }
+        var ended: Int { lock.withLock { _ended } }
+        var cancelled: Int { lock.withLock { _cancelled } }
+
+        func digest(_ url: URL) throws -> UInt64 {
+            lock.withLock { _started += 1 }
+            let deadline = Date().addingTimeInterval(10)
+            while !Task.isCancelled, Date() < deadline { usleep(1_000) }
+            lock.withLock {
+                _ended += 1
+                if Task.isCancelled { _cancelled += 1 }
+            }
+            return try ContentDigest.compute(for: url)
+        }
+    }
+
+    private func waitUntil(_ condition: () -> Bool, _ message: String) async {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(condition(), message)
+    }
+
+    /// Review of PR 54: closing the window by any path cancels the walk, so it reads no file for a window that is
+    /// gone. The close button (a real click on it) and ⌘W (`CleanUpWindowActions.close`, the presenter's close).
+    func testClosingTheWindowStopsTheCheck() async throws {
+        let (coordinator, _, _) = try coordinatorWithACopy()
+        let check = coordinator.fileActions.cleanUp
+        check.announce = { _ in }
+        let slow = SlowDigest()
+        check.digest = { try slow.digest($0) }
+        let windows = WindowPresenter()
+        let actions = CleanUpWindowActions(close: { [weak windows] in windows?.close(id: CleanUpView.windowID) })
+        defer { windows.close(id: CleanUpView.windowID) }
+
+        XCTAssertTrue(windows.showCleanUp(check: check, actions: actions), "opening starts the check")
+        await waitUntil({ slow.started == 1 }, "the walk reached the digest")
+        let window = try XCTUnwrap(windows.window(id: CleanUpView.windowID))
+        let closeButton = try XCTUnwrap(window.standardWindowButton(.closeButton))
+        closeButton.performClick(nil)
+        XCTAssertFalse(window.isVisible, "the close button closed the window")
+        await waitUntil({ slow.ended == 1 }, "the walk ended")
+        XCTAssertEqual(slow.cancelled, 1, "the close button cancelled the walk")
+        XCTAssertEqual(check.state.body, .checkStopped)
+
+        XCTAssertTrue(windows.showCleanUp(check: check, actions: actions), "opening it again checks again")
+        XCTAssertFalse(windows.showCleanUp(check: check, actions: actions), "bringing it forward doesn't")
+        await waitUntil({ slow.started == 2 }, "the second walk reached the digest")
+        actions.close()  // ⌘W
+        XCTAssertFalse(windows.isShown(id: CleanUpView.windowID))
+        await waitUntil({ slow.ended == 2 }, "the second walk ended")
+        XCTAssertEqual(slow.cancelled, 2, "⌘W cancelled the walk")
+        XCTAssertEqual(check.state.body, .checkStopped)
+    }
+
+    func testClosingTheWindowAfterTheCheckKeepsTheList() async throws {
+        let (coordinator, _, _) = try coordinatorWithACopy()
+        let check = coordinator.fileActions.cleanUp
+        check.announce = { _ in }
+        let windows = WindowPresenter()
+        defer { windows.close(id: CleanUpView.windowID) }
+        windows.showCleanUp(check: check, actions: .none)
+        await waitUntil({ check.state.body == .list }, "the check finished")
+        XCTAssertEqual(check.checkedScope?.organizedFolder?.lastPathComponent, "Screenshots", "the header's tooltip")
+
+        try XCTUnwrap(windows.window(id: CleanUpView.windowID)?.standardWindowButton(.closeButton)).performClick(nil)
+
+        XCTAssertEqual(check.state.body, .list, "nothing to stop")
+    }
+
     func testTheIndexErrorStateWhenTheIndexIsNotOpen() async {
         let check = CleanUpCheck()
         await check.check()

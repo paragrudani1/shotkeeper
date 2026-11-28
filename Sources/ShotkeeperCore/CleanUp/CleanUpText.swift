@@ -87,6 +87,8 @@ public enum CleanUpText {
     public static let untick = "Untick"
     public static let nothingTicked = "Nothing ticked"
     public static let noDuplicates = "No duplicates. Every screenshot is the only copy of itself."
+    /// Show Only Ticked with nothing ticked (ticket 05 departure 6).
+    public static let noTickedCopies = "No ticked copies."
     public static let openSettings = "Open Settings…"
 
     // Notes on a copy row (design §5.2).

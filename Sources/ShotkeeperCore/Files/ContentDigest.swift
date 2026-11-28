@@ -15,9 +15,26 @@ public enum ContentDigest {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hash = ContentFingerprint.fnv1a64Seed
-        while let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty {
-            hash = ContentFingerprint.fnv1a64(chunk, continuing: hash)
+        var more = true
+        while more {
+            try drainingAutoreleased {
+                if let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty {
+                    hash = ContentFingerprint.fnv1a64(chunk, continuing: hash)
+                } else {
+                    more = false
+                }
+            }
         }
         return hash
+    }
+
+    /// On Darwin, each 1 MiB chunk `FileHandle` returns can be autoreleased: a walk of thousands of files on a
+    /// detached task would hold them all until it ends. A pool per chunk frees each one as soon as it is hashed.
+    private static func drainingAutoreleased(_ body: () throws -> Void) rethrows {
+        #if canImport(Darwin)
+        try autoreleasepool(invoking: body)
+        #else
+        try body()
+        #endif
     }
 }

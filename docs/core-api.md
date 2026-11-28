@@ -272,9 +272,10 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       also after a restart and after the file changed.
     - Clean Up, duplicates (`ScreenshotProcessor+CleanUp.swift`, clean-up ticket 05; ticket 06 adds the Never opened
       half, the spec's `age:lastUsed:`): `cleanUpPlan(scope:digest:progress:) throws -> CleanUpPlan`. Read-only (no
-      file, row, undo line or setting written; no analyzer). Walks the `CleanUpScope`, groups by size, digests only
-      sizes seen twice with a `done` copy (`digest` defaults to `ContentDigest.compute`; tests inject one), lists a
-      group only with a `done` copy. `CleanUpPlan`: `watched`/`organized` `FolderState` (`.notSet`, `.listed`,
+      file, row, undo line or setting written; no analyzer). Walks the `CleanUpScope` (no folder with a "." name or,
+      on macOS, Finder's hidden flag; hard links to one file kept once), groups by size, fingerprints then digests
+      only sizes seen twice with a `done` copy (`digest` defaults to `ContentDigest.compute`; tests inject one; a
+      file whose size changed since the walk is left out), lists a group only with a `done` copy. `CleanUpPlan`: `watched`/`organized` `FolderState` (`.notSet`, `.listed`,
       `.missing`, `.unreadable`), `duplicateGroups` (`CleanUpGroup`: `id`, `copies` in the default Keep order,
       `defaultKeep`, `keepReason: CleanUpKeepReason`, `size`; newest kept copy first), `skipped` (`unreadable`,
       `outsideScope`, `stillProcessing`), `filesChecked`, `knownScreenshots` (`done` rows), `checkedAt` (the injected
@@ -308,8 +309,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
   - App: `CleanUpCheck` (`coordinator.fileActions.cleanUp`, `App/Shotkeeper/Coordinator/FileActions+CleanUp.swift`)
     runs `cleanUpPlan` off the main actor with `check()` / `stop()` and applies the user's actions; the scope comes
     from `AppCoordinator` (`FolderCapture.cleanUpWatchedFolder` and the settings). Views: `UI/CleanUpView.swift`,
-    `CleanUpRows.swift`, `CleanUpStateViews.swift`; window id `clean-up` (`AppDelegate.showCleanUp()`). Quick Look and
-    Reveal in this window never count as opened.
+    `CleanUpRows.swift`, `CleanUpStateViews.swift`; window id `clean-up` (`AppDelegate.showCleanUp()` →
+    `WindowPresenter.showCleanUp`, which stops the check whenever the window closes). Quick Look and Reveal in this
+    window never count as opened.
 - **Feedback/** (UI wording and rules for the toast and the menu; the app only renders)
   - `ToastBatcher`: `beginRun(_:)` (Process existing), `record(_ event: ScreenshotEvent, at:) -> ToastContent?`. One summary
     for > 3 counted files within 10 s or for a run; counts renamed/moved and excluded files.

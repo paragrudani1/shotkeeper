@@ -1,4 +1,9 @@
 import XCTest
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 @testable import ShotkeeperCore
 
 /// Seam 1 for Clean Up's duplicates (wave 4 ticket 05): `ScreenshotProcessor.cleanUpPlan(scope:digest:progress:)`
@@ -372,6 +377,100 @@ final class CleanUpPlanTests: XCTestCase {
         XCTAssertEqual(try ContentDigest.compute(for: try file("Empty.png", "")), ContentFingerprint.fnv1a64Seed)
         XCTAssertEqual(try ContentDigest.compute(for: try file("Short.png", "abc")),
                        ContentFingerprint.fnv1a64(Data("abc".utf8)))
+    }
+
+    // MARK: Review fixes (PR 54)
+
+    /// Makes `path` a hard link to `target` with `link(2)`.
+    func hardLink(_ target: URL, at path: URL) throws {
+        XCTAssertEqual(link(target.path, path.path), 0, "link(2) failed: errno \(errno)")
+    }
+
+    func testAHardLinkIsNotACopyOfItself() throws {
+        let kept = try indexed("Receipts/Invoice.png", "invoice")
+        try hardLink(kept, at: organized.appendingPathComponent("Invoice link.png"))
+        try hardLink(kept, at: desktop.appendingPathComponent("Screenshot 2026-11-21 at 15.10.02.png"))
+
+        let plan = try makePlan()
+
+        XCTAssertEqual(plan.duplicateGroups, [], "three paths to one file are one file")
+        XCTAssertEqual(plan.filesChecked, 1)
+    }
+
+    func testAHardLinkOnTheDesktopDoesNotHideTheIndexedPath() throws {
+        let kept = try indexed("Receipts/Invoice.png", "invoice")
+        let link = desktop.appendingPathComponent("Screenshot 2026-11-21 at 15.10.02.png")
+        try hardLink(kept, at: link)  // walked first (the watched folder is walked first) and rowless
+        let copy = try file("Receipts/Invoice 2.png", "invoice")
+
+        let plan = try makePlan()
+
+        XCTAssertEqual(plan.duplicateGroups.count, 1)
+        XCTAssertEqual(plan.duplicateGroups.first.map(paths), [kept.path, copy.path], "the link is not listed")
+        XCTAssertEqual(plan.duplicateGroups.first?.defaultKeep.rowState, .indexed)
+    }
+
+    func testTheFingerprintIsTakenBeforeTheDigest() throws {
+        try indexed("A.png", "same")
+        let changing = try file("B.png", "same")
+
+        // The file changes while it is being digested: the listed fingerprint must be the one from before.
+        let plan = try makePlan(digest: { url in
+            let value = try ContentDigest.compute(for: url)
+            if url == changing {
+                let handle = try FileHandle(forWritingTo: url)
+                try handle.seekToEnd()
+                try handle.write(contentsOf: Data(" changed".utf8))
+                try handle.close()
+            }
+            return value
+        })
+
+        let listed = try XCTUnwrap(plan.duplicateGroups.first?.copies.first { $0.path == changing.path })
+        XCTAssertNotEqual(listed.fingerprint, try ContentFingerprint.compute(for: changing),
+                          "ticket 07's check sees the change")
+    }
+
+    func testACopyWhoseSizeChangedAfterTheWalkIsNotListed() throws {
+        let scope = CleanUpScope(watchedFolder: nil, organizedFolder: organized)
+        try indexed("A.png", "same")
+        try file("B.png", "same")
+        let grown = try file("C.png", "same")
+        var grew = false
+
+        let plan = try processor().cleanUpPlan(scope: scope, digest: { _ in 1 }, progress: { progress in
+            // The walk has ended (one folder, under 100 files): C grows before it is fingerprinted.
+            guard case .listing = progress, !grew else { return }
+            grew = true
+            try? Data("same, but longer".utf8).write(to: grown)
+        })
+
+        XCTAssertTrue(grew)
+        XCTAssertEqual(plan.duplicateGroups.first.map { Set(paths($0)) },
+                       [organized.appendingPathComponent("A.png").path, organized.appendingPathComponent("B.png").path])
+        XCTAssertEqual(plan.skipped.unreadable, 0, "a changed file is not an unreadable one")
+    }
+
+    func testFoldersFinderHidesAreNotWalked() throws {
+        try indexed("A.png", "same")
+        try file("Library/Caches/B.png", "same")
+        try file("Notes/Library/C.png", "same")
+        var asked: [String] = []
+
+        let plan = try processor().cleanUpPlan(scope: scope, digest: ContentDigest.compute(for:), progress: { _ in },
+                                               isHiddenFolder: { url in
+            asked.append(url.path)
+            return url.path == self.organized.appendingPathComponent("Library").path
+        })
+
+        XCTAssertEqual(plan.duplicateGroups.first.map { Set(paths($0)) },
+                       [organized.appendingPathComponent("A.png").path,
+                        organized.appendingPathComponent("Notes/Library/C.png").path])
+        XCTAssertFalse(asked.contains { $0.hasPrefix(organized.path + "/Library/") },
+                       "nothing below a hidden folder is looked at")
+        XCTAssertTrue(asked.contains(organized.appendingPathComponent("Library").path))
+        XCTAssertEqual(CleanUpWalk.isHiddenFolder(organized.appendingPathComponent("Notes")), false)
+        XCTAssertEqual(try makePlan().duplicateGroups.first?.copies.count, 3, "Linux has no hidden flag")
     }
 
     // MARK: Helpers

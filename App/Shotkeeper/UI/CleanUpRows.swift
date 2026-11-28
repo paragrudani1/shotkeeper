@@ -21,7 +21,7 @@ struct CleanUpList: View {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                         Section {
                             if state.groups.isEmpty {
-                                Text(state.showOnlyTicked ? "No ticked copies." : CleanUpText.noDuplicates)
+                                Text(state.showOnlyTicked ? CleanUpText.noTickedCopies : CleanUpText.noDuplicates)
                                     .font(.system(size: 13)).foregroundStyle(Brand.secondaryText)
                                     .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
                                     .padding(.horizontal, 16)

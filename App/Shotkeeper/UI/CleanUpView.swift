@@ -21,6 +21,7 @@ struct CleanUpWindowActions {
 struct CleanUpView: View {
     static let size = NSSize(width: 680, height: 600)
     static let minSize = NSSize(width: 560, height: 420)
+    static let windowID = "clean-up"
 
     @Bindable var model: CleanUpCheck
     var actions: CleanUpWindowActions = .none
@@ -99,9 +100,9 @@ struct CleanUpHeader: View {
         .frame(minHeight: 52)
     }
 
-    /// Full paths in the tooltip (design §5.1).
+    /// Full paths in the tooltip (design §5.1), from the scope of the last check.
     private var folderPaths: String {
-        guard let scope = model.scope() else { return "" }
+        guard let scope = model.checkedScope else { return "" }
         return [scope.watchedFolder, scope.organizedFolder].compactMap { $0?.path }.joined(separator: "\n")
     }
 }
@@ -183,6 +184,24 @@ struct CleanUpKeyCommands: View {
 
     private func command(_ key: KeyEquivalent, _ modifiers: EventModifiers, action: @escaping () -> Void) -> some View {
         Button("", action: action).keyboardShortcut(key, modifiers: modifiers)
+    }
+}
+
+extension WindowPresenter {
+    /// Shows the Clean Up window, or brings it to the front. A newly shown window starts the check; bringing an open
+    /// one forward doesn't. Closing the window any way (⌘W, the close button, the main menu's Close) stops a running
+    /// check, so the walk never reads files for a window that is gone.
+    /// - Returns: whether a check started.
+    @discardableResult
+    func showCleanUp(check: CleanUpCheck, actions: CleanUpWindowActions) -> Bool {
+        let wasShown = isShown(id: CleanUpView.windowID)
+        show(id: CleanUpView.windowID, title: CleanUpText.windowTitle, size: CleanUpView.size,
+             minSize: CleanUpView.minSize, frameAutosaveName: "CleanUp", onClose: { [weak check] in check?.stop() }) {
+            CleanUpView(model: check, actions: actions)
+        }
+        guard !wasShown else { return false }
+        Task { await check.check() }
+        return true
     }
 }
 
