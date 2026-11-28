@@ -384,7 +384,7 @@ final class SearchPanelController {
     var actions: SearchViewActions {
         SearchViewActions(open: { [weak self] in self?.resultActions.open($0) },
                           copy: { [weak self] in self?.resultActions.copy($0) },
-                          copyText: { [weak self] in self?.resultActions.copyText() },
+                          clickCopyTextBadge: { [weak self] in self?.resultActions.clickCopyTextBadge() },
                           reveal: { [weak self] in self?.resultActions.reveal($0) },
                           quickLook: { [weak self] in self?.toggleQuickLook() },
                           processExisting: { [weak self] in

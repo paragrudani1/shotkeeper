@@ -165,8 +165,8 @@ public enum SearchNoMatchButton: Hashable, Sendable {
 public enum CopyTextOutcome: Equatable, Sendable {
     /// `done`: write this text to the pasteboard as plain text.
     case copy(String)
-    /// Never read (`textStatus` NULL): read row `id` now, ahead of the queue, then copy under the late-copy rule
-    /// (story 36). Ticket 07 performs it; until then the app beeps and the badge is hidden.
+    /// Never read (`textStatus` NULL): read row `id` now, ahead of the queue (`TextRecognitionRunner.readNow`), then
+    /// copy under the late-copy rule (story 36; `requestCopyText` records the wait).
     case readFirst(id: Int64)
     /// `none`: the screenshot has no text.
     case noText
@@ -188,8 +188,8 @@ public enum CopyTextOutcome: Equatable, Sendable {
     }
 }
 
-/// The Copy Text badge on the preview image (design §2 "The one bold choice", §5). Hidden (nil) for `none`, without
-/// a selection, and for a never-read row until ticket 07 reads on demand.
+/// The Copy Text badge on the preview image (design §2 "The one bold choice", §5). Hidden (nil) for `none` and without
+/// a selection. A never-read row shows Copy Text, like a ready one.
 public enum CopyTextBadge: Equatable, Sendable {
     /// `done`: "Copy Text ⇧⌘C".
     case copyText
@@ -230,6 +230,15 @@ public enum CopyTextBadge: Equatable, Sendable {
     public var accessibilityHint: String? {
         self == .readAgain ? "The text could not be read last time." : nil
     }
+}
+
+/// What a click on the Copy Text badge does (`SearchWindowState.clickCopyTextBadge`, design §5).
+public enum CopyTextBadgeClick: Equatable, Sendable {
+    /// "Read text again" on a failed row: read row `id` again now, ahead of the queue
+    /// (`TextRecognitionRunner.readNow`). Nothing is copied, then or after the read.
+    case readAgain(id: Int64)
+    /// Every other badge: what ⇧⌘C does (`requestCopyText`).
+    case copyText(CopyTextOutcome)
 }
 
 /// A Copy Text request waiting for row `id` to be read: the pasteboard's `changeCount` at the key press (late-copy
@@ -311,6 +320,8 @@ public struct SearchWindowState: Equatable, Sendable {
         public static let searchCleared = "Search cleared"
         /// Copy Text wrote the text to the pasteboard (the pill reads "✓ Text copied").
         public static let textCopied = "Text copied"
+        /// Copy Text on a never-read row: it is being read and is copied when ready (design §5).
+        public static let readingText = "Reading text"
     }
 
     public private(set) var text = ""
@@ -425,19 +436,31 @@ public struct SearchWindowState: Equatable, Sendable {
         case .copy: return .copyText
         case .wait: return .reading
         case .failed: return .readAgain
-        // Never read: hidden until ticket 07 performs `.readFirst` (then it looks like `.copyText`, design §5).
-        case .readFirst, .noText, .notAvailable: return nil
+        // Never read: looks the same as a ready one; the press just takes a moment longer (design §5).
+        case .readFirst: return .copyText
+        case .noText, .notAvailable: return nil
         }
     }
 
-    /// ⇧⌘C or the badge. Returns `copyTextOutcome`; when it is `.wait`, remembers the request with the pasteboard's
-    /// `changeCount` now, replacing an earlier one (only the last waiting request counts).
+    /// ⇧⌘C (and the badge, except "Read text again"). Returns `copyTextOutcome`; when it is `.wait` or `.readFirst`,
+    /// remembers the request with the pasteboard's `changeCount` now, replacing an earlier one (only the last waiting
+    /// request counts). On a failed row it only returns why; it doesn't re-read (design §5).
     public mutating func requestCopyText(pasteboardChangeCount: Int) -> CopyTextOutcome {
         let outcome = copyTextOutcome
-        if case .wait(let id) = outcome {
+        switch outcome {
+        case .wait(let id), .readFirst(let id):
             waitingTextCopy = WaitingTextCopy(id: id, pasteboardChangeCount: pasteboardChangeCount)
+        case .copy, .noText, .failed, .notAvailable:
+            break
         }
         return outcome
+    }
+
+    /// A click on the badge. "Read text again" (a failed row) re-reads without copying; every other badge does what
+    /// ⇧⌘C does.
+    public mutating func clickCopyTextBadge(pasteboardChangeCount: Int) -> CopyTextBadgeClick {
+        if case .failed = copyTextOutcome, let id = selected?.id { return .readAgain(id: id) }
+        return .copyText(requestCopyText(pasteboardChangeCount: pasteboardChangeCount))
     }
 
     /// After a refresh (the row's `.updated` change): the late-copy rule. The request is performed only if the panel
@@ -447,15 +470,22 @@ public struct SearchWindowState: Equatable, Sendable {
         guard let waiting = waitingTextCopy else { return nil }
         let outcome = copyTextOutcome
         switch outcome {
-        case .wait(let id) where id == waiting.id:
-            return .waiting
+        case .wait(let id) where id == waiting.id, .readFirst(let id) where id == waiting.id:
+            return .waiting  // being read, or about to be: a refresh can land before the runner's mark
         case .copy, .noText, .failed:
             waitingTextCopy = nil
             return waiting.pasteboardChangeCount == pasteboardChangeCount ? .perform(outcome) : .dropped
         case .wait, .readFirst, .notAvailable:
-            waitingTextCopy = nil  // not the row asked for, or saved again as never read
+            waitingTextCopy = nil  // not the row asked for
             return .dropped
         }
+    }
+
+    /// The read of row `id` will not happen (the request threw, or the runner did not queue the row): a copy waiting
+    /// for that row is dropped, so a later read of it never copies after the user was told the text could not be read.
+    /// A copy waiting for another row is kept.
+    public mutating func cancelWaitingTextCopy(id: Int64) {
+        if waitingTextCopy?.id == id { waitingTextCopy = nil }
     }
 
     /// The selection is no longer the row a copy waits for (↑/↓, a click, a new query, the panel hidden).

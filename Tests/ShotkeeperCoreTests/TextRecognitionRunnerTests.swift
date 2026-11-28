@@ -234,6 +234,137 @@ final class TextRecognitionRunnerTests: XCTestCase {
         XCTAssertNil(try index.lookup(byPath: notRequested.path)?.textStatus)
     }
 
+    // MARK: One row on request (ticket 07: Copy Text on a never-read row, "Read text again")
+
+    func testARequestedNeverReadRowIsMarkedPendingAndReadBeforeTheQueue() async throws {
+        let newest = try pendingRow("newest.png", takenAt: 300)
+        let middle = try pendingRow("middle.png", takenAt: 200)
+        let old = try pendingRow("old.png", takenAt: 100) { $0.textStatus = nil }
+        let recognizer = StubTextRecognizer([.success([line("Old receipt")]), .success([line("text")])])
+        let runner = runner(recognizer)
+
+        let queued = try await runner.readNow(id: old.id)
+
+        XCTAssertTrue(queued)
+        XCTAssertEqual(try index.lookup(byPath: old.path)?.textStatus, .pending, "marked before the read starts")
+        await runner.drain()
+        XCTAssertEqual(recognizer.reads.get.map(\.path), [old.path, newest.path, middle.path])
+        XCTAssertEqual(try index.lookup(byPath: old.path)?.recognizedText, "Old receipt")
+        XCTAssertEqual(try index.lookup(byPath: old.path)?.textStatus, .done)
+    }
+
+    /// "Read text again" on a row that failed because its file was missing; the file is back in place.
+    func testARequestedFailedRowIsReadAgainBeforeTheQueueAndItsReasonGoes() async throws {
+        let queued = try pendingRow("queued.png", takenAt: 300)
+        let failed = try pendingRow("back.png", takenAt: 100) {
+            $0.textStatus = .failed
+            $0.textError = TextRecognitionRunner.fileMissingReason
+        }
+        let recognizer = StubTextRecognizer([.success([line("Boarding pass")]), .success([line("text")])])
+        let runner = runner(recognizer)
+
+        let marked = try await runner.readNow(id: failed.id)
+
+        XCTAssertTrue(marked)
+        await runner.drain()
+        XCTAssertEqual(recognizer.reads.get.map(\.path), [failed.path, queued.path])
+        let after = try XCTUnwrap(index.lookup(byPath: failed.path))
+        XCTAssertEqual(after.textStatus, .done)
+        XCTAssertEqual(after.recognizedText, "Boarding pass")
+        XCTAssertNil(after.textError)
+    }
+
+    func testRowsThatAreReadOrNotAnalysedAreNotQueuedOnRequest() async throws {
+        let done = try pendingRow("done.png") { $0.textStatus = .done; $0.recognizedText = "Kept" }
+        let noText = try pendingRow("none.png") { $0.textStatus = .noText }
+        let notAnalysed = try pendingRow("failed-analysis.png") { $0.textStatus = nil; $0.status = .failed }
+        let recognizer = StubTextRecognizer([.success([line("never")])])
+        let runner = runner(recognizer)
+        let feed = index.changes()
+
+        for row in [done, noText, notAnalysed] {
+            let marked = try await runner.readNow(id: row.id)
+            XCTAssertFalse(marked, row.path)
+        }
+        let missing = try await runner.readNow(id: 9_999)
+        XCTAssertFalse(missing, "no such row")
+
+        await runner.drain()
+        XCTAssertEqual(recognizer.reads.get, [])
+        XCTAssertEqual(try index.lookup(byPath: done.path)?.recognizedText, "Kept")
+        XCTAssertEqual(try index.lookup(byPath: noText.path)?.textStatus, .noText)
+        XCTAssertNil(try index.lookup(byPath: notAnalysed.path)?.textStatus)
+        try index.save(index.lookup(byPath: done.path)!) // a marker change: nothing was published before it
+        var changes = feed.makeAsyncIterator()
+        let first = await changes.next()
+        XCTAssertEqual(first?.path, done.path)
+    }
+
+    func testARowAlreadyPendingIsReadBeforeTheQueueWithoutAnotherChange() async throws {
+        let newest = try pendingRow("newest.png", takenAt: 300)
+        let older = try pendingRow("older.png", takenAt: 100)
+        let recognizer = StubTextRecognizer([.success([line("text")])])
+        let runner = runner(recognizer)
+
+        let marked = try await runner.readNow(id: older.id)
+
+        XCTAssertTrue(marked, "already pending counts as queued")
+        await runner.drain()
+        XCTAssertEqual(recognizer.reads.get.map(\.path), [older.path, newest.path])
+    }
+
+    func testTheLatestRequestIsReadFirst() async throws {
+        let queued = try pendingRow("queued.png", takenAt: 300)
+        let first = try pendingRow("asked-first.png", takenAt: 200) { $0.textStatus = nil }
+        let second = try pendingRow("asked-second.png", takenAt: 100) { $0.textStatus = .failed; $0.textError = "x" }
+        let recognizer = StubTextRecognizer([.success([line("text")])])
+        let runner = runner(recognizer)
+
+        try await runner.readNow(id: first.id)
+        try await runner.readNow(id: second.id)
+        await runner.drain()
+
+        XCTAssertEqual(recognizer.reads.get.map(\.path), [second.path, first.path, queued.path])
+    }
+
+    /// A request during a read does not interrupt it (one at a time): the requested row is read right after it, before
+    /// the older rows still queued. The started runner is woken by the request's own change.
+    func testARequestDuringAReadIsReadRightAfterIt() async throws {
+        let current = try pendingRow("current.png", takenAt: 300)
+        let queued = try pendingRow("queued.png", takenAt: 200)
+        let old = try pendingRow("old.png", takenAt: 100) { $0.textStatus = nil }
+        let recognizer = StubTextRecognizer([.success([line("text")])])
+        let (released, release) = AsyncStream<Void>.makeStream()
+        recognizer.whileReading.set {
+            var waiting = released.makeAsyncIterator()
+            _ = await waiting.next()
+        }
+        let runner = runner(recognizer)
+        await runner.start()
+        try await eventually("the first read to start") { recognizer.reads.get.count == 1 }
+
+        try await runner.readNow(id: old.id)
+        release.finish()
+
+        try await eventually("every row to be read") { try index.lookup(byPath: queued.path)?.textStatus == .done }
+        XCTAssertEqual(recognizer.reads.get.map(\.path), [current.path, old.path, queued.path])
+        XCTAssertEqual(try index.lookup(byPath: old.path)?.textStatus, .done)
+        await runner.stop()
+    }
+
+    func testAnIdleStartedRunnerReadsARequestedRow() async throws {
+        let old = try pendingRow("old.png") { $0.textStatus = nil }
+        let runner = runner(StubTextRecognizer([.success([line("On request")])]))
+        await runner.start()
+
+        try await runner.readNow(id: old.id)
+
+        try await eventually("the requested row to be read") {
+            try index.lookup(byPath: old.path)?.recognizedText == "On request"
+        }
+        await runner.stop()
+    }
+
     func testTheFileIsReadAtTheRowsCurrentPath() async throws {
         let row = try pendingRow("Screenshot 1.png")
         let renamed = dir.url.appendingPathComponent("Invoice From Acme.png")

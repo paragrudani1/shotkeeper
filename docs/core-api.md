@@ -45,9 +45,9 @@ At launch, re-enqueue `index.entries(withStatus: .pending)` and `.failed` if you
 |---|---|---|
 | `FolderCapture` (`coordinator.capture`) | `App/Shotkeeper/Coordinator/FolderCapture.swift` | Folder watcher, `ScreenshotDetector`, re-queue of `pending` rows, Process Existing (`ProcessExistingRequests`). |
 | `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast()`, `undo(ids:)`, `rename(_:to:)` through `ScreenshotProcessor`. |
-| `textRunner` (private) | `App/Shotkeeper/Coordinator/AppCoordinator.swift` | `TextRecognitionRunner` with `VisionTextRecognizer`: `start()` in `startServices()`, `stop()` in `stopServices()`. |
+| `textRunner` (private) | `App/Shotkeeper/Coordinator/AppCoordinator.swift` | `TextRecognitionRunner` with `VisionTextRecognizer`: `start()` in `startServices()`, `stop()` in `stopServices()`; `readTextNow(id:)` (ticket 07) calls `readNow(id:)` for the search panel. |
 | Test Connection | `App/Shotkeeper/Coordinator/ConnectionTest.swift` | `testConnection(settings:secrets:)` (generated image only). |
-| `SearchResultActions` | `App/Shotkeeper/Platform/SearchResultActions.swift` | Open / Copy Image / Reveal on a search result. `WorkspaceActions`: the `NSWorkspace`/pasteboard calls. |
+| `SearchResultActions` | `App/Shotkeeper/Platform/SearchResultActions.swift` | Open / Copy Image / Reveal / Copy Text on a search result; `clickCopyTextBadge()`; `readText` (wired to `readTextNow(id:)`). `WorkspaceActions`: the `NSWorkspace`/pasteboard calls. |
 Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and pause/hold state are kept). Do not rebuild the queue for it.
 
 ## Types by folder
@@ -75,12 +75,16 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     cancelling its iteration; finishes when the index is freed). `IndexChange`: `kind` (`.inserted` / `.updated`
     / `.removed`), `id` (stable across path changes) and `path` (after the change; for `.removed`, the path it had).
     `save` → inserted or updated (also for an identical row); `updatePath` → updated, plus removed for a stale row it replaced; `markRestoredByUndo`
-    → updated; `setRecognizedText` → updated, only when it applied. For Spotlight, search refresh and clean-up.
+    → updated; `setRecognizedText` → updated, only when it applied; `requestText(id:)` → updated, only when it set
+    `pending`. For Spotlight, search refresh and clean-up.
   - Recognized text (wave 1): `setRecognizedText(_ result: TextRecognitionResult, recognizedBy:id:ifContentHash:ifPath:)
     -> Bool` is the conditional write: it applies only while the row's `content_hash` equals `ifContentHash`, its
     `path` equals `ifPath` (the file that was read) and its `textStatus` is `.pending`, and sets `.text(s)` → `.done`, `.noText` → `.noText` (text nil), `.failed(reason:)` →
     `.failed` (reason in `textError`, never recognized text), plus `textRecognizedBy`. Nothing else in the row changes.
     `newestPendingTextRow()`: the runner's next row (newest `COALESCE(captured_at, processed_at)`, then id).
+    `requestText(id:) -> Bool` (ticket 07): sets `pending` on a `done` row whose `textStatus` is NULL or `.failed`
+    (`textError` kept until the read writes over it); true when the row is `pending` now (also when it already was).
+    `pendingTextRow(id:)`: the row while it is `pending`, else nil.
     Search matches recognized text too (AND over all FTS columns) at the lowest weight: `ScreenshotIndex.ftsColumns`
     holds the FTS columns and their bm25 weights (title 10, tags 6, description 3, key_text 1, source 2,
     recognized_text 0.5); the FTS table, triggers and `bm25Weights` come from it.
@@ -115,7 +119,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     error → `.failed` "could not read the text (<domain> <code>)", never its description. Writes go through
     `setRecognizedText`, so a row whose content changed, or that was renamed or moved back by Undo, during the read is
     read again (at its new path). A write that throws ends the pass; the row stays `pending` until the next change or
-    launch. Takes no settings (Pause does not stop it).
+    launch. Takes no settings (Pause does not stop it). `readNow(id:) throws -> Bool` (ticket 07): marks the row
+    `pending` (`requestText`) and reads it next, before the rows already queued; a read in progress finishes first;
+    the latest request is read first. The mark's `.updated` change wakes a started runner.
   - `RecognizedText.result(from:) -> TextRecognitionResult`: reading order (top to bottom; lines whose vertical
     centres are less than half the smaller height apart are one row, read left to right), whitespace-only lines
     dropped, joined with "\n", nothing left → `.noText`. Cap `maximumLength` (100,000 characters, marker
@@ -180,9 +186,11 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
   - Copy Text (wave 1 ticket 06, 2026-11-28): `SearchResultItem` carries `recognizedText`, `textStatus`, `textError`.
     `SearchWindowState.copyTextOutcome: CopyTextOutcome` (`.copy(text)` for `done`, `.readFirst(id:)` for never read,
     `.noText`, `.failed(fileMissing:)`, `.wait(id:)` for `pending`, `.notAvailable`; `message` gives the pill text);
+    `clickCopyTextBadge(pasteboardChangeCount:) -> CopyTextBadgeClick` (ticket 07: `.readAgain(id:)` on a failed row,
+    else `.copyText(requestCopyText(...))`);
     `copyTextBadge: CopyTextBadge?` (`.copyText`, `.reading`, `.readAgain` with `title`, `shortcut`, `help`,
-    `accessibilityLabel`/`Hint`; nil hides it); late-copy rule: `requestCopyText(pasteboardChangeCount:)` remembers a
-    `.wait` as `waitingTextCopy` (only the last counts; moving the selection, a new query or hiding drops it), then after
+    `accessibilityLabel`/`Hint`; nil hides it; a never-read row shows `.copyText`); late-copy rule:
+    `requestCopyText(pasteboardChangeCount:)` remembers a `.wait` or `.readFirst` as `waitingTextCopy` (only the last counts; moving the selection, a new query or hiding drops it), then after
     each refresh `resolveWaitingTextCopy(pasteboardChangeCount:) -> LateTextCopy?` (`.waiting`, `.dropped`,
     `.perform(outcome)`). `SearchKeyMap`: ⇧⌘C (`.copyText`, trigger `.shiftCommand("c")`).
   - `SearchKeyMap` (added 2026-11-28): the search window's key table. `bindings` (`SearchKeyBinding`: a `SearchKeyTrigger`
