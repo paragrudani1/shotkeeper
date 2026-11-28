@@ -388,3 +388,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   - **Environment, big change:** agents can now run real-Mac checks themselves. Use it carefully: it is Parag's
     personal Mac. Agents work only in the project folder and temporary folders, change no system settings, never touch
     Parag's own screenshots or files without asking, and clean up anything they install.
+- 2026-11-28: **PR #27 merged into `t3/wave2`** (`b91ee04`, head `32f60a9`; wave 2 06, reanalyze in core). The fix
+  agent closed the ghost row (re-read by id after `send`), added the consent re-read test, made
+  `UserUploadAuthorization.target` a `let` and added a `.notDone` refusal, with each rule mutation-checked. PR #30
+  (subfolders) will now conflict in `ScreenshotProcessor` property visibility and `destinationFolder`; it also owes the
+  "Analyze Again moves to the new type's folder" test. Started: review of #30, the macOS 15 minimum PR (against main)
+  and the Mac probe on Parag's MacBook Air.
