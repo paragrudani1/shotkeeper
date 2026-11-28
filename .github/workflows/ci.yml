@@ -5,7 +5,7 @@ name: CI
 # integration branches (merges land there). Changes that touch only docs/ or Markdown skip CI.
 on:
   push:
-    branches: [main, 't3/wave*', 't3/auto-update', 't3/clean-up']
+    branches: [main, 't3/wave*', 't3/auto-update', 't3/cleanup']
     paths-ignore: ['docs/**', '**/*.md']
   pull_request:
     paths-ignore: ['docs/**', '**/*.md']
