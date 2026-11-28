@@ -138,8 +138,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .recent(let id):
             guard let item = coordinator.recentItems.first(where: { $0.id == id }) else { return }
             let url = URL(fileURLWithPath: item.path)
+            // Recorded only when the file is still there (clean-up ticket 04: "after it succeeds"; review of PR 55).
+            let exists = FileManager.default.fileExists(atPath: url.path)
             if reveal { WorkspaceActions.reveal(url) } else { WorkspaceActions.open(url) }
-            coordinator.fileActions.recordOpened(rowID: id, after: reveal ? .reveal : .open)
+            if exists { coordinator.fileActions.recordOpened(rowID: id, after: reveal ? .reveal : .open) }
         case .undo: coordinator.fileActions.undoLast()
         case .pause: coordinator.pause(minutes: 10)
         case .resume: coordinator.resume()
