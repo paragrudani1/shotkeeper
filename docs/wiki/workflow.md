@@ -477,3 +477,15 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   **Parag's decisions:** the Find action returns **plain files** (`[IntentFile]`), not `FileEntity`; the remaining
   probe checks (returned file stays in place, the open action brings the panel forward) happen **during the feature
   work**: Parag builds a test shortcut once and the Mac agent runs it.
+- 2026-11-28: **Parag approved the Shortcuts wording** ([../design/shortcuts-actions.md](../design/shortcuts-actions.md))
+  as recommended. "Find screenshots of ‹Text›" (using Parag's own "of"); parameter "Date" (not the spec's "Taken");
+  first type option "Any"; Siri phrases "Search screenshots in Shotkeeper" and "Open Shotkeeper search" (replacing
+  the spec's "Find a screenshot in Shotkeeper"); the action titled "Search in Shotkeeper". The permanent identifiers
+  (`FindScreenshotsIntent`, `SearchInShotkeeperIntent`, parameters `text/contentType/date/source/limit`, …) are frozen
+  from the first release. Tickets 03 and 04 cite `shortcuts-actions.md`, not `shortcuts-spotlight.md`.
+- 2026-11-28: **PR #18 review (read text): fix first**, no blockers, and every privacy path was checked. Should-fix:
+  an Undo or rename during a read writes a permanent `failed` with "file missing" (the conditional write doesn't check
+  the path); a write that keeps throwing makes the runner re-read the same row in a tight loop. Also put tall images
+  on the real-Mac list (1/32 is relative to image height). **New finding:** `ProcessingQueueTests` failed once and hung
+  once in 6 parallel runs of the full suite (16 workers): `testOfflineHoldsWithoutUsingAttempts`,
+  `testProcessingStatusReportsRemaining`. A diagnosis agent was started.
