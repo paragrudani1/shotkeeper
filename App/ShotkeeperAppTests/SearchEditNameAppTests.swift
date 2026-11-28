@@ -17,8 +17,9 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
     private var model: SearchViewModel { controller.model }
     private var index: ScreenshotIndex { coordinator.index! }
 
-    override func setUpWithError() throws {
-        try super.setUpWithError()
+    /// Builds the coordinator and the panel for the test, on the main actor (XCTest's `setUpWithError` is
+    /// nonisolated); the test closes them (`defer { close() }`).
+    private func start() throws {
         coordinator = .forTesting(in: directory)
         let index = try XCTUnwrap(coordinator.index, "the test index opened")
         controller = SearchPanelController(model: SearchViewModel(debounce: .zero, search: { query, limit, now, calendar in
@@ -32,11 +33,10 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
         controller.beep = { [unowned self] in self.beeps += 1 }
     }
 
-    override func tearDownWithError() throws {
+    private func close() {
         controller.hide()
         controller = nil
         coordinator = nil
-        try super.tearDownWithError()
     }
 
     /// A real file named `name` in `folder` (under the test directory), indexed as a processed screenshot.
@@ -63,6 +63,8 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
     // MARK: Rename
 
     func testCommandEThenReturnRenamesTheFileKeepsItSelectedAndTheMenuCanUndoIt() async throws {
+        try start()
+        defer { close() }
         let original = try screenshot("Settings window dialog")
         await showPanel()
         let id = try XCTUnwrap(model.selected?.id)
@@ -93,6 +95,8 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
     }
 
     func testATakenNameGetsANumberAndAStatusLine() async throws {
+        try start()
+        defer { close() }
         try screenshot("Settings window dialog")
         let taken = directory.appendingPathComponent("Desktop/Invoice from Acme.png")
         try Data("older".utf8).write(to: taken)
@@ -110,6 +114,8 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
     }
 
     func testAnUnusableNameKeepsTheEditorOpenAndIsAnnounced() async throws {
+        try start()
+        defer { close() }
         let original = try screenshot("Settings window dialog")
         await showPanel()
 
@@ -125,6 +131,8 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
     }
 
     func testAFileMovedAwayClosesTheEditorWithTheMissingFilePill() async throws {
+        try start()
+        defer { close() }
         let original = try screenshot("Settings window dialog")
         await showPanel()
         try FileManager.default.removeItem(at: original)
@@ -141,6 +149,8 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
     // MARK: Keys while editing (design §9)
 
     func testWhileEditingOnlyReturnAndEscapeArePanelKeys() async throws {
+        try start()
+        defer { close() }
         let original = try screenshot("Settings window dialog")
         await showPanel()
         XCTAssertTrue(controller.handle(.editName))
@@ -163,6 +173,8 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
 
     /// Esc order: the editor first; the typed search and the panel stay (story 34).
     func testEscapeWhileEditingCancelsOnlyTheEdit() async throws {
+        try start()
+        defer { close() }
         try screenshot("Settings window dialog")
         await showPanel()
         model.setText("settings")
@@ -179,6 +191,8 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
 
     /// Spec decision 14: leaving the panel while editing saves nothing.
     func testHidingThePanelCancelsTheEdit() async throws {
+        try start()
+        defer { close() }
         let original = try screenshot("Settings window dialog")
         await showPanel()
         XCTAssertTrue(controller.handle(.editName))
@@ -190,6 +204,8 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
     }
 
     func testEditNameIsIgnoredWhileAPickerIsOpen() async throws {
+        try start()
+        defer { close() }
         try screenshot("Settings window dialog")
         await showPanel()
         XCTAssertTrue(controller.handle(.dateFilter))
@@ -202,6 +218,8 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
 
     /// ⇧⌘E is bound now; it beeps until ticket 08 performs it.
     func testAnalyzeAgainBeepsUntilItExists() async throws {
+        try start()
+        defer { close() }
         try screenshot("Settings window dialog")
         await showPanel()
         XCTAssertTrue(controller.handle(.analyzeAgain))
@@ -212,6 +230,8 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
     // MARK: Folder line
 
     func testThePanelReadsTheOrganizedFolderWhenItOpens() async throws {
+        try start()
+        defer { close() }
         let organized = directory.appendingPathComponent("Organized", isDirectory: true)
         try screenshot("Invoice from Acme", in: "Organized/Receipts")
         controller.organizedFolder = { organized }
