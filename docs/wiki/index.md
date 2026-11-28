@@ -57,6 +57,7 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
 
 ## Process
 - [roadmap-survey](roadmap-survey.md): code state at `295df83` for the eight approved features, hotspots, prefactors, waves (2026-11-28).
+- [retro-2026-11-28-ticket-08](retro-2026-11-28-ticket-08.md): ticket 08 session: app tests broken by stale `.init(...)` call sites, a change-feed test that hung with no timeout, and candidate fixes (2026-11-28).
 - [workflow](workflow.md): specs stay in `docs/specs/` (2026-11-28); weekly wiki lint on Gemini 4 Hydrogen (2026-11-28).
 
 ## Environment
@@ -71,6 +72,7 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
 - [../research/spotlight-shortcuts-ocr.md](../research/spotlight-shortcuts-ocr.md): App Intents by OS version, Core Spotlight and signing, Live Text in plain Spotlight, Vision OCR (2026-11-28).
 - [../research/capture-types.md](../research/capture-types.md): screen recordings (naming, finishing, frames, cost) and clipboard screenshots (pasteboard, privacy alert from macOS 27.2) (2026-11-28).
 - [../research/auto-update.md](../research/auto-update.md): Sparkle 2 on an ad-hoc build: EdDSA-only trust, keychain and privacy prompts after each update, quarantine, self-signed option, release flow (2026-11-28).
+- [../research/trash-and-last-used.md](../research/trash-and-last-used.md): `trashItem` vs `recycle` (Put Back bug r. 23153124 hits both), `kMDItemLastUsedDate` reading, undo from the Trash, real-Mac tests (2026-11-28).
 - [../research/openrouter.md](../research/openrouter.md): OpenRouter + Inkling 2 Mini: parameters per provider, reasoning switch, logprobs, headers, usage/cost, privacy routing, errors (2026-11-22).
 - [../research/vision-ocr-settings.md](../research/vision-ocr-settings.md): Vision OCR settings sweep for ticket 04: `scripts/measure-vision.swift` (macOS only, type-checked and sample-run in `macos-app` CI), how Parag runs it; results and the chosen settings (`.accurate`, 1/32, language correction off), the 28.9 s first-read outlier, known errors (2026-11-28).
 
