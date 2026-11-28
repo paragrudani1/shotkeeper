@@ -631,3 +631,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   items. Follow-ups for ticket 09: `check-app-plist.sh` should also assert `SUAllowsAutomaticUpdates=false`,
   `SUVerifyUpdateBeforeExtraction=true` and an https `SUFeedURL`; two out-of-date "until ticket 08" comments; the
   wiki CI evidence.
+- 2026-11-28: **PR #41** (wave 2 05, Sort Existing) opened; review started. The batch undo `UndoLog.undo(ids:at:)`
+  takes Undo All of 1,000 files from 25 s to 0.28 s. The agent asked whether the sort toast should follow "Show a
+  toast after each rename". **Chief of staff decided (Parag does no manual decisions on small UX points):** a sort the
+  user started always shows its result toast, the same as the approved Analyze Again departure. The review treats this
+  as a should-fix.
