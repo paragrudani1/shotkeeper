@@ -227,3 +227,169 @@ deviations go here. Ticket 02 created this page; later tickets append dated line
   wave 2 loops (`ProcessingQueueTests` ×2, `ReanalyzeTests`, `ScreenshotProcessorSubfolderTests`) to `collectOrFail`.
   The App Intents metadata check sits after the Release build and before the release rehearsal steps. Lint and Linux
   core tests green (738 tests).
+- 2026-11-28 (ticket 06): **`origin/main` at `08a677e` merged into `t3/wave3`** (`fe85426`: PR 48, wave 2 with its
+  final review). `t3/wave3` already held most of wave 2, so only three files conflicted. In `ProcessingQueueTests`,
+  `ReanalyzeTests` and `ScreenshotProcessorSubfolderTests`, wave 3's side was just its own earlier merge of the same
+  commits, so main's newer versions were taken. They already use `collectOrFail`: PR 48's Pause-drops-Analyze-Again
+  tests, and one write for the move and the analysis. In `docs/wiki/index.md` both sides' dated lines were kept.
+  Index migrations are still 1–4 (wave 3 adds none). `scripts/lint.sh` ok;
+  `SCRATCH=.build/linux-w3-06 scripts/test-linux.sh`: 871 tests, 0 failures.
+
+## Ticket 06: integrate and verify (2026-11-28)
+
+### Spec stories against the code
+Each story of `../specs/shortcuts-spotlight-2026-11.md` (on `t3/roadmap-2026-11`) and what meets it. Unless marked,
+the tests are core `FindScreenshotsRequestTests`. "App" means an app test or CI step (macOS only). "Real Mac" means a
+real-Mac check below, not run (deviation below).
+
+Shortcuts action
+1. `FindScreenshotsIntent`; the CI step "Check App Intents metadata" fails if it is missing. Seen in the editor's
+   action search: real Mac.
+2. `testTextMatchesTheTitleTagsDescriptionAndRecognizedText`.
+3. The same test; the request builds the search window's `ScreenshotQuery`.
+4. `testTheOrderIsTheSearchWindowsOrder`, still green with every wave 1 and wave 2 search change merged (ticket 06,
+   871 tests).
+5. `testTheLimitDefaultsToOneAndIsClampedToOneThroughFifty`; the intent's `limit` defaults to 1.
+6. The same test (up to 50); the intent's stepper is 1…50.
+7. `testEachTypeFindsOnlyItsRows`; app `ShortcutsOptionsTests`. The list is Any plus six types. "Other" has no chip
+   in the window, so it gets no option. This is a deviation from the spec's "seven chip types" (the window's seventh
+   chip is All). Recorded in the design note §4 and approved by Parag 2026-11-28 (workflow).
+8. `testEachDatePresetAtTheDayEdges`, `testTodayIsTheCalendarsLocalDay`. The parameter is titled "Date", not the
+   spec's "Taken" (design note, approved 2026-11-28).
+9. `testTheSourceIsMatchedByItsSourceKey`.
+10. `testEmptyTextGivesNewestFirst`.
+11. Files in place, `removedOnCompletion = false` (ticket 03). Quick Look, Mail and file unchanged: real Mac.
+12. `testEveryFileMissingGivesAnEmptyList`, `testAnEmptyIndexFindsNothing`.
+13. `testAnIndexThatNeverOpenedStopsTheShortcutWithTheProblemSentence`,
+    `testASearchThatFailsStopsTheShortcutWithoutThePathOrTheRawError`,
+    `testAnIndexThatNeverOpenedWithoutAKnownProblemStillSaysWhatToDo`.
+14. `testMissingFilesAreSkippedAndTheResultIsStillFilledToTheLimit`.
+15. The same test. More than 20 missing files past the limit gives a shorter list (`testOnlyTheTwentyRowsBeyondTheLimitAreLookedAt`,
+    ticket 02 note).
+16. `ShortcutsAppAccess` registered in `AppDelegate.init`, before an intent can run. `LaunchSetupGateTests`. A launch
+    by the action while Shotkeeper is quit: real Mac.
+17. No `openAppWhenRun`; the CI step requires `openAppWhenRun` false for `FindScreenshotsIntent`. No window shows:
+    real Mac.
+18. `testOnlyAnalyzedRowsAreReturnedIncludingOnesRestoredByUndo`.
+19. **Open, no test yet:** main still has no `trashed` status (`ProcessingStatus` is `pending`, `done`, `failed`,
+    `skipped`), so the "trashed rows are not returned" test can't exist. It stays owed by whichever lands second of
+    wave 3 and clean-up's status ticket (tickets README, ownership rules). `index.search` returns `done` rows only, so
+    a `trashed` status would be left out without code changes. The test proves that.
+20. The same test as 18.
+21. Frozen identifiers: the CI step checks both intents' parameter names, `openAppWhenRun` and the App Shortcut.
+    App `ShortcutsOptionsTests` pins every raw value. A saved shortcut after an update N → N+1: real Mac, owed with
+    the first auto-update to a release containing wave 3.
+22. Read as macOS 15 (D1): the app targets 15, and every API used exists on 15.
+23. The action reads only the index and never calls an analyzer, so the backend makes no difference.
+
+Opening the search window
+24. `SearchInShotkeeperIntent`; the CI step names it and requires `openAppWhenRun` true.
+25. Core `ShortcutSearchTextTests`; app `SearchShortcutAppTests` (text reaches the field and the search).
+26. `ShotkeeperShortcuts`; the CI step checks both phrases. Phrase 2 is "Open Shotkeeper search", replacing the
+    spec's "Find a screenshot in Shotkeeper" (design note §5, approved by Parag 2026-11-28). Siri itself: real Mac.
+27. On macOS 26+, whether Spotlight offers the action: real Mac. The spec calls it a bonus, not a requirement.
+28. The same `show()` as ⌥⌘S, through `SearchPanelController.show(typing:returningFocusTo:)`. App `SearchShortcutAppTests`
+    (Esc clears, then closes). Focus coming back: real Mac.
+
+System search (D2 = A)
+29. The file name is Shotkeeper's title (existing rename), and Spotlight indexes file names. The probe didn't check
+    names (only tags, comment and image text). A real Shotkeeper screenshot found by its name (spec real-Mac check 7):
+    real Mac.
+30. Finder tags and comment: probe check 5 found both with `mdfind` within 20 s (2026-11-28, ad-hoc signing).
+31. **Deviation (2026-11-28): not claimed.** Text inside the image wasn't found by plain Spotlight within ~12 minutes
+    on the probe. The overnight check runs 2026-11-29 08:00 UTC, and ticket 05 records the result and writes the
+    README "Spotlight" paragraph. Until then no README, wiki, CHANGELOG or PR text says Spotlight finds text inside
+    screenshots. Shotkeeper's own search and Find Screenshots do search recognized text (wave 1).
+32. D2 = A: Shotkeeper adds no Spotlight items, so each screenshot appears once.
+33–39. Moot under D2 = A (tickets README).
+
+Privacy and control
+40. Under D2 = A, Shotkeeper adds nothing to the system index beyond the existing Finder tags and comment (README,
+    "Finder tags and Spotlight comment"). Ticket 05's README "Spotlight" paragraph says what Spotlight finds once the
+    overnight check is in.
+41. Moot under D2 = A.
+42. D2 = A: Shotkeeper has no Spotlight items. Recognized text is never written to the Finder comment (wave 1 privacy
+    rule).
+43. `FindScreenshotsRequest` reads the index only. The intents call no analyzer or `UploadConsent`, and log counts and
+    timings only (privacy rules above).
+44. "Write Finder tags and comment" is unchanged, and wave 3 adds no other route into Spotlight. The D2 = B/C half is
+    moot.
+45. Moot under D2 = A.
+
+### Checks
+- 2026-11-28: `git grep -E "CSSearchableIndex|import CoreSpotlight|IndexedEntity|FileEntity" -- Sources App` finds
+  nothing. The only README mentions of Spotlight are older lines about the Finder comment (probe check 5 found it).
+  No README, wiki, CHANGELOG or PR text claims Spotlight finds text inside screenshots.
+- 2026-11-28: no doc outside the spec says "Shortcuts → Apps". The README and wiki say the Shortcuts editor's action
+  search. The spec itself still says "Shortcuts → Apps": its requirements are never edited, and the tickets README
+  records the correction.
+- 2026-11-28: frozen identifiers unchanged since ticket 01's design note: `FindScreenshotsIntent`,
+  `SearchInShotkeeperIntent`, `ShotkeeperShortcuts`, parameters `text/contentType/date/source/limit` and `text`,
+  `ScreenshotTypeOption` (`any tweet article code chat receipt design`), `DateOption`
+  (`anyTime today yesterday last7Days last30Days`). The CI step and `ShortcutsOptionsTests` pin them.
+- 2026-11-28: no new snapshots (no new views, tickets README). The integration PR's own `macos-app` run renders the
+  existing ones, wave 2's included.
+- 2026-11-28: CHANGELOG `## 0.3.0 (unreleased)` gets a "Shortcuts" part: the two actions in plain words, with no
+  Spotlight claim.
+
+### Deviation (CODING_STANDARDS #7): the real-Mac pass is not run
+- 2026-11-28: Parag chose to "just release" and report problems as feedback (workflow, 2026-11-28; the same choice as
+  wave 2's ticket 10). So ticket 06's real-Mac pass did not run, and neither did the real-Mac checks of tickets 03 and
+  04 (still "pending" above). The probe's checks 2 and 3, which the tickets README moved into 03 and 04, are still
+  owed. The checks are listed below, marked not run. They are covered by user feedback after 0.3.0. Until then the
+  only macOS evidence is CI: the build, the App Intents metadata step and the app tests.
+- 2026-11-28: **the per-release Mac checklist** planned in `workflow.md` (2026-11-28, trash research, "one
+  consolidated Mac checklist for Parag per release") has not been written yet. The list below is wave 3's part of it.
+  The same day Parag decided the checklists stay "a record of what is unverified, not tasks for Parag" (workflow).
+- 2026-11-28: **`t3/probe-shortcuts` can be deleted once this integration PR merges into main** (workflow
+  2026-11-28: kept as prior art until wave 3 lands). It is still checked out in a worktree, so the owner of that
+  worktree deletes it. This ticket doesn't.
+
+## Real-Mac checks (wave 3): not run; covered by user feedback after 0.3.0
+These would run on the self-signed release build (the certificate exists since 0.2.0). The shortcuts `SK Find`,
+`SK Find 3`, `SK Search` and `SK Search empty` are described in PR #34 and PR #38. Test screenshots come from the
+agent, never from Parag's own files.
+
+### Ticket 03: Find Screenshots
+- The action appears under Shotkeeper in the editor's action search; note what the result variable is called.
+- `SK Find` with a title word, then with a word found only in the image text, returns the file. Its SHA-256, inode,
+  mtime, size and xattrs are unchanged afterwards, and it stays in place (probe check 2). If not, the fallback is
+  returning copies.
+- `SK Find 3` (Limit 3, Type Code) with one matching file moved away still returns 3.
+- No match: empty output, exit status 0.
+- With Shotkeeper quit, `SK Find` launches it with no window and returns the file. Record the `launch` and
+  `shortcuts` log lines (Apple event, default flag, ms after launch); no query text appears in them.
+- First launch from Finder with setup unfinished: setup comes to the front about 1 s later; opening the app again
+  brings the same window forward. After a launch by an intent, opening the app shows setup.
+- A test screenshot on the Desktop: note any privacy prompt from Shortcuts.
+- Quick Look and Mail attach the returned file (spec real-Mac check 2).
+
+### Ticket 04: Search in Shotkeeper
+- With another app in front, `SK Search` brings the panel to the front with focus, "invoice" typed and the results
+  filtered. Esc clears the text, a second Esc closes the panel, and the keyboard goes back to the other app. Arrows,
+  Return and Space work as after ⌥⌘S (probe check 3).
+- `SK Search empty` opens the panel as it was left.
+- With Shotkeeper quit (setup done), `SK Search` launches it and shows the panel with no setup window. Esc after this
+  cold launch gives the keyboard back to Terminal or Shortcuts. No search text appears in the log.
+- With setup unfinished, `SK Search` shows the panel and keeps setup closed. Note whether a reopen event showed setup.
+- Siri: "Search screenshots in Shotkeeper" and "Open Shotkeeper search" both open the panel.
+- On macOS 26+ (Parag's Mac runs 27): whether ⌘Space offers the action. A bonus either way.
+- The Shortcuts app shows the "Search Screenshots" tile.
+
+### Ticket 06: on one build, with wave 2
+- Both actions still find a test screenshot after Sort Existing, Edit name, Analyze Again and Undo change its path or
+  name.
+- A saved shortcut keeps working after an update N → N+1. This is owed with auto-update P5: per Parag's 2026-11-28
+  decision, the first auto-update to a release containing wave 3 is that test.
+- Shortcuts' own "Get Text from Image" on a file returned by Find Screenshots: does it cover the out-of-scope "return
+  the recognized text" action? Propose a follow-up only if it doesn't.
+- D2 = A with a real Shotkeeper screenshot (spec real-Mac check 7): found by its file name, tag and comment. Ticket 05
+  owns the image-text part.
+
+### Open for the wave 3 final review (from the PR #38 review, workflow 2026-11-28)
+Nits only, not fixed here because each is an app change that needs another `macos-app` run:
+- print `supportedModes` in the CI metadata line;
+- `milliseconds(_:)` is duplicated in both intents;
+- rewrap `ShortcutsAppAccess.swift` line 6;
+- a test seam for `FrontAppTracker`'s fallback rule;
+- optional: Esc shouldn't bury Settings when a Shotkeeper window was in front.
