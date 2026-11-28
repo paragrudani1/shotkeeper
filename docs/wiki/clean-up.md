@@ -29,6 +29,13 @@ ticket appends dated lines). API map: [../core-api.md](../core-api.md).
   (before and after the analysis) rather than wave 2's `.notDone`, whose copy says "being processed right now".
 - 2026-11-28: **downgrade risk, not guarded:** an older build reads `trashed` as `.pending` (its decode fallback) and
   would queue the file in the Trash at launch. A downgrade means installing an older build by hand.
+  *Corrected 2026-11-28 (review of PR 50):* an older build does not re-queue it, because its launch re-queue filters on
+  the text `'pending'` in SQL, and the new columns survive its upserts. What it does do: its text runner may read text
+  from a trashed row whose text is queued (on device), `lookup(byHash:)` treats the trashed row as not final so a fresh
+  copy is analyzed as new, and `stats().count` includes trashed rows.
+- 2026-11-28 (review of PR 50), for ticket 09: `lookup(byHash:)` skips trashed rows, so `process` analyzes a file put
+  back by Finder again (an upload) unless the put-back rule runs before the hash lookup. And `markPutBack` trusts its
+  caller: check that the file at `originalPath` is this row's (hash, or Finder's "keep both" name) before calling it.
 
 ## Verification
 - 2026-11-28 (ticket 01): `SCRATCH=.build/linux-cu-01 scripts/test-linux.sh` green, 857 tests; `scripts/lint.sh` ok.

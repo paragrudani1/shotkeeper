@@ -461,8 +461,8 @@ public final class ScreenshotIndex: @unchecked Sendable {
     // MARK: Clean-up (wave 4): opens and the Trash
 
     /// The user opened row `id` in Shotkeeper at `date`: sets `last_opened_at` to the later of the stored value and
-    /// `date`. Only a `done` row (a trashed, pending, failed or skipped one is left alone). Returns whether it wrote;
-    /// publishes `.updated` only then.
+    /// `date`. Only a `done` row (a trashed, pending, failed or skipped one is left alone). Returns whether the row was
+    /// a `done` row and publishes `.updated` then, even when the stored date was already later and stays.
     @discardableResult
     public func recordOpened(id: Int64, at date: Date) throws -> Bool {
         try lock.withLock {
@@ -508,7 +508,9 @@ public final class ScreenshotIndex: @unchecked Sendable {
 
     /// The trashed row at `trashPath` is back at `originalPath` (Undo, or Finder's Put Back seen by `process` or
     /// reconcile): `status` = `done`, `path` = `originalPath`, `trashed_from` cleared, in one transaction. Call it after
-    /// the file is at `originalPath`; a stale row already there is replaced, as `updatePath` does. Returns false,
+    /// the file is at `originalPath` and the caller has checked it is this row's file (hash, or Finder's "keep both"
+    /// name): a stale row already there is replaced, as `updatePath` does, so a wrong call would drop the row of a
+    /// file that took that name (review of PR 50). Returns false,
     /// writing nothing, when no trashed row has `trashPath`. Publishes the stale row's `.removed`, then `.updated`.
     @discardableResult
     public func markPutBack(trashPath: String, originalPath: String) throws -> Bool {
