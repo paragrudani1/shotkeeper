@@ -9,7 +9,7 @@ protocol FolderCaptureHost: AnyObject {
     var readiness: BackendReadiness { get }
     var index: ScreenshotIndex? { get }
     var queue: ProcessingQueue? { get }
-    var processExistingRequests: ProcessExistingRequests { get }
+    var userUploadRequests: UserUploadRequests { get }
     /// The menu's last message.
     var lastMessage: String? { get set }
     /// Process Existing queued `files`: the toast summarizes them as one run.
@@ -43,7 +43,7 @@ final class FolderCapture {
         isWatching = true
         restartWatcher()
         if let index = host?.index, let queue = host?.queue, let pending = try? index.entries(withStatus: .pending) {
-            Task { for entry in pending { await queue.enqueue(URL(fileURLWithPath: entry.path)) } }
+            Task { for entry in pending { await queue.enqueue(.process(URL(fileURLWithPath: entry.path))) } }
         }
     }
 
@@ -56,6 +56,9 @@ final class FolderCapture {
         watchTask?.cancel()
         watcher?.stop()
     }
+
+    /// The folder being watched, or the one watching would use (before it starts).
+    var folderToWatch: URL { watchedFolder ?? currentWatchedFolder().folder }
 
     private func currentWatchedFolder() -> (folder: URL, prefix: String?) {
         let location = ScreenshotLocation.current()
@@ -76,7 +79,7 @@ final class FolderCapture {
             for await event in watcher.events {
                 guard !Task.isCancelled, let self else { break }
                 guard self.detector.isScreenshot(event.url), let queue = self.host?.queue else { continue }
-                await queue.enqueue(event.url)
+                await queue.enqueue(.process(event.url))
             }
         }
     }
@@ -97,7 +100,7 @@ final class FolderCapture {
         }
         // The destination the user is asking for: the one selected now, at the click.
         let target = UploadTarget(settings: host.settings)
-        let requests = host.processExistingRequests
+        let requests = host.userUploadRequests
         let generation = requests.generation
         let folder = watchedFolder ?? currentWatchedFolder().folder
         let detector = self.detector
@@ -113,7 +116,7 @@ final class FolderCapture {
             return 0
         }
         host.beginProcessExistingRun(candidates)
-        for url in candidates { await queue.enqueue(url, processExisting: request) }
+        for url in candidates { await queue.enqueue(.process(url), userRequest: request) }
         host.lastMessage = candidates.isEmpty ? "No unprocessed screenshots in \(folder.lastPathComponent)"
             : "Queued \(candidates.count) screenshot\(candidates.count == 1 ? "" : "s")"
         return candidates.count

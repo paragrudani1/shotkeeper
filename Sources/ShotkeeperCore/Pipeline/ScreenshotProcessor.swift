@@ -10,9 +10,9 @@ public enum SkipReason: Equatable, Sendable {
     /// The user restored this file's original name with Undo; Shotkeeper leaves it alone from then on.
     case restoredByUndo
     /// `UploadConsent.decide` refused: the job's backend sends screenshots off this Mac and its destination is not
-    /// allowed, or the file was taken before it was (and no Process Existing request for that destination covers
-    /// it). Skipped like Pause, not held, and decided on every run, so neither a resumed queue nor a later file event
-    /// uploads a screenshot taken before the consent.
+    /// allowed, or the file was taken before it was (and no user request for that destination covers it:
+    /// `UserUploadAuthorization`). Skipped like Pause, not held, and decided on every run, so neither a resumed queue
+    /// nor a later file event uploads a screenshot taken before the consent.
     case awaitingConsent
 }
 
@@ -29,23 +29,31 @@ public struct ProcessingReport: Equatable, Sendable {
     public var outcome: ProcessingOutcome
     /// The undo record written for the rename/move, if any.
     public var undoRecordID: UUID?
+    /// The subfolder below the organized folder the file was moved into (`["Chats", "Slack"]`), for the toast's
+    /// "Sorted into …". Empty when no subfolder was used, also when the fallback put it in the organized folder itself.
+    public var sortedInto: [String]
 
-    public init(originalURL: URL, outcome: ProcessingOutcome, undoRecordID: UUID? = nil) {
+    public init(originalURL: URL, outcome: ProcessingOutcome, undoRecordID: UUID? = nil, sortedInto: [String] = []) {
         self.originalURL = originalURL
         self.outcome = outcome
         self.undoRecordID = undoRecordID
+        self.sortedInto = sortedInto
     }
 }
 
-/// Result of a rename the user typed (the toast's "Edit name").
+/// Result of a rename the user typed (the toast's and the search window's "Edit name").
 public struct ManualRenameResult: Equatable, Sendable {
     public var finalURL: URL
     /// Nil when the name did not change (nothing was moved, nothing to undo).
     public var undoRecordID: UUID?
+    /// The cleaned name the user asked for when another file in the folder already had it, so the file got
+    /// "Name 2" instead (the search window says so, design §5.2). Nil when the file got the name asked for.
+    public var takenStem: String?
 
-    public init(finalURL: URL, undoRecordID: UUID?) {
+    public init(finalURL: URL, undoRecordID: UUID?, takenStem: String? = nil) {
         self.finalURL = finalURL
         self.undoRecordID = undoRecordID
+        self.takenStem = takenStem
     }
 }
 
@@ -58,6 +66,15 @@ public enum ManualRenameError: Error, Equatable, Sendable {
 public struct UndoBatchResult: Equatable, Sendable {
     public var restored: [UndoRecord]
     public var failed: [UUID]
+    /// The undo log could not be written or flushed after files were put back (`UndoLog.BatchUndo.logError`). The
+    /// files in `restored` are back and the index follows them either way; nil when the log was written.
+    public var logProblem: String?
+
+    public init(restored: [UndoRecord], failed: [UUID], logProblem: String? = nil) {
+        self.restored = restored
+        self.failed = failed
+        self.logProblem = logProblem
+    }
 }
 
 /// One screenshot through the whole pipeline:
@@ -74,15 +91,19 @@ public struct UndoBatchResult: Equatable, Sendable {
 /// error is rethrown so `ProcessingQueue` can decide whether to retry. A rename failure keeps the name and is noted.
 /// The undo record is appended right after a successful move (before index/Finder writes) so a later failure can
 /// never leave a move that cannot be undone.
+///
+/// Analyze Again (`reanalyze(rowID:request:)`, in `ScreenshotProcessor+Reanalyze.swift`) goes through the same
+/// `consentedJob` → `send` path, so this file stays the only one that calls `.analyze(` (`scripts/lint.sh`).
 public final class ScreenshotProcessor: Sendable {
-    private let snapshot: @Sendable () -> AnalyzerSnapshot
-    private let imagePreparer: any ImagePreparer
-    private let metadataWriter: any FileMetadataWriter
-    private let index: ScreenshotIndex
-    private let organizer: FileOrganizer
-    private let undoLog: UndoLog
-    private let now: @Sendable () -> Date
-    private let timeZone: TimeZone
+    // Internal, not private, for the extensions in their own files (`+Subfolders`, `+Reanalyze`).
+    let snapshot: @Sendable () -> AnalyzerSnapshot
+    let imagePreparer: any ImagePreparer
+    let metadataWriter: any FileMetadataWriter
+    let index: ScreenshotIndex
+    let organizer: FileOrganizer
+    let undoLog: UndoLog
+    let now: @Sendable () -> Date
+    let timeZone: TimeZone
 
     /// - Parameters:
     ///   - snapshot: the analyzer and the settings it was built from, read together (the app keeps them in one
@@ -119,23 +140,24 @@ public final class ScreenshotProcessor: Sendable {
     }
 
     /// Suitable as a `ProcessingQueue` handler: `{ _ = try await processor.process($0) }`.
-    public func process(_ url: URL, processExisting: ProcessExistingAuthorization? = nil) async throws -> ProcessingOutcome {
-        try await processWithReport(url, processExisting: processExisting).outcome
+    public func process(_ url: URL, userRequest: UserUploadAuthorization? = nil) async throws -> ProcessingOutcome {
+        try await processWithReport(url, userRequest: userRequest).outcome
     }
 
     /// `process(_:)` plus the original path and the undo record id (for the rename toast).
-    /// - Parameter processExisting: the user's "Process Existing Screenshots…" request for this file, with the
-    ///   destination selected when they asked. It lets a file taken before that destination was allowed be sent,
-    ///   only while that destination is still the job's and still allowed (`UploadConsent.decide`).
-    public func processWithReport(_ url: URL, processExisting: ProcessExistingAuthorization? = nil) async throws -> ProcessingReport {
+    /// - Parameter userRequest: the user's request to send this file ("Process Existing Screenshots…", "Analyze
+    ///   Again"), with the destination selected when they asked. It lets a file taken before that destination was
+    ///   allowed be sent, only while that destination is still the job's and still allowed (`UploadConsent.decide`).
+    public func processWithReport(_ url: URL, userRequest: UserUploadAuthorization? = nil) async throws -> ProcessingReport {
         let original = url.standardizedFileURL
-        var undoRecordID: UUID?
-        let outcome = try await process(original, processExisting: processExisting, undoRecordID: &undoRecordID)
-        return ProcessingReport(originalURL: original, outcome: outcome, undoRecordID: undoRecordID)
+        var placed = Placement(url: original)
+        let outcome = try await process(original, userRequest: userRequest, placed: &placed)
+        return ProcessingReport(originalURL: original, outcome: outcome, undoRecordID: placed.undoRecordID,
+                                sortedInto: placed.sortedInto)
     }
 
-    private func process(_ url: URL, processExisting: ProcessExistingAuthorization?,
-                         undoRecordID: inout UUID?) async throws -> ProcessingOutcome {
+    private func process(_ url: URL, userRequest: UserUploadAuthorization?,
+                         placed: inout Placement) async throws -> ProcessingOutcome {
         let url = url.standardizedFileURL
         let early = self.snapshot().settings
         let fm = FileManager.default
@@ -152,7 +174,7 @@ public final class ScreenshotProcessor: Sendable {
         case nil: break
         }
         // Early out only (no file read, no index row); the decision that counts is the one right before `analyze`.
-        guard UploadConsent.decide(settings: early, capturedAt: consentCapturedAt, processExisting: processExisting) == .allow
+        guard UploadConsent.decide(settings: early, capturedAt: consentCapturedAt, userRequest: userRequest) == .allow
         else { return .skipped(.awaitingConsent) }
 
         let rowAtPath = try index.lookup(byPath: url.path)
@@ -167,9 +189,11 @@ public final class ScreenshotProcessor: Sendable {
             return .skipped(.alreadyIndexed)
         }
 
+        // A fresh row: also for a path whose content changed, whose title (even one the user typed) described the
+        // old content, so it starts again as the model's (spec "Index schema").
         var entry = IndexedScreenshot(id: rowAtPath?.id ?? 0, path: url.path,
                                       originalFilename: rowAtPath?.originalFilename ?? url.lastPathComponent,
-                                      contentHash: hash, capturedAt: capturedAt, status: .pending)
+                                      contentHash: hash, capturedAt: capturedAt, status: .pending, titleSource: .model)
         func recordFailure(_ error: Error) {
             entry.status = .failed
             entry.lastError = String(describing: error)
@@ -185,17 +209,15 @@ public final class ScreenshotProcessor: Sendable {
 
         // The file may have been replaced while it was prepared: judge it by the earlier of both reads of its dates.
         consentCapturedAt = min(consentCapturedAt, UploadConsent.effectiveCaptureTime(of: url, timeZone: timeZone))
-        // THE consent decision (CODING_STANDARDS #2): on the pair this job uses, read once, right before `analyze`.
-        let job = self.snapshot()
+        guard let job = consentedJob(capturedAt: consentCapturedAt, userRequest: userRequest)
+        else { return .skipped(.awaitingConsent) }
         let settings = job.settings
-        guard UploadConsent.decide(settings: settings, capturedAt: consentCapturedAt,
-                                   processExisting: processExisting) == .allow else { return .skipped(.awaitingConsent) }
 
         try index.save(entry)
         let analysis: ScreenshotAnalysis
         do {
             let context = AnalysisContext(originalFilename: entry.originalFilename, capturedAt: capturedAt)
-            analysis = try await job.analyzer.analyze(payload, context: context)
+            analysis = try await send(payload, context: context, with: job)
         } catch {
             recordFailure(error)
             throw error
@@ -221,28 +243,9 @@ public final class ScreenshotProcessor: Sendable {
                 notes.append("kept name: title confidence \(Self.format(analysis.titleConfidence)) < \(Self.format(settings.minTitleConfidence))")
             }
         }
-        let folder = settings.moveEnabled ? settings.organizedFolder : nil
-
-        var finalURL = url
-        if stem != nil || folder != nil {
-            do {
-                finalURL = try organizer.organize(url, stem: stem, into: folder)
-            } catch {
-                notes.append("kept name: rename failed (\(error))")
-            }
-        }
-        if finalURL != url {
-            do { undoRecordID = try undoLog.append(from: url, to: finalURL, at: now()).id }
-            catch { notes.append("undo record not written (\(error))") }
-        }
-
-        if settings.writeFinderMetadata {
-            do {
-                try FinderMetadata.apply(tags: analysis.tags, comment: analysis.description, to: finalURL, using: metadataWriter)
-            } catch {
-                notes.append("Finder metadata not written (\(error))")
-            }
-        }
+        placed = place(url, stem: stem, into: destination(for: analysis, settings: settings), notes: &notes)
+        let finalURL = placed.url
+        writeFinderMetadata(analysis, to: finalURL, settings: settings, notes: &notes)
 
         entry.note = notes.isEmpty ? nil : notes.joined(separator: "; ")
         if finalURL != url {
@@ -255,6 +258,47 @@ public final class ScreenshotProcessor: Sendable {
         let moved = finalURL.deletingLastPathComponent().path != url.deletingLastPathComponent().path
         return .processed(finalURL: finalURL, renamed: renamed, moved: moved)
     }
+
+    // MARK: Shared by `process` and `reanalyze`
+
+    /// An analyzer + settings pair that `UploadConsent.decide` allowed for one file. Only `consentedJob` makes one
+    /// (fileprivate init), so `send` cannot be reached without the decision.
+    struct ConsentedJob {
+        let analyzer: any ScreenshotAnalyzer
+        let settings: AppSettings
+
+        fileprivate init(_ snapshot: AnalyzerSnapshot) {
+            analyzer = snapshot.analyzer
+            settings = snapshot.settings
+        }
+    }
+
+    /// THE consent decision (CODING_STANDARDS #2): reads the pair this job uses once, right before `analyze`, and
+    /// decides on it. nil when `UploadConsent.decide` refuses. The caller then uses only the returned pair (its
+    /// analyzer for `send`, its settings for rename, move and Finder), so a later settings change cannot reach it.
+    func consentedJob(capturedAt consentCapturedAt: Date, userRequest: UserUploadAuthorization?) -> ConsentedJob? {
+        let job = self.snapshot()
+        guard UploadConsent.decide(settings: job.settings, capturedAt: consentCapturedAt,
+                                   userRequest: userRequest) == .allow else { return nil }
+        return ConsentedJob(job)
+    }
+
+    /// The one place an image goes to a model (`scripts/lint.sh` rule `analyze`), to the consented pair's analyzer.
+    func send(_ payload: ImagePayload, context: AnalysisContext, with job: ConsentedJob) async throws -> ScreenshotAnalysis {
+        try await job.analyzer.analyze(payload, context: context)
+    }
+
+    /// Finder tags and comment from the analysis, when Settings asks for them. A failure is noted.
+    func writeFinderMetadata(_ analysis: ScreenshotAnalysis, to url: URL, settings: AppSettings, notes: inout [String]) {
+        guard settings.writeFinderMetadata else { return }
+        do {
+            try FinderMetadata.apply(tags: analysis.tags, comment: analysis.description, to: url, using: metadataWriter)
+        } catch {
+            notes.append("Finder metadata not written (\(error))")
+        }
+    }
+
+    // MARK: Undo
 
     /// Undo the most recent rename/move, point the index back at the original path, and flag the file so it is
     /// never processed again.
@@ -274,12 +318,18 @@ public final class ScreenshotProcessor: Sendable {
 
     /// Undoes `ids` newest first (the reverse of the given order), so a rename made on top of an earlier one is
     /// undone before it. Keeps going after a failure; the failed ids are returned.
+    /// The log is read once for the whole list (`UndoLog.undo(ids:at:)`). Every file that is back gets its index
+    /// update (`recordRestored`), even when the log could not be written or flushed afterwards (`logProblem`).
     public func undo(ids: [UUID]) -> UndoBatchResult {
-        var result = UndoBatchResult(restored: [], failed: [])
-        for id in ids.reversed() {
-            do { result.restored.append(try undo(id: id)) } catch { result.failed.append(id) }
+        let batch: UndoLog.BatchUndo
+        do {
+            batch = try undoLog.undo(ids: ids.reversed(), at: now())
+        } catch {
+            return UndoBatchResult(restored: [], failed: ids.reversed())  // the log could not be read: nothing moved
         }
-        return result
+        batch.restored.forEach(recordRestored)
+        return UndoBatchResult(restored: batch.restored, failed: batch.failed,
+                               logProblem: batch.logError.map { String(describing: $0) })
     }
 
     /// The most recent rename/move that can still be undone (for "Undo: <title>" in the menu).
@@ -290,16 +340,29 @@ public final class ScreenshotProcessor: Sendable {
     /// Renames `url` to a name the user typed, with the pipeline's rules: `FilenameSanitizer`, the casing from
     /// Settings, the original extension, no-replace "Name 2.png" collisions via `FileOrganizer`. No date is added:
     /// the user's text is kept with or without one (the field starts with the current name, date included). Writes
-    /// an undo record and moves the index row (whose title becomes the new name, so search finds it).
-    public func rename(_ url: URL, to proposedName: String) throws -> ManualRenameResult {
+    /// an undo record and moves the index row, whose title becomes the new name (so search finds it) and is marked
+    /// `.user`, so Analyze Again keeps it. The toast's and the search window's Edit name both come here.
+    /// - Parameter asSuggestedTitle: true only for "Use This Name", which renames to the title the model suggested
+    ///   when Analyze Again kept the user's name. The row's title becomes `proposedName` as given (the model's
+    ///   title, as `process` stores it) and is marked `.model`: the one path that clears the user's mark (spec
+    ///   "Use suggested name"). The suggestion is not stored, so the caller says so. When the file already has that
+    ///   name, nothing moves but the mark is still cleared.
+    public func rename(_ url: URL, to proposedName: String, asSuggestedTitle: Bool = false) throws -> ManualRenameResult {
         let url = url.standardizedFileURL
         let style = snapshot().settings.filenameStyle
         guard let stem = style.stem(from: proposedName, capturedAt: nil, timeZone: timeZone) else {
             throw ManualRenameError.unusableName(proposedName)
         }
-        if stem == url.deletingPathExtension().lastPathComponent { return ManualRenameResult(finalURL: url, undoRecordID: nil) }
+        let unchanged = ManualRenameResult(finalURL: url, undoRecordID: nil)
+        if stem == url.deletingPathExtension().lastPathComponent {
+            if asSuggestedTitle { recordTitle(proposedName, source: .model, note: nil, at: url.path) }
+            return unchanged
+        }
         let finalURL = try organizer.organize(url, stem: stem, into: nil)
-        guard finalURL != url else { return ManualRenameResult(finalURL: url, undoRecordID: nil) }
+        guard finalURL != url else {
+            if asSuggestedTitle { recordTitle(proposedName, source: .model, note: nil, at: url.path) }
+            return unchanged
+        }
         let record: UndoRecord
         do {
             record = try undoLog.append(from: url, to: finalURL, at: now())
@@ -308,11 +371,31 @@ public final class ScreenshotProcessor: Sendable {
             try? organizer.move(finalURL, to: url)
             throw error
         }
-        _ = try? index.updatePath(from: url.path, to: finalURL.path)
-        // One targeted write, not lookup + save: a save would write back text columns read before a text read or a
-        // Stop of "Read Text in Existing Screenshots…" that happened meanwhile.
-        _ = try? index.recordManualRename(path: finalURL.path, title: stem)
-        return ManualRenameResult(finalURL: finalURL, undoRecordID: record.id)
+        // Path, title and mark in one index write: a search between two writes saw the new path with the old title
+        // (wave 2 ticket 07's open item).
+        if asSuggestedTitle {
+            _ = try? index.recordRename(from: url.path, to: finalURL.path, title: proposedName, source: .model, note: nil)
+        } else {
+            _ = try? index.recordRename(from: url.path, to: finalURL.path, title: stem, source: .user,
+                                        note: ScreenshotIndex.renamedByUserNote)
+        }
+        let finalStem = finalURL.deletingPathExtension().lastPathComponent
+        return ManualRenameResult(finalURL: finalURL, undoRecordID: record.id, takenStem: finalStem == stem ? nil : stem)
+    }
+
+    /// `rename(_:to:asSuggestedTitle:)` for index row `rowID`, at the path the index has for it NOW (search window:
+    /// a sort may have moved the file after the panel's last refresh; review of PR 42). No row: the file is reported
+    /// missing (`FileOrganizerError.sourceMissing`), as for a row whose file is gone.
+    public func rename(rowID: Int64, to proposedName: String, asSuggestedTitle: Bool = false) throws -> ManualRenameResult {
+        guard let row = try index.lookup(id: rowID) else { throw FileOrganizerError.sourceMissing("row \(rowID)") }
+        return try rename(URL(fileURLWithPath: row.path), to: proposedName, asSuggestedTitle: asSuggestedTitle)
+    }
+
+    /// Sets the title of the row at `path` and whose it is, appending `note` (index only; no row, nothing to do).
+    /// One targeted write, not lookup + save: a save would write back text columns read before a text read or a
+    /// Stop of "Read Text in Existing Screenshots…" that happened meanwhile.
+    private func recordTitle(_ title: String, source: TitleSource, note: String?, at path: String) {
+        _ = try? index.recordTitle(path: path, title: title, source: source, note: note)
     }
 
     /// After an undo: the index follows the file back, and the file is flagged so neither the watcher (which sees

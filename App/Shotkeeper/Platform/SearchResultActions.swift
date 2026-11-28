@@ -3,7 +3,7 @@ import ShotkeeperCore
 
 /// The search panel's action set: what the buttons and keys do to the selected result. `SearchPanelController` maps
 /// keys (core `SearchKeyMap`) to these; `SearchView` calls them through `SearchViewActions`. A new result action
-/// (copy text, rename, re-analyse, move to Bin) goes here, so it does not touch the panel's window and Quick Look code.
+/// (copy text, rename, analyze again, move to Bin) goes here, so it does not touch the panel's window and Quick Look code.
 @MainActor
 final class SearchResultActions {
     let model: SearchViewModel
@@ -16,6 +16,34 @@ final class SearchResultActions {
     var readText: @MainActor (Int64) async throws -> Bool = { _ in false }
     /// The last read request (tests await it).
     private(set) var readRequest: Task<Void, Never>?
+    /// Renames index row `id`'s file (at the path the index has for it now) to a typed name:
+    /// `FileActions.renameFromSearch` (`ScreenshotProcessor.rename(rowID:to:)`), set by the app delegate. The default
+    /// renames nothing.
+    var rename: @MainActor (Int64, String) async throws -> ManualRenameResult = { _, _ in throw FileActions.indexNotOpen }
+    /// Use This Name: renames row `id` to the suggested title (`FileActions.useSuggestedName`). Set by the app delegate.
+    var renameToSuggestion: @MainActor (Int64, String) async throws -> ManualRenameResult = { _, _ in
+        throw FileActions.indexNotOpen
+    }
+    /// The last Use This Name (tests await it).
+    private(set) var suggestedNameRequest: Task<Void, Never>?
+    /// Whether Analyze Again can be offered now (`AppCoordinator.analyzeAgainAvailability`), read at each press and
+    /// when the panel opens. The default offers nothing.
+    var analyzeAgainAvailability: @MainActor () -> AnalyzeAgainAvailability = {
+        .unavailable(reason: "the model is not ready yet")
+    }
+    /// Issues the request and enqueues row `id` (`FileActions.analyzeAgain(rowID:)`): nil when queued, else why not.
+    var enqueueAnalyzeAgain: @MainActor (Int64) -> String? = { _ in FileActions.indexNotOpen.message }
+    /// The consent card's Allow: grants the request through Settings' path (`AppCoordinator.allowUploads`, which
+    /// calls `BackendGate.granting` and so grants nothing if the settings no longer match). Set by the app delegate;
+    /// the default grants nothing.
+    var grantConsent: @MainActor (ConsentRequest) -> Void = { _ in }
+    /// "Fix Settings…" in a status line: Settings › Model. Set by the app delegate.
+    var fixSettings: @MainActor () -> Void = {}
+    /// "Undo" on a not-saved line: undoes that record and returns where the file is now
+    /// (`FileActions.undoFromSearch(recordID:)`). Set by the app delegate.
+    var undoRecord: @MainActor (UUID) throws -> URL = { _ in throw FileActions.indexNotOpen }
+    /// The last rename (tests await it).
+    private(set) var renameRequest: Task<Void, Never>?
     /// Where Copy Image and Copy Text write (tests use a private one).
     var pasteboard: NSPasteboard = .general
 
@@ -130,6 +158,157 @@ final class SearchResultActions {
     /// Copy Text waiting for one of them is dropped, so it does not wait for ever. Other waiting copies are kept.
     func readsCancelled(_ ids: [Int64]) {
         for id in ids { model.cancelWaitingTextCopy(id: id) }
+    }
+
+    // MARK: Edit name (wave 2 ticket 07; core `SearchWindowState` decides, design §5.2)
+
+    /// ⌘E or the ✎ button: the selected title becomes a field (it takes the focus, `SearchView`). Returns false when
+    /// nothing opened (no selection).
+    @discardableResult
+    func editName() -> Bool {
+        model.beginEditing()
+    }
+
+    /// ↩ or Save in the editor: renames the file, then shows the result: "✓ Renamed" (with a status line for a taken
+    /// name), the error line in the editor, or the missing-file pill. Each result is announced.
+    func saveName() {
+        guard let commit = model.commitEdit() else { return }
+        let rename = rename
+        renameRequest = Task { [weak self] in
+            let feedback: NameEditFeedback
+            do {
+                let result = try await rename(commit.rowID, commit.name)
+                guard let self else { return }
+                feedback = self.model.finishEdit(commit, renamed: result)
+            } catch {
+                guard let self else { return }
+                feedback = self.model.finishEdit(commit, failed: error)
+            }
+            self?.perform(feedback)
+        }
+    }
+
+    /// Esc (core's Esc order) or the Cancel button: nothing is saved.
+    func cancelName() {
+        model.cancelEdit()
+    }
+
+    private func perform(_ feedback: NameEditFeedback) {
+        switch feedback {
+        case .renamed(let announcement):
+            model.showRenamed()
+            announce(announcement)
+        case .unchanged:
+            break
+        case .editorStays(let message):
+            announce(message)  // the editor shows it in place of the key hint
+        case .fileMissing:
+            report(SearchWindowState.missingFileMessage)
+        case .notShown:
+            break  // cancelled or hidden while saving: no pill, no announcement
+        }
+    }
+
+    // MARK: Analyze Again (wave 2 ticket 08; core `SearchWindowState` decides, design §5.3)
+
+    /// ✦ or ⇧⌘E on the selected row. Returns what the press did; the panel beeps for ⇧⌘E when it was not queued.
+    @discardableResult
+    func analyzeAgain() -> AnalyzeAgainPress {
+        model.setAnalyzeAgainAvailability(analyzeAgainAvailability())
+        let press = model.pressAnalyzeAgain()
+        switch press {
+        case .enqueue(let rowID, let announcement):
+            if let reason = enqueueAnalyzeAgain(rowID) {
+                announce(model.analyzeAgainNotQueued(rowID: rowID, reason: reason))
+                return .unavailable(announcement: reason)
+            }
+            announce(announcement)
+        case .unavailable(let announcement):
+            announce(announcement)
+        case .askConsent(let card):
+            announce(card.announcement)  // the card is drawn over the preview; nothing is queued or sent yet
+        case .noSelection, .alreadyQueued:
+            break
+        }
+        return press
+    }
+
+    /// Allow on the consent card (the button, or ↩). Core checks that nothing changed since the press, against the
+    /// availability read now; only then is the destination granted through Settings' path and the request issued
+    /// with the generation after that grant (`FileActions.analyzeAgain`, which reads the grant again). Anything else
+    /// sends nothing and says "The destination changed. Analyze again." `UploadConsent.decide` still decides on the
+    /// job's own snapshot right before `analyze`.
+    func allowConsent() {
+        switch model.allowConsent(current: analyzeAgainAvailability()) {
+        case .none:
+            break
+        case .dropped(_, let announcement):
+            announce(announcement)
+        case .grant(let rowID, let request, let announcement):
+            grantConsent(request)
+            model.setAnalyzeAgainAvailability(analyzeAgainAvailability())
+            if enqueueAnalyzeAgain(rowID) != nil {
+                announce(model.analyzeAgainDropped(rowID: rowID))
+            } else {
+                announce(announcement)
+            }
+        }
+    }
+
+    /// Cancel on the consent card, or a click outside it: nothing is sent and no line is left.
+    func cancelConsent() {
+        model.cancelConsent()
+    }
+
+    /// The queue's Analyze Again jobs changed (the coordinator's tracker).
+    func analyzeAgainJobsChanged(_ jobs: [Int64: QueueJobState]) {
+        if let announcement = model.setAnalyzeAgainJobs(jobs) { announce(announcement) }
+    }
+
+    /// An Analyze Again job ended while the panel shows: the row's line, the turn-over, the announcement.
+    func analyzeAgainFinished(rowID: Int64, _ result: AnalyzeAgainResult) {
+        let feedback = model.finishAnalyzeAgain(rowID: rowID, result)
+        if model.selected?.id == rowID { announce(feedback.announcement) }
+    }
+
+    /// A status line's button.
+    func statusLineButton(_ action: SearchStatusLineAction) {
+        switch action {
+        case .useSuggestedName(let title): useSuggestion(title)
+        case .fixSettings: if model.state.fixSettingsFromStatusLine { fixSettings() }  // not behind the consent card
+        case .undo(let recordID): undoNotSaved(recordID)
+        }
+    }
+
+    /// Undo on a not-saved Analyze Again line (review of PR #45): the run renamed or moved the file but its analysis
+    /// was not saved. The line says whether the file is back.
+    private func undoNotSaved(_ recordID: UUID) {
+        guard let undo = model.undoFromStatusLine(recordID) else { return }
+        let announcement: String
+        do {
+            announcement = model.finishUndoFromStatusLine(undo, restoredTo: try undoRecord(recordID))
+        } catch {
+            announcement = model.finishUndoFromStatusLine(undo, failed: UserFacingError.problem(for: error))
+        }
+        announce(announcement)
+    }
+
+    /// Use This Name: its own route, not the name editor's (`finishEdit` shows nothing without an open editor).
+    private func useSuggestion(_ title: String) {
+        guard let commit = model.useSuggestedName(title) else { return }
+        let rename = renameToSuggestion
+        suggestedNameRequest = Task { [weak self] in
+            let feedback: NameEditFeedback
+            do {
+                let result = try await rename(commit.rowID, commit.title)
+                guard let self else { return }
+                feedback = self.model.finishUseSuggestedName(commit, renamed: result)
+            } catch {
+                guard let self else { return }
+                feedback = self.model.finishUseSuggestedName(commit, failed: error)
+            }
+            self?.perform(feedback)
+        }
     }
 
     /// A file moved or deleted after it was indexed: say so instead of failing silently; the panel stays open.

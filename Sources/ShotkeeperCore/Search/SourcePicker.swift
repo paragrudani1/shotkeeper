@@ -101,9 +101,12 @@ extension SearchWindowState {
     // MARK: Source picker (design §4 "Source picker", §6 keys)
 
     /// ⌘S or a click on the Source pill: opens the picker (closing the date picker) with the current source
-    /// highlighted, or closes it. Returns false when the pill is disabled and nothing opened: the app beeps.
+    /// highlighted, or closes it. Returns false when the pill is disabled and nothing opened: the app beeps. Also false,
+    /// with nothing opened, while the consent card is open (review of PR #47: no control behind the card acts).
     @discardableResult
     public mutating func toggleSourcePicker() -> Bool {
+        guard consentCard == nil else { return false }
+        cancelEdit()  // a filter cancels the name editor; the two are never open together (wave 2 design §9)
         if sourcePicker != nil {
             sourcePicker = nil
             return true

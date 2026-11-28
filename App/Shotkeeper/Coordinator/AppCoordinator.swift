@@ -7,9 +7,10 @@ import ShotkeeperCore
 ///
 /// The coordinator is the wiring point; behaviour that grows with features lives in its parts:
 /// - `capture` (`FolderCapture`): the watched folder and Process Existing.
-/// - `fileActions` (`FileActions`): undo and rename of processed files; re-sort, Bin and re-analyse go there.
+/// - `fileActions` (`FileActions`): undo and rename of processed files, "Sort Existing Screenshots…"
+///   (`fileActions.sorting`), Analyze Again (`FileActions+Retitle.swift`); the Bin goes there.
 /// - `updates` (`UpdateChecks`): "Check for Updates…" through Sparkle; started with the services.
-/// - `textRunner` (core `TextRecognitionRunner` with `VisionTextRecognizer`): reads the text of analysed screenshots.
+/// - `textRunner` (core `TextRecognitionRunner` with `VisionTextRecognizer`): reads the text of analyzed screenshots.
 /// - `existingText` (`ExistingTextReading`): "Read Text in Existing Screenshots…" and "Stop Reading Text".
 /// - Test Connection is in `ConnectionTest.swift`.
 /// New parts follow the same shape: their own file, a small host protocol the coordinator implements.
@@ -41,9 +42,12 @@ final class AppCoordinator {
     private var message = ExpiringMessage()
     /// Whether the chosen backend may analyze screenshots now. Updated on every settings or secret change.
     private(set) var readiness: BackendReadiness = .notConfigured("Starting")
-    /// The menu's "Recent" rows (last 5 processed), the "Undo: <title>" target and the index count.
+    /// The menu's "Recent" rows (last 5 processed), the Undo target and the index count.
     private(set) var recentItems: [RecentItem] = []
-    private(set) var undoCandidate: UndoRecord?
+    /// What the menu's Undo takes back: the newest record, or the whole last sort (`UndoAction.isBatch`).
+    private(set) var undoAction: UndoAction?
+    /// The newest undoable record ("Undo: <title>").
+    var undoCandidate: UndoRecord? { undoAction?.records.last }
     private(set) var indexedCount: Int?
     /// Bumped after each rename; the menu bar icon pulses when it changes.
     private(set) var renamePulse = 0
@@ -80,14 +84,23 @@ final class AppCoordinator {
     /// prepares its image cannot send that job to a backend the decision did not cover.
     @ObservationIgnored private let analyzerBox: LockedValue<AnalyzerSnapshot>
     @ObservationIgnored private var statusTask: Task<Void, Never>?
+    @ObservationIgnored private var jobStatesTask: Task<Void, Never>?
+    /// Analyze Again jobs by row id, from the queue's per-job states and the handler's results (core).
+    @ObservationIgnored private(set) var analyzeAgain = AnalyzeAgainTracker()
+    @ObservationIgnored private let analyzeAgainSink = LockedValue<(@MainActor @Sendable (AnalyzeAgainSignal) -> Void)?>(nil)
+    /// Analyze Again jobs changed (the search panel's row indicators and status line). Set by the app delegate.
+    @ObservationIgnored var onAnalyzeAgainJobs: (([Int64: QueueJobState]) -> Void)?
+    /// An Analyze Again job ended: the panel shows it, or a toast when the panel is hidden. Set by the app delegate.
+    @ObservationIgnored var onAnalyzeAgainResult: ((Int64, AnalyzeAgainResult) -> Void)?
     @ObservationIgnored private var servicesStarted = false
     @ObservationIgnored private var messageExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var toastBatcher = ToastBatcher()
     @ObservationIgnored private var lastSoundAt: Date?
     @ObservationIgnored private let eventSink = LockedValue<(@MainActor @Sendable (ScreenshotEvent) -> Void)?>(nil)
-    /// Issues "Process Existing Screenshots…" requests (the destination selected at the click). The queue carries each
-    /// with its job for the whole job; all are invalidated when the backend, endpoint or grants change.
-    @ObservationIgnored let processExistingRequests = ProcessExistingRequests()
+    /// Issues the user's upload requests ("Process Existing Screenshots…"; the destination selected at the click). The
+    /// queue carries each with its job for the whole job; all are invalidated when the backend, endpoint or grants
+    /// change.
+    @ObservationIgnored let userUploadRequests = UserUploadRequests()
     /// The watched folder and Process Existing (observable: the menu reads `watchedFolder` and `isWatching`).
     let capture: FolderCapture
     /// Undo and rename of processed files.
@@ -131,11 +144,14 @@ final class AppCoordinator {
         bytesSink.value = { [weak self] bytes in self?.recordDownloadBytes(bytes) }
         capture.host = self
         fileActions.host = self
+        fileActions.sorting.watchedFolder = { [weak self] in self?.capture.folderToWatch }
         existingText.host = self
 
         openStorage()
         rebuildAnalyzer()
         eventSink.value = { [weak self] event in self?.handle(event) }
+        analyzeAgainSink.value = { [weak self] signal in self?.handle(signal) }
+        fileActions.analyzeAgainHost = self
         buildQueue()
         refreshHistory()
         Task { await localRuntime.refresh(for: localVariant) }
@@ -287,8 +303,8 @@ final class AppCoordinator {
         let destinationChanged = new.backend != old.backend || new.customEndpointURL != old.customEndpointURL
             || new.uploadGrants != old.uploadGrants
             || OpenRouterBackend.effectiveModel(new.openRouterModel) != OpenRouterBackend.effectiveModel(old.openRouterModel)
-        // A Process Existing request was for the destination selected then: never carried to another one.
-        if destinationChanged { processExistingRequests.invalidateAll() }
+        // A user upload request was for the destination selected then: never carried to another one.
+        if destinationChanged { userUploadRequests.invalidateAll() }
         if destinationChanged || new.clairicAccountID != old.clairicAccountID || new.customModelName != old.customModelName
             || new.openRouterModel != old.openRouterModel
             || new.localModelVariantID != old.localModelVariantID { // consent un-holds cloud backends
@@ -459,12 +475,31 @@ final class AppCoordinator {
         let configuration = ProcessingQueue.Configuration(concurrency: 1,
                                                           requestsPerMinute: max(1, settings.requestsPerMinute))
         let sink = eventSink
-        let requests = processExistingRequests
-        let queue = ProcessingQueue(configuration: configuration, jobHandler: { url, request in
+        let analyzeSink = analyzeAgainSink
+        let requests = userUploadRequests
+        let queue = ProcessingQueue(configuration: configuration, jobHandler: { job, request in
             // Checked on every attempt: a destination change since the click makes it count as none.
-            let processExisting = requests.authorization(for: request)
+            let userRequest = requests.authorization(for: request)
+            let url: URL
+            switch job {
+            case .process(let file):
+                url = file
+            case .reanalyze(let rowID):
+                // Analyze Again (wave 2 ticket 08). The result reaches the panel (or a toast); an attempt that throws
+                // is recorded and rethrown for the queue's retries and holds (the tracker reports the failure once
+                // the queue gives up).
+                do {
+                    let report = try await processor.reanalyzeWithReport(rowID: rowID, request: userRequest)
+                    await MainActor.run { analyzeSink.value?(.finished(rowID, report)) }
+                } catch {
+                    let problem = UserFacingError.problem(for: error)
+                    await MainActor.run { analyzeSink.value?(.attemptFailed(rowID, problem)) }
+                    throw error
+                }
+                return
+            }
             do {
-                let report = try await processor.processWithReport(url, processExisting: processExisting)
+                let report = try await processor.processWithReport(url, userRequest: userRequest)
                 await MainActor.run { sink.value?(.processed(report)) }
             } catch {
                 if UserFacingError.shouldNotify(error) {
@@ -482,10 +517,18 @@ final class AppCoordinator {
                 self?.queueStatus = status
             }
         }
+        jobStatesTask = Task { [weak self] in
+            for await update in await queue.jobUpdates() {
+                guard !Task.isCancelled else { break }
+                self?.analyzeAgainJobsUpdated(update)
+            }
+        }
     }
 
     // MARK: Menu actions
 
+    /// Pause for N minutes. Analyze Again jobs still waiting are dropped by the queue, and a press while paused is
+    /// refused (`analyzeAgainAvailability`): story 50, nothing is sent after the Pause ends without a new press.
     func pause(minutes: Int, now: Date = Date()) {
         let until = now.addingTimeInterval(TimeInterval(minutes) * 60)
         // Skip (not just hold) screenshots captured in the window: that is what "pause" promises for privacy.
@@ -493,7 +536,8 @@ final class AppCoordinator {
         if let queue { Task { await queue.pause(until: until) } }
     }
 
-    /// Holds the queue until `resume()`; screenshots taken meanwhile are processed afterwards.
+    /// Holds the queue until `resume()`; screenshots taken meanwhile are processed afterwards. Analyze Again jobs are
+    /// dropped, as for a timed Pause.
     func pauseIndefinitely() {
         if let queue { Task { await queue.pause(until: nil) } }
     }
@@ -527,9 +571,12 @@ final class AppCoordinator {
         }
     }
 
-    /// Shows `content`, or with rename toasts off, a restored file's line as the menu message.
+    /// Shows `content`, or with rename toasts off, a restored file's line as the menu message. A sort's toasts and
+    /// errors show either way (`ToastContent.showsWhenRenameToastsAreOff`).
     func showToast(_ content: ToastContent) {
-        if settings.showRenameToast { onToast?(content) } else if case .restored(let restored) = content {
+        if settings.showRenameToast || content.showsWhenRenameToastsAreOff {
+            onToast?(content)
+        } else if case .restored(let restored) = content {
             lastMessage = "\(restored.label): \(restored.title)"
         }
     }
@@ -543,7 +590,7 @@ final class AppCoordinator {
         guard let index else { return }
         recentItems = RecentItems.make(from: (try? index.recentProcessed(limit: RecentItems.limit)) ?? [])
         indexedCount = (try? index.stats())?.done
-        undoCandidate = processor?.lastUndoable()
+        undoAction = processor?.lastUndoAction()
         existingText.refreshCount()
     }
 
@@ -737,8 +784,64 @@ private struct CommittedCredentialStore: CredentialStore {
     func removeSecret(for key: CredentialKey) throws {}
 }
 
-extension AppCoordinator: FolderCaptureHost, FileActionsHost, ExistingTextReadingHost {
+extension AppCoordinator: FolderCaptureHost, FileActionsHost, ExistingTextReadingHost, AnalyzeAgainHost {
     func beginProcessExistingRun(_ files: [URL]) {
         toastBatcher.beginRun(files)
+    }
+
+    func analyzeAgainEnqueued(_ rowID: Int64) {
+        analyzeAgain.enqueued(rowID)
+        onAnalyzeAgainJobs?(analyzeAgain.jobs)
+    }
+
+    func analyzeAgainNotEnqueued(_ rowID: Int64) {
+        analyzeAgain.notEnqueued(rowID)
+        onAnalyzeAgainJobs?(analyzeAgain.jobs)
+    }
+}
+
+/// What the queue handler tells the main actor about an Analyze Again job.
+enum AnalyzeAgainSignal: Sendable {
+    case finished(Int64, ReanalysisReport)
+    case attemptFailed(Int64, UserFacingProblem)
+}
+
+extension AppCoordinator {
+    /// Whether the search panel may offer Analyze Again now (UI only; `UploadConsent.decide` decides). Paused (either
+    /// Pause in the menu) refuses at the press (story 50); core decides from the queue's status and the settings'
+    /// pause window.
+    var analyzeAgainAvailability: AnalyzeAgainAvailability {
+        guard index != nil else { return .noIndex(reason: FileActions.indexNotOpen.message) }
+        return AnalyzeAgainAvailability(settings: settings, readiness: readiness, generation: userUploadRequests.generation,
+                                        queueStatus: queueStatus)
+    }
+
+    /// Internal so tests can deliver a handler signal without a model.
+    func handle(_ signal: AnalyzeAgainSignal) {
+        switch signal {
+        case .attemptFailed(let rowID, let problem):
+            analyzeAgain.attemptFailed(rowID, problem)
+        case .finished(let rowID, let report):
+            analyzeAgain.finished(rowID)
+            switch report.outcome {
+            case .updated:
+                message.clearAfterSuccess()
+                refreshHistory()  // the menu's "Undo: <new title>"
+            case .notSaved(.some, _, _):
+                refreshHistory()  // not saved, but renamed or moved: the menu's Undo takes it back too
+            case .notSaved, .refused, .skipped:
+                break
+            }
+            onAnalyzeAgainJobs?(analyzeAgain.jobs)
+            onAnalyzeAgainResult?(rowID, .finished(report))
+        }
+    }
+
+    /// A queue update. A job that left without a result was dropped by a Pause ("Not analyzed: Shotkeeper is
+    /// paused…", nothing sent) or failed. Internal so tests can deliver an update without a queue.
+    func analyzeAgainJobsUpdated(_ update: QueueJobUpdate) {
+        let ended = analyzeAgain.update(update)
+        onAnalyzeAgainJobs?(analyzeAgain.jobs)
+        for (rowID, result) in ended { onAnalyzeAgainResult?(rowID, result) }
     }
 }

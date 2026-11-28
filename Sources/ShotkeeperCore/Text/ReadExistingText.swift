@@ -62,7 +62,7 @@ public actor ReadExistingText {
         (updates, continuation) = AsyncStream.makeStream(of: ReadExistingTextProgress.self)
     }
 
-    /// Queues every analysed row whose text was never requested or could not be read (newest first is the runner's
+    /// Queues every analyzed row whose text was never requested or could not be read (newest first is the runner's
     /// order). Returns how many. While a run is going, the new rows join it.
     @discardableResult
     public func start() throws -> Int {
@@ -133,7 +133,7 @@ public actor ReadExistingText {
         switch row?.textStatus {
         case .done?, .noText?: read += 1
         case .failed?: failed += 1
-        // Gone from the index, analysed again (the processor saved a fresh entry), or asked for by the user
+        // Gone from the index, analyzed again (the processor saved a fresh entry), or asked for by the user
         // (`requestText` took it out of the run): not this run's any more, and not counted.
         case .pending?, nil: break
         }

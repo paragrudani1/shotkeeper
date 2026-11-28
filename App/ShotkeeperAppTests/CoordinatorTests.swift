@@ -303,7 +303,7 @@ final class AppCoordinatorTests: TempDirectoryTestCase {
         coordinator.pauseIndefinitely()
         await waitUntil { coordinator.isPaused }
         let screenshot = directory.appendingPathComponent("Screenshot 2026-11-21 at 10.00.00.png")
-        await queue.enqueue(screenshot)
+        await queue.enqueue(.process(screenshot))
         coordinator.updateSettings { $0.requestsPerMinute = 5 }
         XCTAssertTrue(coordinator.queue === queue)
         var rate = await queue.configuration.requestsPerMinute
@@ -339,6 +339,24 @@ final class AppCoordinatorTests: TempDirectoryTestCase {
         XCTAssertEqual(coordinator.settings.excludeRules.pausedUntil, now.addingTimeInterval(600))
         coordinator.resume()
         XCTAssertNil(coordinator.settings.excludeRules.pausedUntil)
+    }
+
+    /// Story 50 (PR 48 final review): a press while paused is refused (the settings' window counts at once, before
+    /// the queue's status arrives), and a job the queue dropped because of a Pause ends as "paused", not as a failure.
+    func testAnalyzeAgainIsRefusedWhilePausedAndAJobDroppedByAPauseSaysSo() {
+        let coordinator = makeCoordinator()
+        let now = Date()
+        coordinator.pause(minutes: 10, now: now)
+        XCTAssertEqual(coordinator.analyzeAgainAvailability, .paused(until: now.addingTimeInterval(600)))
+        coordinator.resume()
+
+        var results: [Int64: AnalyzeAgainResult] = [:]
+        coordinator.onAnalyzeAgainResult = { rowID, result in results[rowID] = result }
+        coordinator.analyzeAgainEnqueued(7)
+        coordinator.analyzeAgainJobsUpdated(QueueJobUpdate(states: [:],
+                                                           ended: [.reanalyze(rowID: 7): .droppedByPause(until: nil)]))
+        XCTAssertEqual(results, [7: .finished(ReanalysisReport(outcome: .refused(.paused(until: .distantFuture))))])
+        XCTAssertEqual(coordinator.analyzeAgain.jobs, [:])
     }
 
     func testUndoWithNothingToUndoReportsInsteadOfThrowing() {
@@ -410,6 +428,20 @@ final class ExistingScreenshotScannerTests: TempDirectoryTestCase {
         XCTAssertFalse(check(directory.appendingPathComponent("Screenshot c.png")))
     }
 
+    /// Watching invariant (wave 2 ticket 04): screenshots sorted into subfolders of an organized folder that sits
+    /// inside the watched folder are never found again.
+    func testScreenshotsInSubfoldersAreNotFound() throws {
+        let sorted = directory.appendingPathComponent("Organized/Receipts", isDirectory: true)
+        try FileManager.default.createDirectory(at: sorted, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: sorted.appendingPathComponent("Screenshot 2026-11-20 at 09.00.00.png"))
+        try Data("x".utf8).write(to: directory.appendingPathComponent("Organized/Screenshot 2026-11-20 at 09.00.01.png"))
+        let top = directory.appendingPathComponent("Screenshot 2026-11-21 at 10.00.00.png")
+        try Data("x".utf8).write(to: top)
+        let found = ExistingScreenshotScanner.candidates(in: directory, detector: ScreenshotDetector(),
+                                                         isIndexed: { _ in false }, isStoredLocally: { _ in true })
+        XCTAssertEqual(found.map(\.lastPathComponent), [top.lastPathComponent])
+    }
+
     func testMissingFolderGivesNothing() {
         XCTAssertEqual(ExistingScreenshotScanner.candidates(in: directory.appendingPathComponent("nope"),
                                                             detector: ScreenshotDetector()) { _ in false }, [])
@@ -447,7 +479,7 @@ final class CoordinatorPartsTests: TempDirectoryTestCase {
         var readiness = BackendReadiness.ready
         var index: ScreenshotIndex?
         var queue: ProcessingQueue?
-        let processExistingRequests = ProcessExistingRequests()
+        let userUploadRequests = UserUploadRequests()
         var lastMessage: String?
         func beginProcessExistingRun(_ files: [URL]) {}
     }
@@ -463,7 +495,9 @@ final class CoordinatorPartsTests: TempDirectoryTestCase {
         try index.save(IndexedScreenshot(path: directory.appendingPathComponent("Screenshot failed.png").path,
                                          originalFilename: "f", contentHash: "h3", status: .failed))
         let handled = LockedValue<[URL]>([])
-        let queue = ProcessingQueue(jobHandler: { url, _ in handled.withValue { $0.append(url) } })
+        let queue = ProcessingQueue(jobHandler: { job, _ in
+            if case .process(let url) = job { handled.withValue { $0.append(url) } }
+        })
         let host = CaptureHost()
         host.settings.watchedFolderOverride = directory
         host.index = index

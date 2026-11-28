@@ -4,6 +4,44 @@ Release notes for Shotkeeper, newest first. Every release needs a `## <version> 
 workflow fails without one (`shotkeeper-cli release-plan`). The section becomes the GitHub Release text and the notes
 in the app's update window. Write paragraphs and `- ` bullets; inline `code` works, other Markdown shows as plain text.
 
+## 0.3.0 (unreleased)
+
+Subfolders:
+
+- Sort into subfolders in Settings › General, under "Move into the organized folder". Choose by type (Receipts,
+  Code, Chats, Tweets, Articles, Designs, Other), by app or site (Slack, GitHub), or by type and then app or site
+  (Chats › Slack). It is off until you turn it on, and Settings shows an example path for the choice.
+- A folder you already have with the same name, in any letter case, is used instead of making a second one. A
+  screenshot whose app or site is unknown goes to Other, or stays in its type folder.
+- Moves never replace a file, and Undo puts a sorted screenshot back. Empty folders are left where they are.
+
+Sort Existing Screenshots…:
+
+- Screenshots already in your organized folder stay where they are when you turn sorting on. Sort Existing
+  Screenshots… in Settings first says how many files it will move, how many are already in place and how many it can't
+  find, then sorts them by what Shotkeeper already knows about them. Nothing is uploaded and no file is renamed.
+- Files you moved or renamed yourself, and files you put back with Undo, are left alone. The menu shows "Sorting into
+  subfolders: N left" with Stop Sorting, and one toast at the end offers Undo All. The menu's Undo is off while the
+  sort runs and then takes back the whole sort.
+
+Edit name:
+
+- Rename the selected screenshot from the search window: the pencil button or ⌘E. ↩ saves and Esc cancels. Names
+  follow your filename style, a name already taken gets a number, and the menu's Undo takes it back.
+
+Analyze Again:
+
+- Analyze the selected screenshot again with your current model: the sparkle button or ⇧⌘E. The search window shows
+  when it is waiting, being analyzed or held, then the new title, description, tags and type. Analyze Again goes
+  ahead of a long Process Existing run.
+- A name you typed yourself is kept, and the model's suggestion is shown with Use This Name. A screenshot you put back
+  with Undo keeps its name and place. A failed analysis leaves the screenshot as it was, and a rename or move can be
+  undone.
+- If your current model's destination isn't allowed yet, Shotkeeper asks first in the search window. Nothing is sent
+  while Shotkeeper is paused (a request still waiting when you pause is dropped, not sent later) or for a screenshot
+  that matches an exclude rule. The text read from the image stays on
+  your Mac.
+
 ## 0.2.0 (2026-11-28)
 
 The first release on GitHub Releases, signed with Shotkeeper's own certificate. It needs macOS 15 or later. The first

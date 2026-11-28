@@ -132,6 +132,8 @@ final class ToastController {
     struct Handlers {
         var undo: (_ ids: [UUID]) -> ToastContent
         var rename: (_ toast: RenamedToast, _ name: String) -> Result<RenamedToast, UserFacingProblem>
+        /// Use This Name on an Analyze Again toast (design §7).
+        var useSuggestedName: (_ toast: RenamedToast) -> Result<RenamedToast, UserFacingProblem>
         var viewInSearch: (_ paths: [String]) -> Void
         var fixSettings: () -> Void
     }
@@ -168,6 +170,13 @@ final class ToastController {
         panel.orderFrontRegardless()
         DispatchQueue.main.async { [weak self] in self?.relayout() } // after SwiftUI applied the new content
         startTicking()
+        if let announcement = content.announcement {
+            // "Moved back" after a sort undo, "Sorted 180 screenshots" when a sort ends (design §9). The panel is
+            // non-activating, so VoiceOver would not move to it by itself.
+            NSAccessibility.post(element: panel, notification: .announcementRequested,
+                                 userInfo: [.announcement: announcement,
+                                            .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        }
     }
 
     func dismiss() {
@@ -187,6 +196,7 @@ final class ToastController {
         ToastActions(close: { [weak self] in self?.dismiss() },
                      undo: { [weak self] in self?.undo() },
                      beginEdit: { [weak self] in self?.beginEdit() },
+                     useSuggestedName: { [weak self] in self?.useSuggestedName() },
                      saveEdit: { [weak self] in self?.saveEdit() },
                      cancelEdit: { [weak self] in self?.cancelEdit() },
                      viewInSearch: { [weak self] in self?.viewInSearch() },
@@ -229,6 +239,18 @@ final class ToastController {
             model.editProblem = problem.sentence
             relayout()
             DispatchQueue.main.async { [weak self] in self?.relayout() }
+        }
+    }
+
+    /// "Use This Name" on an Analyze Again toast: the file gets the suggested title; the toast becomes the ordinary
+    /// rename confirmation (Undo, Edit name), or says why it failed.
+    func useSuggestedName() {
+        guard case .renamed(let toast)? = model.content, toast.suggestedTitle != nil else { return }
+        switch handlers.useSuggestedName(toast) {
+        case .success(let updated):
+            show(.renamed(updated), on: nil)
+        case .failure(let problem):
+            show(.error(ErrorToast(.rename, problem)), on: nil)
         }
     }
 
