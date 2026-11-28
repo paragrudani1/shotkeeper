@@ -318,6 +318,33 @@ final class ScreenshotIndexTests: XCTestCase {
         XCTAssertEqual(try index.search("march").map(\.path), ["/typed.png"])
     }
 
+    /// Migration 5 (clean-up): rows from before keep every value and get no open date and no Trash origin.
+    func testVersionFourDatabaseMigratesWithNoOpenDateAndNoTrashOrigin() throws {
+        let dir = try TempDir()
+        let path = dir.url.appendingPathComponent("index.sqlite").path
+        do {
+            let db = try SQLiteDatabase(path: path)
+            try db.migrate(Array(ScreenshotIndex.migrations.prefix(4)))
+            XCTAssertEqual(try db.userVersion, 4)
+            try db.run("""
+                INSERT INTO screenshots (path, original_filename, content_hash, title, status, title_source)
+                VALUES ('/done.png', 'Screenshot.png', 'h1', 'Acme invoice', 'done', 'user')
+                """)
+            try db.run("INSERT INTO screenshots (path, original_filename, content_hash) VALUES ('/bare.png', 'b.png', 'h2')")
+        }
+        let index = try ScreenshotIndex(fileURL: URL(fileURLWithPath: path))
+        XCTAssertEqual(index.schemaVersion, ScreenshotIndex.migrations.last?.version)
+        let done = try XCTUnwrap(index.lookup(byPath: "/done.png"))
+        XCTAssertEqual(done.title, "Acme invoice")
+        XCTAssertEqual(done.titleSource, .user)
+        XCTAssertEqual(done.status, .done)
+        for row in [done, try XCTUnwrap(index.lookup(byPath: "/bare.png"))] {
+            XCTAssertNil(row.lastOpenedAt, row.path)
+            XCTAssertNil(row.trashedFrom, row.path)
+        }
+        XCTAssertEqual(try index.search("acme").map(\.path), ["/done.png"])
+    }
+
     /// Story 23: date and source filters and the text runner's queue have indexes (checked by name, not SQL text).
     func testFilterAndPendingTextIndexesExist() throws {
         let db = try SQLiteDatabase(path: ":memory:")
@@ -385,6 +412,7 @@ final class ScreenshotIndexTests: XCTestCase {
         // 2026-11-28: `text_status_before_run` added to 3 before it shipped (wave 1 ticket 08; wiki).
         (3, ["recognized_text", "text_status", "text_recognized_by", "text_error", "text_status_before_run"]),
         (4, ["title_source"]),
+        (5, ["last_opened_at", "trashed_from"]),
     ]
 
     /// The migrated table has exactly the declared columns, in order: a column without its migration (or the other
@@ -475,6 +503,8 @@ final class ScreenshotIndexTests: XCTestCase {
             $0.textError = "file missing"
             $0.textStatusBeforeRun = .failed
             $0.titleSource = .user
+            $0.lastOpenedAt = t0.addingTimeInterval(2)
+            $0.trashedFrom = "/Users/me/Desktop/full.png"
         }
         var expected = row
         expected.id = try index.save(row)
@@ -609,6 +639,177 @@ final class ScreenshotIndexTests: XCTestCase {
             objects.append("\($0.text(0) ?? "") \($0.text(1) ?? ""): \($0.text(2) ?? "")")
         }
         return objects
+    }
+
+    // MARK: - Clean-up: opens and the Trash
+
+    /// The first per-column merge rule: a save keeps the later of the stored and the saved `last_opened_at` (a stale
+    /// copy of the row can't erase an open), unless the content hash changed (a fresh entry starts with nil).
+    func testASaveKeepsTheLaterOpenDateUnlessTheContentChanged() throws {
+        let index = try ScreenshotIndex.inMemory()
+        let id = try index.save(.testRow("/a.png") { $0.title = "Acme" })
+        let stale = try XCTUnwrap(index.lookup(id: id))
+        XCTAssertTrue(try index.recordOpened(id: id, at: t0))
+
+        try index.save(stale)
+        XCTAssertEqual(try index.lookup(id: id)?.lastOpenedAt, t0, "a stale save (nil) keeps the open")
+        try index.save(.testRow("/a.png") { $0.lastOpenedAt = self.t0.addingTimeInterval(-60) })
+        XCTAssertEqual(try index.lookup(id: id)?.lastOpenedAt, t0, "an earlier saved date keeps the stored one")
+        try index.save(.testRow("/a.png") { $0.lastOpenedAt = self.t0.addingTimeInterval(60) })
+        XCTAssertEqual(try index.lookup(id: id)?.lastOpenedAt, t0.addingTimeInterval(60), "a later saved date wins")
+
+        // `process` saves a fresh entry for changed content: the open was of another image.
+        try index.save(.testRow("/a.png") { $0.contentHash = "changed"; $0.status = .pending })
+        XCTAssertNil(try index.lookup(id: id)?.lastOpenedAt)
+        // A new row takes the saved value as it is.
+        let b = try index.save(.testRow("/b.png") { $0.lastOpenedAt = self.t0 })
+        XCTAssertEqual(try index.lookup(id: b)?.lastOpenedAt, t0)
+    }
+
+    func testRecordOpenedKeepsTheLaterDateAndIgnoresRowsThatAreNotDone() throws {
+        let index = try ScreenshotIndex.inMemory()
+        let done = try index.save(.testRow("/done.png"))
+        XCTAssertTrue(try index.recordOpened(id: done, at: t0))
+        XCTAssertTrue(try index.recordOpened(id: done, at: t0.addingTimeInterval(-5)))
+        XCTAssertEqual(try index.lookup(id: done)?.lastOpenedAt, t0, "an earlier date never moves it back")
+        XCTAssertTrue(try index.recordOpened(id: done, at: t0.addingTimeInterval(5)))
+        XCTAssertEqual(try index.lookup(id: done)?.lastOpenedAt, t0.addingTimeInterval(5))
+
+        for status in ProcessingStatus.allCases where status != .done {
+            let id = try index.save(.testRow("/\(status.rawValue).png") { $0.status = status })
+            XCTAssertFalse(try index.recordOpened(id: id, at: t0), "\(status)")
+            XCTAssertNil(try index.lookup(id: id)?.lastOpenedAt, "\(status)")
+        }
+        XCTAssertFalse(try index.recordOpened(id: 999, at: t0))
+    }
+
+    func testMarkTrashedWritesPathStatusAndOriginTogetherAndOnlyForADoneRow() throws {
+        let index = try ScreenshotIndex.inMemory()
+        let id = try index.save(.testRow("/Desktop/a.png") { $0.title = "Acme"; $0.lastOpenedAt = self.t0 })
+        XCTAssertTrue(try index.markTrashed(id: id, trashPath: "/.Trash/a.png"))
+        let row = try XCTUnwrap(index.lookup(id: id))
+        XCTAssertEqual(row.path, "/.Trash/a.png")
+        XCTAssertEqual(row.status, .trashed)
+        XCTAssertEqual(row.trashedFrom, "/Desktop/a.png")
+        XCTAssertEqual(row.title, "Acme", "the analysis is kept for Undo")
+        XCTAssertEqual(row.lastOpenedAt, t0)
+        XCTAssertNil(try index.lookup(byPath: "/Desktop/a.png"))
+
+        XCTAssertFalse(try index.markTrashed(id: id, trashPath: "/.Trash/a 2.png"), "already trashed")
+        let pending = try index.save(.testRow("/p.png") { $0.status = .pending })
+        XCTAssertFalse(try index.markTrashed(id: pending, trashPath: "/.Trash/p.png"))
+        XCTAssertEqual(try index.lookup(id: pending)?.path, "/p.png")
+        XCTAssertFalse(try index.markTrashed(id: 999, trashPath: "/.Trash/x.png"))
+        XCTAssertEqual(try index.lookup(id: id), row, "a refused call writes nothing")
+    }
+
+    func testMarkPutBackRestoresTheRowAndRemove() throws {
+        let index = try ScreenshotIndex.inMemory()
+        let id = try index.save(.testRow("/Desktop/a.png") { $0.title = "Acme" })
+        let before = try XCTUnwrap(index.lookup(id: id))
+        XCTAssertTrue(try index.markTrashed(id: id, trashPath: "/.Trash/a.png"))
+        XCTAssertFalse(try index.markPutBack(trashPath: "/.Trash/other.png", originalPath: "/Desktop/a.png"))
+        XCTAssertTrue(try index.markPutBack(trashPath: "/.Trash/a.png", originalPath: "/Desktop/a.png"))
+        XCTAssertEqual(try index.lookup(id: id), before, "status, path and origin as before")
+        XCTAssertFalse(try index.markPutBack(trashPath: "/Desktop/a.png", originalPath: "/Desktop/b.png"),
+                       "only a trashed row")
+        XCTAssertEqual(try index.search(ScreenshotQuery(text: "acme"), now: t0).rows.map(\.id), [id])
+
+        XCTAssertTrue(try index.remove(id: id))
+        XCTAssertNil(try index.lookup(id: id))
+        XCTAssertFalse(try index.remove(id: id))
+        XCTAssertEqual(try index.search("acme").map(\.path), [], "the FTS row goes too")
+    }
+
+    /// A path change onto a row already there replaces that stale row, as `updatePath` does.
+    func testTrashAndPutBackReplaceAStaleRowAtTheirTarget() throws {
+        let index = try ScreenshotIndex.inMemory()
+        let staleInTrash = try index.save(.testRow("/.Trash/a.png") { $0.status = .trashed })
+        let id = try index.save(.testRow("/Desktop/a.png"))
+        XCTAssertTrue(try index.markTrashed(id: id, trashPath: "/.Trash/a.png"))
+        XCTAssertNil(try index.lookup(id: staleInTrash))
+        let staleAtOrigin = try index.save(.testRow("/Desktop/a.png"))
+        XCTAssertTrue(try index.markPutBack(trashPath: "/.Trash/a.png", originalPath: "/Desktop/a.png"))
+        XCTAssertNil(try index.lookup(id: staleAtOrigin))
+        XCTAssertEqual(try index.lookup(byPath: "/Desktop/a.png")?.id, id)
+        XCTAssertEqual(try index.stats().count, 1)
+    }
+
+    func testCleanUpWritesPublishInCommitOrder() async throws {
+        var index: ScreenshotIndex! = try ScreenshotIndex.inMemory()
+        let id = try index.save(.testRow("/Desktop/a.png"))
+        let stale = try index.save(.testRow("/.Trash/a.png") { $0.status = .trashed })
+        let changes = index.changes()
+        try index.recordOpened(id: id, at: t0)
+        try index.markTrashed(id: id, trashPath: "/.Trash/a.png")
+        // Refused calls publish nothing.
+        try index.recordOpened(id: id, at: t0)
+        try index.markTrashed(id: id, trashPath: "/.Trash/b.png")
+        try index.markPutBack(trashPath: "/nowhere.png", originalPath: "/Desktop/a.png")
+        try index.remove(id: 999)
+        try index.markPutBack(trashPath: "/.Trash/a.png", originalPath: "/Desktop/a.png")
+        try index.remove(id: id)
+        index = nil
+
+        let received = await collect(changes)
+        XCTAssertEqual(received, [
+            IndexChange(.updated, id: id, path: "/Desktop/a.png"),
+            IndexChange(.removed, id: stale, path: "/.Trash/a.png"),
+            IndexChange(.updated, id: id, path: "/.Trash/a.png"),
+            IndexChange(.updated, id: id, path: "/Desktop/a.png"),
+            IndexChange(.removed, id: id, path: "/Desktop/a.png"),
+        ])
+    }
+
+    /// An index with one `done` row "/kept.png" and one trashed row (title "Acme" for both, same fingerprint, the
+    /// trashed one processed later). Returns the trashed row's id.
+    private func indexWithATrashedRow() throws -> (index: ScreenshotIndex, trashed: Int64) {
+        let index = try ScreenshotIndex.inMemory()
+        try index.save(.testRow("/kept.png") {
+            $0.title = "Acme kept"; $0.contentHash = "same"; $0.processedAt = self.t0
+        })
+        let id = try index.save(.testRow("/Desktop/binned.png") {
+            $0.title = "Acme binned"; $0.contentHash = "same"; $0.processedAt = self.t0.addingTimeInterval(60)
+            $0.textStatus = .pending
+        })
+        XCTAssertTrue(try index.markTrashed(id: id, trashPath: "/.Trash/binned.png"))
+        return (index, id)
+    }
+
+    func testATrashedRowIsNotInSearchResultsOrCounts() throws {
+        let (index, _) = try indexWithATrashedRow()
+        let result = try index.search(ScreenshotQuery(text: "acme"), now: t0)
+        XCTAssertEqual(result.rows.map(\.path), ["/kept.png"])
+        XCTAssertEqual(result.matchCount, 1)
+        XCTAssertEqual(result.totalCount, 1)
+        XCTAssertEqual(try index.search(ScreenshotQuery(), now: t0).rows.map(\.path), ["/kept.png"])
+    }
+
+    func testATrashedRowIsNotInRecent() throws {
+        let (index, _) = try indexWithATrashedRow()
+        XCTAssertEqual(try index.recentProcessed(limit: 5).map(\.path), ["/kept.png"])
+    }
+
+    func testATrashedRowIsNotInTheMenuCount() throws {
+        let (index, _) = try indexWithATrashedRow()
+        XCTAssertEqual(try index.stats().done, 1, "the menu's count")
+    }
+
+    func testLookupByHashIgnoresTrashedRows() throws {
+        let (index, id) = try indexWithATrashedRow()
+        XCTAssertEqual(try index.lookup(byHash: "same")?.path, "/kept.png", "the newer, trashed row is skipped")
+        try index.save(.testRow("/kept.png") { $0.contentHash = "other" })
+        XCTAssertNil(try index.lookup(byHash: "same"), "only the trashed row has it")
+        XCTAssertTrue(try index.markPutBack(trashPath: "/.Trash/binned.png", originalPath: "/Desktop/binned.png"))
+        XCTAssertEqual(try index.lookup(byHash: "same")?.id, id)
+    }
+
+    func testTheTextRunnerSkipsTrashedRows() throws {
+        let (index, id) = try indexWithATrashedRow()
+        XCTAssertEqual(try index.lookup(id: id)?.textStatus, .pending)
+        XCTAssertNil(try index.newestPendingTextRow())
+        XCTAssertTrue(try index.markPutBack(trashPath: "/.Trash/binned.png", originalPath: "/Desktop/binned.png"))
+        XCTAssertEqual(try index.newestPendingTextRow()?.id, id)
     }
 
     // MARK: - Change feed
