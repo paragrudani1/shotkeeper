@@ -707,3 +707,5 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   unexported variable and unset, and the self-test fakes fail if a secret reaches their environment (shown to fail
   with the unset removed). Other nits fixed: the "stops before signing" wording and the superseded identity line.
   Left as-is: the `gh` error-text and asset-state citations, and the repeated SHA-1 grep.
+- 2026-11-28: PR 44 merged into main as `e97774f` via merge-if-green at `96c4e42`. I tagged `v0.2.0` (annotated) on
+  `e97774f` and pushed it; release run 46176681894 started.
