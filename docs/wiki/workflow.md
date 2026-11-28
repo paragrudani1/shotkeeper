@@ -583,3 +583,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: **PR #38 merged into `t3/wave3`** (`ae7e644`; wave 3 04, Search in Shotkeeper plus the Siri phrases).
   Wave 3 code is done apart from 05 (README/Spotlight wording, blocked on the overnight check) and 06 (integration
   and the real-Mac pass). The wave 1 → 2 → 3 merge agent may need to merge this new `t3/wave3` tip before its push.
+- 2026-11-28: **Wave 1 merged into `t3/wave2`** (`1c702bb`) **and on into `t3/wave3`** (`a1d7dfd`, including #38).
+  `recordManualRename` became `recordTitle(path:title:source:note:)`, a single statement that also writes
+  `title_source`. Reanalyze resets `textStatusBeforeRun` on a content change (mutation-checked). 691 and 719 Linux
+  tests pass. **Open for the wave 2 final review:** reanalyze's last step is a read-then-save of the whole row, so a
+  Stop landing in that gap re-queues the row.
