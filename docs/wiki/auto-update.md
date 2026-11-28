@@ -125,7 +125,109 @@ Recorded in [workflow](workflow.md) ("Auto-update spec", 2026-11-28); copied her
   "valid on disk" after `ditto -x -k`. Note: the Release app arrives already linker-signed (codesign prints
   "replacing existing signature"), as it did before this ticket.
 
+## Ticket 07: Sparkle 2.10.1 and "Check for Updates…" (2026-11-28, branch `t3/au-07-sparkle`)
+
+- **Blocker: 07 merges together with 08, not before.** Sparkle 2.10.1 does **not** start without `SUPublicEDKey`
+  while `SUVerifyUpdateBeforeExtraction` is true, which this ticket requires. In `Sparkle/SPUUpdater.m` (tag
+  `2.10.1`, commit `ab7d712`), `startUpdater:` calls `checkIfConfiguredProperlyAndRequireFeedURL:` and returns NO when
+  it fails. With no public key (`!hasAnyPublicKey`), that check fails with "For security reasons, updates need to be
+  signed with an EdDSA key because SUVerifyUpdateBeforeExtraction is specified for Shotkeeper" (lines 340-352;
+  without that key, an unsigned app fails at line 341 too). `SPUStandardUpdaterController.m` `startUpdater` (lines
+  78-101) then logs "Fatal updater error" and, 1 s later, shows a modal alert "Unable to Check For Updates … The
+  updater failed to start". `canCheckForUpdates` stays NO, so the row stays disabled. So a build from this branch
+  shows that alert at every launch until 08 adds the key. Docs agree: `SUVerifyUpdateBeforeExtraction` "EdDSA
+  signing is required to use this setting" ([S3]). No placeholder key was added. Per the ticket, 07 waits for Parag's
+  key (ticket 03) and merges with 08.
+- **Plist keys confirmed** in [S3] (Sparkle "Customizing Sparkle", read from `sparkle-project.github.io` at
+  `597facd`, 2026-11-17) and the 2.10.1 source:
+  - `SUEnableAutomaticChecks` NO: "disables automatic checking for updates by default, also without asking your users
+    for permission". In source, `SPUUpdater.m:405-409` skips the permission prompt whenever the key has a value.
+  - `SUAllowsAutomaticUpdates` NO: "disallow automatic updates and require manual installation every time". In
+    source, `SPUUpdaterSettings.m:301-317` reads the Info.plist key, and `SUUpdateAlert.m:385` hides the
+    "automatically download and install" checkbox when `allowsAutomaticUpdates` is NO.
+    `currentAutomaticallyDownloadsUpdates` (line 327) is also NO then.
+  - `SUAutomaticallyUpdate` NO (already the default), `SUVerifyUpdateBeforeExtraction` YES, `SUFeedURL` as in the
+    spec.
+- **Code**: `App/Shotkeeper/Coordinator/UpdateChecks.swift` (the only `import Sparkle`). `start()` creates one
+  `SPUStandardUpdaterController(startingUpdater: false, …)`, observes `updater.canCheckForUpdates` (KVO, `.initial`),
+  then calls `startUpdater()`. It returns at once under `RuntimeEnvironment.isRunningUnitTests`, because
+  `SetupModelTests` calls `startServices()` on test coordinators. The KVO handler hops to the main actor with a
+  `Task` instead of `assumeIsolated` (both Sparkle classes are `NS_SWIFT_UI_ACTOR`). `checkForUpdates()` calls
+  `controller.checkForUpdates(nil)`. The coordinator owns it as `updates` and starts it first in `startServices()`.
+- **Menu**: `MenuRowID.checkForUpdates`. The row "Check for Updates…" comes after the divider, between About and
+  Quit, with no shortcut. It is always shown (also before setup) and disabled while
+  `MenuViewState.canCheckForUpdates` is false (default false, the state before the updater starts). A disabled row
+  is not in `rows`, so ↑/↓ and Return skip it. `AppDelegate.perform(.checkForUpdates)` runs after
+  `StatusItemController.run` has closed the panel, calls `NSApp.activate()` as `.about` does, then
+  `coordinator.updates.checkForUpdates()`.
+- **Snapshots**: `menu-check-for-updates-enabled`, `-highlighted` and `-disabled` (light and dark). All other menu
+  snapshots now show the row enabled, so they are one row taller.
+- **Plist check**: `scripts/check-app-plist.sh [--version v] [--build n] [--require-public-key] <app>` reads values
+  with `plutil -extract` (`xml1` for the boolean, so the string "false" fails). It checks `SUEnableAutomaticChecks`
+  is the boolean false, `SUFeedURL` is a non-empty string, the versions if given, and `SUPublicEDKey` only with
+  `--require-public-key` (ticket 08 adds that flag in `ci.yml`; ticket 09's build job passes the plan's versions).
+  It lists every failure and exits 1, or 2 on a usage error. `--self-test` uses a fake `plutil` everywhere and, on
+  macOS, the real one on the same generated plists. CI runs it in `linux-core`, in `macos-app` (bash 3.2), and on
+  the signed Release app ("Check the update keys in Info.plist", `--version 0.1.0 --build 1`, which also logs the
+  embedded Sparkle version).
+- **Lint**: rule `sparkle-import` covers every form of `import Sparkle` outside `UpdateChecks.swift`, in Sources,
+  App and Tests (tests included). The self-test has 6 planted cases plus `import SparkleLike` and a comment as
+  non-matches.
+- **First CI run** (2026-11-28, run 46143619062, head `081a8ec`). `linux-core` was green. In `macos-app`, every build,
+  test, signing and plist step was green:
+  - The XcodeGen package `exactVersion: 2.10.1` resolved and embedded Sparkle ("Sparkle.framework version: 2.10.1").
+  - `scripts/sign-app.sh -` signed `Installer.xpc`, `Downloader.xpc`, `Autoupdate`, `Updater.app` and
+    `Sparkle.framework` in that order, each "replacing existing signature" (Sparkle's own) and each "Hardened Runtime
+    on (flags: adhoc,runtime)". It then signed the app ("off (flags: adhoc)"). `codesign --verify --deep --strict`
+    validated all five Sparkle items, then "valid on disk" and "satisfies its Designated Requirement".
+  - The plist check printed `SUEnableAutomaticChecks: false`, the feed URL, 0.1.0 and 1, then "check-app-plist: ok".
+    The self-test passed with the real `plutil`.
+  - `testCheckForUpdatesSitsBetweenAboutAndQuitAndIsSkippedWhileDisabled` passed, as did the menu snapshot test.
+    The three new snapshots were checked by eye: the row sits between About and Quit with no shortcut, is shown
+    before setup, and when disabled is greyed out and not highlighted.
+
+  The job failed only at the ticket 06 step "Download the app artifact back": `download-artifact@v4` ran 10 ms after
+  `upload-artifact@v4` logged "successfully finalized. Artifact ID 15262739119" and got "Artifact not found for name:
+  Shotkeeper-unsigned". This looks like a timing race in that step, not this change. It was reported, not worked
+  around (AGENTS.md); the next run is on the merged head.
+
+## Tickets 02–05: Parag's P1–P4 done (2026-11-28)
+
+Done by the Mac agent on Parag's MacBook Air, with Parag's authorisation (see [workflow](workflow.md), 2026-11-28,
+"Release secrets set up by the Mac agent"). Nothing secret is recorded here.
+- **P1 (ticket 02)**: self-signed code-signing certificate "Shotkeeper Release", SHA-1
+  `6F33B4F003EFC5CCBDD3946EB8FC437683A44B5B`.
+- **P2 (ticket 03)**: Sparkle EdDSA key created; the public key went to ticket 08 (below).
+- **P3 (ticket 04)**: offline backup made (where it is and how it is protected: workflow.md).
+- **P4 (ticket 05)**: GitHub environment `release`, deployment tags `v*` only, **no required reviewer** (Parag's
+  decision above). Environment secrets `SIGNING_CERT_P12_BASE64`, `SIGNING_CERT_P12_PASSWORD` and
+  `SPARKLE_ED_PRIVATE_KEY`. Tag ruleset "release tags" (P4.8).
+- **Secret names checked** against the spec's secrets table and release flow (`SIGNING_CERT_P12_BASE64` and
+  `SIGNING_CERT_P12_PASSWORD` for the temporary keychain import, `SPARKLE_ED_PRIVATE_KEY` for
+  `generate_appcast --ed-key-file -`): all three match. `scripts/sign-app.sh` reads no secret; it takes the identity
+  name and `--keychain <file>`, so ticket 09's workflow imports the `.p12` and passes the keychain.
+
+## Ticket 08: Parag's public EdDSA key in the app; CI requires it (2026-11-28, on PR #29 with ticket 07)
+
+- **Key added**: `SUPublicEDKey` `Qaz+5CKOEA5FxThRdNJ78pS8D1dQ6bno0vGRRI+egOc=` in `App/project.yml` `info.properties`,
+  exactly as given. It is Parag's public key from P2.6, created on 2026-11-28 by the Mac agent (the same value is in
+  workflow.md, 2026-11-28). It is public. This resolves ticket 07's blocker: Sparkle now has a public key, so
+  `SUVerifyUpdateBeforeExtraction` no longer stops the updater from starting. 07 and 08 merge together as PR #29.
+- **Strict check**: `macos-app`'s "Check the update keys in Info.plist" passes `--require-public-key`, so a missing or
+  empty key fails the build. The script now also checks the key's **format** whenever the key is present (with or
+  without the flag): it must be 43 base64 characters plus one `=` on one line, that is the base64 of 32 bytes.
+  Sparkle 2.10.1 decodes `SUPublicEDKey` and marks any other length invalid (`Sparkle/SUSignatures.m`,
+  `@implementation SUPublicKeys`, lines 147-172), and the updater then refuses to start as it did with no key. The
+  error line is "SUPublicEDKey is not the base64 of a 32-byte EdDSA public key: <value>" (the value is public).
+- **Self-test cases added**: the key passes without the flag; 31-byte, 33-byte, unpadded, `_` in it, a space inside,
+  and 64-byte (private-key-sized) keys each fail with and without the flag; a bad key doesn't hide other failures.
+  Ran green under bash 5 and `bash:3.2` (busybox) on the Linux box; the real-`plutil` part runs only in CI.
+- **Release build job (ticket 09)**: must pass `--require-public-key` too (the ticket asks for it once 09 exists).
+- **CI**: pending at the time of writing; done only when `macos-app` is green on PR #29.
+
 ## Ticket 09: notes from earlier tickets (not started)
+
+- 2026-11-28 (ticket 08): the build job's plist check must run with `--require-public-key` and the plan's versions.
 
 - 2026-11-28 (PR #19 review): before the first release, the release job must run `scripts/sign-app.sh --keychain
   "$KEYCHAIN" "Shotkeeper Release" <app>` once with a throwaway self-signed "Shotkeeper Release" identity in a
