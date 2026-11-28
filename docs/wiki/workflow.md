@@ -808,3 +808,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   `trash` rule has no allow marker. Unverified: "no Trash on this volume" arriving as `featureUnsupported` (real-Mac
   checks 3 and 4). A high-effort review started. I also merged main into the docs branch with no conflicts and opened
   docs PR 51 → main, so specs and tickets reach main and the integration branches.
+- 2026-11-28: Clean-up 01 agent opened PR 50 (head `602fffa`, 857 Linux tests). Migration 5 adds `last_opened_at`
+  and `trashed_from`; `ProcessingStatus.trashed`; the column table gains an optional `upsert:` rule (keep the later
+  open date, reset when the hash changes); and there are `recordOpened`, `markTrashed`, `markPutBack` and `remove`.
+  Trashed rows are filtered from search, counts, Recent, hash lookup, OCR and Analyze Again. Both 01 and 02 create
+  `docs/wiki/clean-up.md`, so the second to merge appends. A high-effort review started, which also checks whether
+  wave 3's Shortcuts search needs the trashed filter.
