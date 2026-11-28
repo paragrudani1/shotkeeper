@@ -571,3 +571,12 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   print `supportedModes` in the CI metadata line (in case a future Xcode drops `openAppWhenRun`); the duplicated
   `milliseconds(_:)`; a rewrap in `ShortcutsAppAccess.swift:6`; a test seam for the tracker's fallback rule; an
   optional fix so Esc doesn't bury Settings when a Shotkeeper window was in front.
+- 2026-11-28: **PR #37 merged into `t3/wave1-search`** (`d980231`). **Wave 1 is code-complete.** The re-check
+  proved each part of the 07/08 fix by reverting it, and found two things. (1) Migration 3 also lives on wave 2/3
+  (they merged an older wave 1), so **any v3 *or v4* dev database from a wave 1/2/3 build before `e6ff1f0`** lacks
+  `text_status_before_run`. The fix is `ALTER TABLE screenshots ADD COLUMN text_status_before_run TEXT` (safe: reads
+  are by name). Don't delete it, because re-indexing re-uploads screenshots. Parag runs `main` builds (v2), so they are
+  probably unaffected. (2) Exact instructions for the wave 2 merger: a single-statement `recordTitle` with
+  `title_source`, and reset `textStatusBeforeRun` in reanalyze. Started: the wave 1 → 2 → 3 merge with those
+  instructions, and the final code review of wave 1 against main (implement-spec step 7), which also gathers one
+  real-Mac checklist.
