@@ -907,3 +907,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   exists. Nits left: `SearchKey.action` is used only by tests; a drag to the Trash counts as an open.
 - 2026-11-29: PR 52's pull-request run passed at `635ac44`, but merge-if-green refused because the push run
   46199821839 had failed on the artifact flake. I re-ran that run's failed job.
+- 2026-11-29: The midnight-test agent opened PR 56 (into main, head `5935891`). Root cause: a race in the test, not
+  the clock. The fake midnight wait returned at once, so the first search and the midnight search ran concurrently and
+  the stand-in recorded them in completion order. The app has no midnight bug, because the midnight search cancels the
+  first one; a new app test forces that order. A new core test runs before and after local midnight in 6 time zones
+  and on DST and New Year days. Lesson: a delegate worktree starts from my docs-branch HEAD, so every brief must name
+  the base (`from origin/main`). This agent had to rebuild its branch, with one force-push before the PR existed.
