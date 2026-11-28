@@ -75,7 +75,7 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     first alphabetically; type folders in any letter case). `typeFolderName(_:)` (Tweets … Other), `unknownSources`
     (the non-answer list), `folderName(forSource:)` (the safe folder name, nil = unknown), `usesSource`.
   - `UndoLog`: `append(from:to:at:batch:)`, `records()`, `undo(id:)`, `undo(ids:at:)` (several, reading the log once;
-    keeps going, returns restored and failed), `undoLast()`. `UndoRecord.batch`: shared by one sort run (optional in
+    keeps going, returns `BatchUndo` with restored, failed and a best-effort `logError`; throws only before anything moved), `undoLast()`. `UndoRecord.batch`: shared by one sort run (optional in
     the JSONL; old lines have none). Errors: `UndoError`
     (`.originalPathOccupied`, `.fileNotAtDestination`, …). Prefer `ScreenshotProcessor.undoLast()`, which also fixes the index.
   - `FinderMetadata`: attribute names, `tagsPayload`, `commentPayload`, `decode*`, `mergedTags`, `apply(tags:comment:to:using:)`.
@@ -217,13 +217,14 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       one `.analyze(`), `destination(for:settings:)` (the move rule with the subfolder rule), `place` (organize +
       undo record; `Placement.failed` when the file kept its name and place) and `writeFinderMetadata`. So Analyze
       Again sorts into today's type or source folder, and a file already in the right subfolder stays (no undo record).
-    - `undo(ids:) -> UndoBatchResult` (Undo / Undo All; newest first, keeps going, one log read), `lastUndoable()`.
+    - `undo(ids:) -> UndoBatchResult` (Undo / Undo All; newest first, keeps going, one log read; every restored file
+      gets its index update, a log write problem is `logProblem`), `lastUndoable()`.
       `lastUndoAction() -> UndoAction?` and `undoLastAction()` (`ScreenshotProcessor+Sort.swift`): the menu's Undo, the
       newest record or, when it has a `batch`, every undoable record of that sort run.
     - Sort Existing (`ScreenshotProcessor+Sort.swift`): `sortPlan(settings:) -> SortPlan` (`moves` with row id, path
       and rule folder; `inPlace`; `missing`; empty for rule Off or moving off) over `done`, not restored rows inside
       the organized folder, from stored type and source; `sort(_:progress:) async -> SortReport` (`movedPaths`,
-      `undoRecordIDs`, `skipped`, `failures` with readable reasons, `stopped`, `left`): names kept, one undo record per
+      `undoRecordIDs`, `skipped`, `failures` with readable reasons, `stopped`, `left`, `rowsNotUpdated`): names kept, one undo record per
       move in one batch, `updatePath`; a file not at its planned path (or restored meanwhile) is skipped; an undo record
       that can't be written moves the file back and fails it; cancelling the task stops between files. Never analyzes.
     - Undo flags the file in the index (`restoredByUndo`); `process` then returns `.skipped(.restoredByUndo)` for it forever,
@@ -233,7 +234,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     for > 3 counted files within 10 s or for a run; counts renamed/moved and excluded files.
   - `ToastContent`: `.renamed(RenamedToast)`, `.restored(RestoredToast)`, `.batch(BatchToast)`, `.error(ErrorToast)`, each
     with its label/title/subline/button text; `announcement` (VoiceOver: "Moved back", a finished sort's title).
-    `RestoredToast(restored:failedCount:)` says "Moved back" when no undone record changed a name. `BatchToast.kind`
+    `RestoredToast(restored:failedCount:)` says "Moved back" for records of one sort batch (`fromSort`) or when no undone record changed a name.
+    `ToastContent.showsWhenRenameToastsAreOff`: errors and a sort's toasts show even with rename toasts off. `BatchToast.kind`
     `.renamed` / `.sorted` ("Sorted 180 screenshots", `failedCount`, `stoppedLeft`, `undoHelp`). `RenamedToast.sortedInto` gives the label "Sorted into Chats › Slack"
     (else "Renamed" / "Moved") and `accessibilityLabel` ("Renamed and sorted into Receipts: <name>."). `ToastCountdown`: 4 s, `pause(at:)`/`resume(at:)`, `fraction(at:)`.
   - `RecentItems.make(from:)` (last 5 `done`, newest first) → `RecentItem` with `accessibilityLabel(now:time:)`.

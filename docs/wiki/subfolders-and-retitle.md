@@ -364,3 +364,9 @@ not created twice.
   the `macos-app` job and the eight new snapshots are pending. Real-Mac checks (sheet alert over Settings, progress
   row and Stop, Stop Sorting with Settings closed, Finder after a few hundred files, Undo All and "Moved back", View
   in Search) are open for ticket 10.
+- 2026-11-28 (review of PR #41, after merging `t3/wave2` with wave 1 from `main`; no conflicts):
+  `SCRATCH=.build/linux-w2-05f scripts/test-linux.sh` green, 726 tests; `scripts/lint.sh` ok, no new `lint-allow`.
+  Mutation checks, each restored afterwards: skipping reanalyze's re-read before writing fails both "between" race
+  tests (two rows, one without a file). The analyzer-hook race test passes either way, because the read after the
+  analysis already covers it. Deciding "Moved back" by names only fails the clash test. A throwing final flush fails
+  both flush tests. The `macos-app` CI job (new app test `testASortShowsItsToastsWithRenameToastsOff`) is pending.
