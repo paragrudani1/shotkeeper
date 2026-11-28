@@ -929,3 +929,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   zip before upload, since GitHub's own digest covers the download. `release.yml` is still exposed between jobs; a
   comment says to re-run all jobs, which is safe because the failure lands before signing. Evidence it's fixed: 39 clean
   macos-app runs.
+- 2026-11-29: PR 52 (wave 3) merged into main as `3999e45` via merge-if-green at `635ac44`, after a re-run of the push
+  run's flaky job. Opened release PR 58 (docs only): it dates `## 0.3.0 (2026-11-29)`, fixes one wrap, and carries
+  the held wave 3 wiki commit (cherry-picked as `11759f0`). Docs-only PRs get no checks, so the gate is main's push
+  run 46202500417 at `3999e45`. Then PR 58 merges and `v0.3.0` is tagged on the merge.
