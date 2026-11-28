@@ -406,3 +406,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   `destination(for:)` are needed for both paths. Should-fix: invisible format characters (U+200E/F, FEFF, 00AD, 2060,
   061C) pass the sanitiser and create look-alike folders. `SourceKey.fold` has the same gap, fixed in a separate
   wave 1 PR. Two fix agents started.
+- 2026-11-28: **PR #31 merged** (`6805e4c`): Shotkeeper's minimum is macOS 15. Main was merged cleanly into
+  `t3/wave1-search` (`7b6a1c4`), `t3/wave2` (`1f57f2f`) and `t3/auto-update` (`ccc6a65`); their push runs check the
+  result.
