@@ -127,4 +127,6 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   `shippedColumns` merged without conflict; `docs/core-api.md` auto-merged with both. Wave 3 story 19 closed with
   `FindScreenshotsRequestTests.testATrashedRowIsNeverReturnedThoughItsFileExistsInTheTrash`
   ([shortcuts-spotlight](shortcuts-spotlight.md)). `SCRATCH=.build/linux-cu-merge scripts/test-linux.sh` green, 946
-  tests (1 skipped); `scripts/lint.sh` ok, no bare test `for await`. `macos-app` CI: see the push.
+  tests (1 skipped); `scripts/lint.sh` ok, no bare test `for await`. **`macos-app` CI did not run** for the push
+  (`8e7ef1d`): `ci.yml`'s push trigger lists `'t3/clean-up'`, but the branch is `t3/cleanup`, and no PR is open from
+  it. Not worked around; to fix in `ci.yml` or by opening the integration PR.
