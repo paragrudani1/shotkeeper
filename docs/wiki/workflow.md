@@ -519,3 +519,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   state) and a new reopen path. Parag also **accepted the two copy departures**: no "App or site" placeholder on
   Source, and the result is not named "Screenshots". A fix agent is adding a CI assert on the frozen parameter names.
   Note: Apple documents `IntentFile.removedOnCompletion` as "`false` by default"; the research note had it as silent.
+- 2026-11-28: **PR #35 merged** (`cc213c6`; queue test flake fix). Main merged into `t3/wave1-search` (`611f51c`)
+  and `t3/auto-update` (`736cc11`) cleanly. Wave 2 needs a hand-resolved `ProcessingQueueTests` merge plus the
+  conversion of its 2 s real-time waits; an agent is doing that and will then merge wave 2 into `t3/wave3`. PR #34's
+  CI passed on its old head, but its fix agent is still pushing, so it isn't merged yet.
