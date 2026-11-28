@@ -50,12 +50,18 @@ final class ProcessingQueueTests: XCTestCase {
                         clock: clock, random: { 0.5 }, probe: probe, handler: handler)
     }
 
-    private func waitForStatus(_ queue: ProcessingQueue, _ predicate: (QueueStatus) -> Bool) async -> QueueStatus {
-        for _ in 0..<2000 {
-            let status = await queue.status
-            if predicate(status) { return status }
-            await Task.yield()
+    /// Waits, without polling, until the queue publishes a status that matches (`statusUpdates()` starts with the
+    /// current status and yields every change), and fails the test if that never happens. This used to be 2000
+    /// `Task.yield()`s that then returned whatever status it saw. Under CPU load the yields ran out first, and the test
+    /// carried on as if the status had been reached (2026-11-28, 16 workers: a failure, and a 40 min hang).
+    private func waitForStatus(_ queue: ProcessingQueue, file: StaticString = #filePath, line: UInt = #line,
+                               _ predicate: @escaping @Sendable (QueueStatus) -> Bool) async -> QueueStatus {
+        let updates = await queue.statusUpdates()
+        let matched = await awaitOrFail("the queue never published the expected status", file: file, line: line) {
+            for await status in updates where predicate(status) { return Optional(status) }
+            return nil // the queue never finishes a status stream
         }
+        if let status = matched ?? nil { return status }
         return await queue.status
     }
 
@@ -167,20 +173,27 @@ final class ProcessingQueueTests: XCTestCase {
         let clock = FakeClock()
         let (handler, calls) = scripted([AnalyzerError.unreachable("refused"), AnalyzerError.unreachable("refused")])
         let queue = makeQueue(handler, clock: clock, maxAttempts: 1)
-        let seen = Locked<[QueueStatus]>([])
         let updates = await queue.statusUpdates()
-        let watcher = Task { for await status in updates { seen.mutate { $0.append(status) } } }
+        // Read the stream until the job is over, rather than cancelling the reader after a few yields. Cancelling
+        // throws away whatever it has not read yet, so under CPU load it saw [] (2026-11-28).
+        let watcher = Task { () -> [QueueStatus] in
+            var seen: [QueueStatus] = []
+            for await status in updates {
+                seen.append(status)
+                if status == .idle, seen.contains(.offline) { break }
+            }
+            return seen
+        }
         await queue.enqueue(a)
-        await queue.waitUntilIdle()
-        await settle()
-        watcher.cancel()
+        await awaitOrFail("the queue never became idle") { await queue.waitUntilIdle() }
+        let seen = await awaitOrFail("no .idle status after .offline") { await watcher.value } ?? []
         XCTAssertEqual(calls.get.count, 3, "offline retries do not count against maxAttempts=1")
         XCTAssertEqual(clock.sleeps, [5, 10], "offline backoff")
         let failed = await queue.failedCount
         XCTAssertEqual(failed, 0)
-        XCTAssertTrue(seen.get.contains(.offline), "\(seen.get)")
-        XCTAssertEqual(seen.get.first, .idle)
-        XCTAssertEqual(seen.get.last, .idle)
+        XCTAssertTrue(seen.contains(.offline), "\(seen)")
+        XCTAssertEqual(seen.first, .idle)
+        XCTAssertEqual(seen.last, .idle)
     }
 
     func testOfflineProbesBeforeRetrying() async {
@@ -257,25 +270,31 @@ final class ProcessingQueueTests: XCTestCase {
     }
 
     func testProcessingStatusReportsRemaining() async {
-        let gate = Locked<CheckedContinuation<Void, Never>?>(nil)
-        let queue = ProcessingQueue(configuration: .init(requestsPerMinute: 0), clock: FakeClock()) { _ in
-            await withCheckedContinuation { gate.set($0) }
+        let gate = CallGate()
+        let queue = ProcessingQueue(configuration: .init(requestsPerMinute: 0), clock: FakeClock()) { url in
+            await gate.enter(url)
         }
         await queue.enqueue(a)
         await queue.enqueue(b)
-        let status = await waitForStatus(queue) { _ in gate.get != nil }
+        // Wait for the handler call itself. This used to poll a fixed number of yields. When that ran out first, the
+        // test released nothing, and the job it never released hung the run for 40 min (2026-11-28).
+        await awaitOrFail("job a never reached the handler") { await gate.waitForArrivals(1) }
+        let status = await queue.status
         XCTAssertEqual(status, .processing(current: a, remaining: 1))
-        gate.mutate { let k = $0; $0 = nil; return k }?.resume()
-        _ = await waitForStatus(queue) { _ in gate.get != nil }
+        await gate.releaseOldest()
+        await awaitOrFail("job b never reached the handler") { await gate.waitForArrivals(2) }
         let second = await queue.status
         XCTAssertEqual(second, .processing(current: b, remaining: 0))
-        gate.mutate { let k = $0; $0 = nil; return k }?.resume()
-        await queue.waitUntilIdle()
+        await gate.releaseOldest()
+        await awaitOrFail("the queue never became idle") { await queue.waitUntilIdle() }
+        let arrivals = await gate.arrivals
+        XCTAssertEqual(arrivals, [a, b])
     }
 
-    /// Rendezvous instead of timing: the first job waits until a second job is running at the same time. With
-    /// concurrency 1 the fallback releases it after 5 s and `peak` stays 1. (Was `settle(50)`, which was flaky on a
-    /// 2-core CI runner: the first job could finish its yields before the second worker started.)
+    /// Rendezvous instead of timing: the first job waits until a second job is running at the same time. If jobs do
+    /// not run in parallel, the first job is never released and `awaitOrFail` fails the test. (Was `settle(50)`, which
+    /// was flaky on a 2-core CI runner: the first job could finish its yields before the second worker started. Then
+    /// it was a 5 s fallback timer, which could release the first job before a CPU-starved second worker started.)
     func testConcurrencyRunsJobsInParallel() async {
         struct Rendezvous { var arrived = 0; var waiter: CheckedContinuation<Void, Never>?; var released = false }
         let running = Locked(0)
@@ -288,7 +307,6 @@ final class ProcessingQueueTests: XCTestCase {
                 return s.waiter
             }?.resume()
         }
-        let fallback = Task { try? await Task.sleep(nanoseconds: 5_000_000_000); release() }
         let queue = ProcessingQueue(configuration: .init(concurrency: 2, requestsPerMinute: 0), clock: FakeClock()) { _ in
             let now = running.mutate { $0 += 1; return $0 }
             peak.mutate { $0 = max($0, now) }
@@ -308,8 +326,7 @@ final class ProcessingQueueTests: XCTestCase {
             running.mutate { $0 -= 1 }
         }
         for url in [a, b, c] { await queue.enqueue(url) }
-        await queue.waitUntilIdle()
-        fallback.cancel()
+        await awaitOrFail("the first job never saw a second job running beside it") { await queue.waitUntilIdle() }
         XCTAssertEqual(peak.get, 2)
     }
 
@@ -338,26 +355,25 @@ final class ProcessingQueueTests: XCTestCase {
     func testARequestForARunningJobIsNotKeptForLater() async throws {
         let request = ProcessExistingRequest(authorization: .init(target: .cloudflare), generation: 0)
         let seen = Locked<[ProcessExistingRequest?]>([])
-        let started = Locked(false)
-        let release = Locked(false)
+        let gate = CallGate() // was a 2 s real-time poll, which a CPU-starved worker could outlast
         let queue = ProcessingQueue(configuration: .init(requestsPerMinute: 0), clock: FakeClock(), random: { 0.5 },
-                                    jobHandler: { _, carried in
+                                    jobHandler: { url, carried in
             seen.mutate { $0.append(carried) }
-            started.set(true)
-            while !release.get { try await Task.sleep(nanoseconds: 1_000_000) }
+            await gate.enter(url)
         })
         await queue.enqueue(a, processExisting: request)
-        for _ in 0..<2_000 where !started.get { try await Task.sleep(nanoseconds: 1_000_000) }
-        XCTAssertTrue(started.get)
+        await awaitOrFail("the job never reached the handler") { await gate.waitForArrivals(1) }
         await queue.enqueue(a, processExisting: request) // the second Process Existing while in flight
         let carriedWhileRunning = await queue.carriedRequestCount
         XCTAssertEqual(carriedWhileRunning, 1, "only the running job's own request")
-        release.set(true)
-        await queue.waitUntilIdle()
+        await gate.releaseOldest()
+        await awaitOrFail("the queue never became idle") { await queue.waitUntilIdle() }
         let carried = await queue.carriedRequestCount
         XCTAssertEqual(carried, 0, "nothing stale")
         await queue.enqueue(a)
-        await queue.waitUntilIdle()
+        await awaitOrFail("the later run never reached the handler") { await gate.waitForArrivals(2) }
+        await gate.releaseOldest()
+        await awaitOrFail("the queue never became idle") { await queue.waitUntilIdle() }
         XCTAssertEqual(seen.get, [request, nil], "a later run gets the normal time rule")
     }
 
