@@ -14,6 +14,8 @@ enum AppPaths {
     static func settingsFile(in directory: URL) -> URL { directory.appendingPathComponent("settings.json") }
     static func indexFile(in directory: URL) -> URL { directory.appendingPathComponent("index.sqlite") }
     static func undoLogFile(in directory: URL) -> URL { directory.appendingPathComponent("undo.jsonl") }
+    /// The counts of a "Read Text in Existing Screenshots…" run, kept across a quit (core `ReadExistingText`).
+    static func readExistingTextFile(in directory: URL) -> URL { directory.appendingPathComponent("read-existing-text.json") }
 }
 
 /// `AppSettings` persisted as JSON. Thread-safe: the pipeline reads `current` from background tasks

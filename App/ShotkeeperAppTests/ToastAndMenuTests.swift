@@ -147,6 +147,21 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(state.rows, [.fixSettings, .recent(9), .undo, .search, .settings, .about, .quit])
     }
 
+    /// Wave 1 ticket 08: "Read Text in Existing Screenshots…" under "Process Existing Screenshots…" when some
+    /// screenshot needs reading, and "Stop Reading Text" in its place while a run goes on.
+    func testReadTextRows() {
+        var state = MenuViewState(status: MenuStatusSummary(dot: .green, headline: "", detail: ""), now: Date(),
+                                  undoTitle: "Undo", canUndo: false, isPaused: false, searchShortcut: "⌥⌘S", version: "1")
+        XCTAssertFalse(state.rows.contains(.readExistingText), "hidden when nothing needs reading")
+        state.showsReadExistingText = true
+        XCTAssertEqual(state.rows, [.pause, .processExisting, .readExistingText, .search, .settings, .about, .quit])
+        state.readingTextLeft = 142
+        XCTAssertEqual(state.rows, [.pause, .processExisting, .stopReadingText, .search, .settings, .about, .quit])
+        state.showsProcessExisting = false
+        state.showsPauseResume = false
+        XCTAssertEqual(state.rows, [.stopReadingText, .search, .settings, .about, .quit], "reading needs no setup")
+    }
+
     func testStatusIconsAreTemplates() {
         for status: QueueStatus in [.idle, .processing(current: URL(fileURLWithPath: "/a"), remaining: 0),
                                     .paused(until: nil), .offline, .error("x")] {

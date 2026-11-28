@@ -212,6 +212,9 @@ public final class ScreenshotProcessor: Sendable {
 
         entry.apply(analysis)
         entry.status = .done
+        // Queued for `TextRecognitionRunner`, which reads it on this Mac after this save (spec "Text recognition: when
+        // it runs"); not read here, so the rename toast waits for nothing. The entry is new, so old text is cleared.
+        entry.textStatus = .pending
         entry.lastError = nil
         entry.processedAt = now()
         var notes: [String] = []
@@ -353,18 +356,16 @@ public final class ScreenshotProcessor: Sendable {
         if asSuggestedTitle {
             recordTitle(proposedName, source: .model, note: nil, at: finalURL.path)
         } else {
-            recordTitle(stem, source: .user, note: "renamed by the user", at: finalURL.path)
+            recordTitle(stem, source: .user, note: ScreenshotIndex.renamedByUserNote, at: finalURL.path)
         }
         return ManualRenameResult(finalURL: finalURL, undoRecordID: record.id)
     }
 
     /// Sets the title of the row at `path` and whose it is, appending `note` (index only; no row, nothing to do).
+    /// One targeted write, not lookup + save: a save would write back text columns read before a text read or a
+    /// Stop of "Read Text in Existing Screenshots…" that happened meanwhile.
     private func recordTitle(_ title: String, source: TitleSource, note: String?, at path: String) {
-        guard var row = try? index.lookup(byPath: path) else { return }
-        row.title = title
-        row.titleSource = source
-        if let note { row.note = [row.note, note].compactMap { $0 }.joined(separator: "; ") }
-        _ = try? index.save(row)
+        _ = try? index.recordTitle(path: path, title: title, source: source, note: note)
     }
 
     /// After an undo: the index follows the file back, and the file is flagged so neither the watcher (which sees

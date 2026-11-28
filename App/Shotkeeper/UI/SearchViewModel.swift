@@ -246,8 +246,16 @@ final class SearchViewModel {
         state.requestCopyText(pasteboardChangeCount: pasteboardChangeCount)
     }
 
+    func clickCopyTextBadge(pasteboardChangeCount: Int) -> CopyTextBadgeClick {
+        state.clickCopyTextBadge(pasteboardChangeCount: pasteboardChangeCount)
+    }
+
     func resolveWaitingTextCopy(pasteboardChangeCount: Int) -> LateTextCopy? {
         state.resolveWaitingTextCopy(pasteboardChangeCount: pasteboardChangeCount)
+    }
+
+    func cancelWaitingTextCopy(id: Int64) {
+        state.cancelWaitingTextCopy(id: id)
     }
 
     // MARK: Feedback
