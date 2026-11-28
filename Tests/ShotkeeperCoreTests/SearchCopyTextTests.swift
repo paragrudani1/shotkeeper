@@ -77,7 +77,8 @@ final class SearchCopyTextTests: XCTestCase {
     /// A failed read says so; a file that was gone when it was read gets the existing missing-file sentence.
     func testAFailedRowTellsAMissingFileApart() throws {
         try save("Vision error", minutes: -1, status: .failed, error: "VNErrorDomain 9")
-        try save("Moved away", minutes: -2, status: .failed, error: "file missing")
+        // The reason the runner writes for a file that was gone (one constant, `SearchWindowState` points at it).
+        try save("Moved away", minutes: -2, status: .failed, error: TextRecognitionRunner.fileMissingReason)
         let failed = try window(selecting: "Vision error")
         XCTAssertEqual(failed.copyTextOutcome, .failed(fileMissing: false))
         XCTAssertEqual(failed.copyTextOutcome.message, "The text could not be read.")
@@ -107,7 +108,7 @@ final class SearchCopyTextTests: XCTestCase {
     private func read(_ name: String, as result: TextRecognitionResult, in state: inout SearchWindowState) throws {
         let row = try XCTUnwrap(index.search(ScreenshotQuery(), limit: 100).rows.first { $0.title == name })
         XCTAssertTrue(try index.setRecognizedText(result, recognizedBy: "vision-r3-accurate-h1/96-lc0", id: row.id,
-                                                  ifContentHash: row.contentHash))
+                                                  ifContentHash: row.contentHash, ifPath: row.path))
         XCTAssertTrue(state.apply(try index.search(state.query), for: state.query))
     }
 

@@ -185,7 +185,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         XCTAssertEqual(controller.model.state.copyTextBadge, .reading)
         XCTAssertTrue(controller.handle(.copyText))
         XCTAssertNil(controller.model.pill)
-        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash)
+        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash, ifPath: row.path)
         let copied = await waitUntil { self.pasteboard.string(forType: .string) == "Order #A-20417" }
         XCTAssertTrue(copied, "the row's `.updated` change refreshed the panel and the copy happened")
         XCTAssertEqual(controller.model.pill, .textCopied)
@@ -201,7 +201,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         XCTAssertTrue(controller.handle(.copyText))
         pasteboard.clearContents()
         pasteboard.setString("copied meanwhile", forType: .string)
-        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash)
+        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash, ifPath: row.path)
         let refreshed = await waitUntil { self.controller.model.state.copyTextBadge == .copyText }
         XCTAssertTrue(refreshed)
         XCTAssertEqual(pasteboard.string(forType: .string), "copied meanwhile")
@@ -217,7 +217,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         XCTAssertTrue(controller.handle(.copyText))
         let before = pasteboard.changeCount
         controller.hide()
-        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash)
+        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash, ifPath: row.path)
         controller.model.refresh()
         await controller.model.waitForPendingSearch()
         XCTAssertEqual(pasteboard.changeCount, before)
@@ -250,7 +250,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         let before = controller.model.searchesRun
         for row in rows {
             try index.setRecognizedText(.text("Total \(row.id)"), recognizedBy: "test", id: row.id,
-                                        ifContentHash: row.contentHash)
+                                        ifContentHash: row.contentHash, ifPath: row.path)
         }
         let refreshed = await waitUntil { self.controller.model.searchesRun > before }
         XCTAssertTrue(refreshed, "the changes refreshed the panel")
@@ -267,7 +267,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         let rows = try await showPendingRows(3)
         let before = controller.model.searchesRun
         controller.model.setText("Receipt 2")
-        try index.setRecognizedText(.text("Total"), recognizedBy: "test", id: rows[0].id, ifContentHash: rows[0].contentHash)
+        try index.setRecognizedText(.text("Total"), recognizedBy: "test", id: rows[0].id, ifContentHash: rows[0].contentHash, ifPath: rows[0].path)
         let searched = await waitUntil { self.controller.model.searchesRun > before }
         XCTAssertTrue(searched)
         try await Task.sleep(for: .milliseconds(400))
@@ -286,7 +286,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         await controller.model.waitForPendingSearch()
         let before = controller.model.searchesRun
         let feed = index.changes()  // a subscriber of our own, to know the change was published
-        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash)
+        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash, ifPath: row.path)
         let change = await firstChange(of: feed)
         XCTAssertEqual(change?.id, row.id, "the change was published")
         try await Task.sleep(for: .milliseconds(200))
@@ -313,7 +313,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         XCTAssertFalse(controller.model.state.items.contains { $0.id == other.id }, "the other row is not listed")
         let before = controller.model.searchesRun
         let feed = index.changes()
-        try index.setRecognizedText(.text("Total"), recognizedBy: "test", id: other.id, ifContentHash: other.contentHash)
+        try index.setRecognizedText(.text("Total"), recognizedBy: "test", id: other.id, ifContentHash: other.contentHash, ifPath: other.path)
         let change = await firstChange(of: feed)
         XCTAssertEqual(change?.id, other.id, "the change was published")
         try await Task.sleep(for: .milliseconds(200))
