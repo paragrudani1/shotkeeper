@@ -826,3 +826,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   and clean-up 01, and 31 (a Spotlight text claim) waits on the overnight check. `t3/probe-shortcuts` can be deleted
   after the merge. T3 note: `pull_request_create` can't open a PR from a branch other than the worktree's, so the agent
   used `gh` and sent feedback. A high-effort final review started.
+- 2026-11-28: PR 50 review (high): merge, no blockers. Migration 5 is safe; every read path filters on `done` or
+  excludes trashed rows explicitly. Story 19 needs nothing at the wave 3 merge, because Shortcuts uses
+  `search(ScreenshotQuery)`, which filters `status = 'done'`. I fixed the should-fixes myself in `e3b85ea`: the
+  downgrade note was wrong (an older build doesn't re-queue the row), `markPutBack` now says it trusts its caller, and
+  the `recordOpened` doc matches its return value. Ticket 09 must run the put-back rule before the hash lookup. Left:
+  the long doc lines in `+Reanalyze.swift` (several predate this PR).
