@@ -1,4 +1,5 @@
 import AppKit
+import os
 import Quartz
 import ShotkeeperCore
 import SwiftUI
@@ -29,6 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settingsOpener = SettingsOpener()
     let settingsNavigation = SettingsNavigation()
     private lazy var searchPanel = SearchPanelController(model: makeSearchModel())
+    /// Keeps the setup window closed when the system launched the app to run an App Intent (Find Screenshots).
+    private let launchGate = LaunchSetupGate()
+    private static let launchLog = Logger(subsystem: "dev.shotkeeper.Shotkeeper", category: "launch")
 
     override init() {
         if RuntimeEnvironment.isRunningUnitTests {
@@ -41,11 +45,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator = AppCoordinator(credentials: KeychainCredentialStore())
         }
         super.init()
+        // Before anything else can run: the system may run an intent soon after launch [AI14]. The coordinator opened
+        // the index in its init, so the intents see the same index (or the same problem) as the search window.
+        ShortcutsAppAccess(index: coordinator.index, indexProblem: coordinator.indexProblem, launchGate: launchGate)
+            .register()
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // What kind of launch this is, for the real-Mac check of intent launches (docs/wiki/shortcuts-spotlight.md,
+        // ticket 03). Four-character Apple event codes only, never the event's parameters.
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        Self.launchLog.info("Launch Apple event: \(Self.fourCharacters(event?.eventClass), privacy: .public)/\(Self.fourCharacters(event?.eventID), privacy: .public)")
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Unit tests run inside this app (TEST_HOST); do not grab the hotkey or watch folders then.
         guard !RuntimeEnvironment.isRunningUnitTests else { return }
+        // NSApplication.launchIsDefaultUserInfoKey (https://developer.apple.com/documentation/appkit/nsapplication/launchisdefaultuserinfokey):
+        // false when the launch was "in some other sense not a 'default' launch". Absent → nil.
+        let isDefaultLaunch = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool
+        Self.launchLog.info("Launch is default: \(isDefaultLaunch.map { String($0) } ?? "absent", privacy: .public)")
         let coordinator = self.coordinator
         let undo: ([UUID]) -> ToastContent = { ids in coordinator.fileActions.undo(ids: ids) }
         let rename: (RenamedToast, String) -> Result<RenamedToast, UserFacingProblem> = { toast, name in
@@ -79,7 +98,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         searchHotKey = hotKey
         coordinator.registerSearchShortcut = { hotKey.use($0) }
         coordinator.startSearchShortcut()
-        if !coordinator.settings.hasSeenPrivacyNotice { showSetup() }
+        if !coordinator.settings.hasSeenPrivacyNotice { showSetupUnlessAnIntentLaunchedTheApp(isDefaultLaunch: isDefaultLaunch) }
+    }
+
+    /// First launch: setup opens after `LaunchSetupGate.intentGrace`, unless an App Intent started meanwhile or macOS
+    /// says this isn't a default launch. Then the menu's "Finish Setup…" opens it later (ticket 03, wave 3).
+    private func showSetupUnlessAnIntentLaunchedTheApp(isDefaultLaunch: Bool?) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(LaunchSetupGate.intentGrace))
+            guard let self else { return }
+            guard launchGate.showsSetup(hasSeenPrivacyNotice: coordinator.settings.hasSeenPrivacyNotice,
+                                        isDefaultLaunch: isDefaultLaunch) else {
+                Self.launchLog.info("Setup not shown at launch: started by an intent or not a default launch")
+                return
+            }
+            showSetup()
+        }
+    }
+
+    private nonisolated static func fourCharacters(_ code: UInt32?) -> String {
+        guard let code else { return "none" }
+        let bytes = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: code >> $0) }
+        return String(bytes: bytes, encoding: .macOSRoman) ?? String(code)
     }
 
     func applicationWillTerminate(_ notification: Notification) {

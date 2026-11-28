@@ -229,7 +229,14 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     whose file is missing dropped, the first `limit` paths in ranked order; no match → `[]`; index errors are thrown
     (show `UserFacingError.problem(for:)`). Reads only; sends and logs nothing. The app's intent (ticket 03) maps its
     parameters to it and wraps the URLs as `IntentFile`s.
+    `files(in:indexProblem:fileExists:now:calendar:) throws(FindScreenshotsFailure)` (ticket 03) is what the app's
+    `FindScreenshotsIntent` calls: `run`, with a nil index (never opened) or a search error turned into
+    **`FindScreenshotsFailure.message`**, the approved Shortcuts error copy (design `shortcuts-actions.md` §4).
 - **Setup/** (first-run setup; the app renders it)
+  - **`LaunchSetupGate`** (`Setup/LaunchSetupGate.swift`, wave 3 ticket 03): `showsSetup(hasSeenPrivacyNotice:
+    isDefaultLaunch:)` is false once an App Intent called `intentStarted()` in this process, or when AppKit's
+    `launchIsDefaultLaunch` is false. The app asks it `intentGrace` (1 s) after launch, so a launch made to run Find
+    Screenshots in the background opens no setup window.
   - **`UploadConsent.decide(target:grants:capturedAt:userRequest:) -> UploadDecision`** (`Setup/UploadConsent.swift`):
     THE consent decision (CODING_STANDARDS #2), pure. `.allow` for `UploadTarget.thisMac`; for a cloud target only
     when a grant covers the target AND (`capturedAt >= grantedAt` OR a `UserUploadAuthorization` made for the same
