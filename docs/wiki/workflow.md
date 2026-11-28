@@ -913,3 +913,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   first one; a new app test forces that order. A new core test runs before and after local midnight in 6 time zones
   and on DST and New Year days. Lesson: a delegate worktree starts from my docs-branch HEAD, so every brief must name
   the base (`from origin/main`). This agent had to rebuild its branch, with one force-push before the PR existed.
+- 2026-11-29: PR 53 (clean-up 03) merged into `t3/cleanup` as `6756d40` via merge-if-green at `69b558e`. Its "Wiki
+  lines to add" are still owed to `docs/wiki/clean-up.md`; the ticket 07 brief carries them. Ticket 07 starts when
+  PR 54 (05) merges.
