@@ -254,6 +254,10 @@ final class SearchViewModel {
         state.resolveWaitingTextCopy(pasteboardChangeCount: pasteboardChangeCount)
     }
 
+    func cancelWaitingTextCopy(id: Int64) {
+        state.cancelWaitingTextCopy(id: id)
+    }
+
     // MARK: Feedback
 
     func showCopied() {

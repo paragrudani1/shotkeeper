@@ -423,8 +423,14 @@ Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration bran
 - 2026-11-28: **a refresh that lands before the runner's mark keeps the copy waiting.** `resolveWaitingTextCopy`
   treats `.readFirst` for the waited-for row like `.wait`. Before, it dropped the request ("saved again as never read").
 - 2026-11-28: a request the index could not store (the write threw) shows "The text could not be read." The error
-  itself is not shown or logged. A request that returns false (row not analysed or already read) does nothing; the
+  itself is not shown or logged. A request that returns false (row not analysed or already read) shows nothing; the
   next refresh shows the row as it is.
+- 2026-11-28 (PR #36 review): **a request that throws or returns false drops the waiting copy**
+  (`SearchWindowState.cancelWaitingTextCopy(id:)`, called by `SearchResultActions.read`). Before, the copy kept
+  waiting, so a later pass that read the row while the panel still showed it copied the text after the user was told
+  it could not be read. Tests: `testACancelledReadDropsTheWaitingCopy`,
+  `testCancellingAnotherRowsReadKeepsTheWaitingCopy`, and `testARequestThatCannotBeStoredSaysTheTextCouldNotBeRead`
+  asserts nothing waits.
 - 2026-11-28: **the search snapshots' fixture rows have text status `none`.** With a never-read row now showing the
   badge, the fixtures' NULL status would have added a Copy Text badge to every search snapshot. `none` is the one status
   with no badge, so every existing PNG stays as it was (ticket 07: "existing ones unchanged"), and the `search-text-*`
@@ -433,6 +439,14 @@ Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration bran
   `pending` back to their previous state, a row the user is waiting to copy goes back to NULL and is not read; the
   waiting copy then waits until the user moves on (nothing is written). 08 may want to leave rows in the runner's
   request list `pending`.
+- 2026-11-28 (PR #36 review), **reviewer's advice for ticket 08:**
+  - The batch lives on the runner actor: `readExisting() -> Int` and `stopReadingExisting()`.
+  - `readNow(id:)` removes its id from the batch set, so Stop never reverts a row the user asked for.
+  - Stop reverts conditionally in one statement: `UPDATE … SET text_status = CASE WHEN text_error IS NOT NULL THEN
+    'failed' END WHERE id IN (batch) AND text_status = 'pending' AND content_hash = <hash at queue time>`.
+  - `requestText` keeps `text_error` while `pending`; 08 relies on this invariant to tell a failed row from a
+    never-read one.
+  - A reverted row must also clear a waiting copy, through `cancelWaitingTextCopy(id:)`.
 
 ### Verification
 - 2026-11-28: every slice was written red first. Checked by hand that the new runner tests fail without what they
@@ -445,3 +459,5 @@ Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration bran
   copied".
 - Switching rows during that wait leaves the clipboard alone.
 - "Read text again" on a file that is back in place succeeds, and the badge reads Copy Text without copying.
+- "Read text again" on a file that is still missing fails silently (Reading → Read text again); confirm this is
+  acceptable.

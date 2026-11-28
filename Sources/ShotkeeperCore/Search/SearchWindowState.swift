@@ -481,6 +481,13 @@ public struct SearchWindowState: Equatable, Sendable {
         }
     }
 
+    /// The read of row `id` will not happen (the request threw, or the runner did not queue the row): a copy waiting
+    /// for that row is dropped, so a later read of it never copies after the user was told the text could not be read.
+    /// A copy waiting for another row is kept.
+    public mutating func cancelWaitingTextCopy(id: Int64) {
+        if waitingTextCopy?.id == id { waitingTextCopy = nil }
+    }
+
     /// The selection is no longer the row a copy waits for (↑/↓, a click, a new query, the panel hidden).
     private mutating func dropWaitingTextCopyIfMovedOn() {
         if let waiting = waitingTextCopy, selected?.id != waiting.id { waitingTextCopy = nil }

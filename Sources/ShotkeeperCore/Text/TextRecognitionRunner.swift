@@ -67,8 +67,10 @@ public actor TextRecognitionRunner {
     /// The mark publishes `.updated`, which wakes a started runner; the change feed also refreshes an open search.
     @discardableResult
     public func readNow(id: Int64) throws -> Bool {
+        // `readNow` never suspends, so no pass runs between these lines and the order of insert and write doesn't
+        // matter. If `requestText` throws, the id stays in `requested`; `nextRow` prunes it (the row isn't pending).
         requested.removeAll { $0 == id }
-        requested.insert(id, at: 0) // before the write, so a pass woken by its change already reads this row first
+        requested.insert(id, at: 0)
         guard try index.requestText(id: id) else {
             requested.removeAll { $0 == id }
             return false
@@ -85,9 +87,10 @@ public actor TextRecognitionRunner {
         return try index.newestPendingTextRow()
     }
 
-    /// Reads `pending` rows, requested rows first (`readNow(id:)`), then newest first, until none is left, `stop()` is called or a write throws. Returns at once
-    /// when a pass is already running (that pass looks for the next row after each one, so it also reads rows queued
-    /// meanwhile). A refused write (hash or path changed) goes on: the next row is that one again, re-read.
+    /// Reads `pending` rows, requested rows first (`readNow(id:)`), then newest first, until none is left, `stop()` is
+    /// called or a write throws. Returns at once when a pass is already running (that pass looks for the next row after
+    /// each one, so it also reads rows queued meanwhile). A refused write (hash or path changed) goes on: the next row is
+    /// that one again, re-read.
     public func drain() async {
         guard !isDraining else { return }
         isDraining = true

@@ -238,6 +238,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         await controller.resultActions.readRequest?.value
         XCTAssertEqual(controller.model.pill, .problem("The text could not be read."))
         XCTAssertEqual(announced, ["Reading text", "The text could not be read."])
+        XCTAssertNil(controller.model.state.waitingTextCopy, "a later read of the row copies nothing")
     }
 
     func testWithoutASelectionTheKeyIsNotHandled() throws {

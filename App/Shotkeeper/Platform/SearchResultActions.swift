@@ -100,13 +100,16 @@ final class SearchResultActions {
     }
 
     /// Asks the runner to read row `id` now. A request the index could not store says the text could not be read; the
-    /// error itself is not shown or logged.
+    /// error itself is not shown or logged. When the row is not queued (the request threw, or the runner returned
+    /// false), a copy waiting for it is dropped, so a later read never copies after that.
     private func read(_ id: Int64) {
         let readText = readText
         readRequest = Task { [weak self] in
             do {
-                _ = try await readText(id)
+                if try await readText(id) { return }
+                self?.model.cancelWaitingTextCopy(id: id)
             } catch {
+                self?.model.cancelWaitingTextCopy(id: id)
                 self?.report(SearchWindowState.textFailedMessage)
             }
         }

@@ -244,6 +244,30 @@ final class SearchCopyTextTests: XCTestCase {
         XCTAssertNil(movedOn.waitingTextCopy, "switching rows during the wait drops the copy")
     }
 
+    /// The read request threw or was not queued: the waiting copy is dropped, so a later read of the row (while the
+    /// panel still shows it) copies nothing after the user was told the text could not be read.
+    func testACancelledReadDropsTheWaitingCopy() throws {
+        try save("Old screenshot", minutes: -1, status: nil)
+        var state = try window(selecting: "Old screenshot")
+        let id = try XCTUnwrap(state.selected).id
+        XCTAssertEqual(state.requestCopyText(pasteboardChangeCount: 41), .readFirst(id: id))
+        state.cancelWaitingTextCopy(id: id)
+        XCTAssertNil(state.waitingTextCopy)
+        try requestRead("Old screenshot", in: &state) // a later pass reads the row anyway
+        try read("Old screenshot", as: .text("Receipt 2024"), in: &state)
+        XCTAssertNil(state.resolveWaitingTextCopy(pasteboardChangeCount: 41), "nothing waits: nothing is copied")
+    }
+
+    /// Cancelling another row's read keeps the copy that waits for this one.
+    func testCancellingAnotherRowsReadKeepsTheWaitingCopy() throws {
+        try save("Old screenshot", minutes: -1, status: nil)
+        var state = try window(selecting: "Old screenshot")
+        let id = try XCTUnwrap(state.selected).id
+        _ = state.requestCopyText(pasteboardChangeCount: 41)
+        state.cancelWaitingTextCopy(id: id + 1)
+        XCTAssertEqual(state.waitingTextCopy, WaitingTextCopy(id: id, pasteboardChangeCount: 41))
+    }
+
     /// "Read text again" (the badge on a failed row) re-reads; it doesn't copy, then or after the read.
     func testTheBadgeOnAFailedRowReadsAgainAndCopiesNothing() throws {
         try save("Unreadable", minutes: -1, status: .failed, error: TextRecognitionRunner.fileMissingReason)
