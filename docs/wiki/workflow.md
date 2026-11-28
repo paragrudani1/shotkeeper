@@ -443,3 +443,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   2026-11-29 08:00 UTC that checks `mdfind` through the Mac agent and then deletes the folder.
 - 2026-11-28: **PR #32 merged into `t3/wave1-search`** (`ce535e1`): `SourceKey.fold` drops Cf characters. `t3/wave2`
   still needs to take the wave 1 tip after #30 merges.
+- 2026-11-28: Overnight Spotlight check set up on the Mac (18:56 IST). Both PNGs had no text and were not yet
+  indexed at first reading. The agent stores the words reversed in `render.swift`, because the first run's `mdfind`
+  matched the script itself, not the images. The scheduled check now also runs `grep -rl qzovernight .` to prove no
+  text file caused a hit. **Parag's Mac is on IST (UTC+5:30).**
