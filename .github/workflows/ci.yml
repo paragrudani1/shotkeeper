@@ -40,11 +40,13 @@ jobs:
       - name: Info.plist check self-test (fake plutil)
         run: scripts/check-app-plist.sh --self-test
 
-      # Release workflow scripts (ticket 09), with a fake security/openssl and a fake generate_appcast.
+      # Release workflow scripts (ticket 09), with a fake security/openssl, a fake generate_appcast and a fake
+      # curl/ditto/plutil.
       - name: Release script self-tests (fakes)
         run: |
           scripts/import-signing-cert.sh --self-test
           scripts/make-appcast.sh --self-test
+          scripts/fetch-sparkle-tools.sh --self-test
 
       - name: Cache SwiftPM build
         uses: actions/cache@v4
@@ -97,6 +99,7 @@ jobs:
         run: |
           /bin/bash scripts/import-signing-cert.sh --self-test
           /bin/bash scripts/make-appcast.sh --self-test
+          /bin/bash scripts/fetch-sparkle-tools.sh --self-test
 
       - name: Cache SwiftPM build
         uses: actions/cache@v4
@@ -260,24 +263,26 @@ jobs:
 
       # Ticket 09: the release's publish steps on every push, with a throwaway "Shotkeeper Release" identity and a
       # throwaway EdDSA key, on a copy of the app (the CI artifact stays ad-hoc). Proves the temporary keychain, the
-      # real codesign with --keychain, the DR shape, the path to Sparkle's generate_appcast, the notes file name and
-      # the appcast checks before a tag does. The key is the base64 of a 32-byte ed25519 seed, the format
+      # real codesign with --keychain and a SHA-1 identity, the DR shape, fetching Sparkle's zip and checking it
+      # against the pinned SHA-256 (scripts/fetch-sparkle-tools.sh, as publish does), the notes file name and the
+      # appcast checks before a tag does. The key is the base64 of a 32-byte ed25519 seed, the format
       # `generate_keys -x` exports (Sparkle 2.10.1 common_cli/Secret.swift); OpenSSL 3 (Homebrew) makes it, and
-      # checks generate_appcast's signature over the zip.
+      # checks generate_appcast's signature over the zip (publish relies on make-appcast.sh's checks alone).
+      #
+      # On purpose, the app is CI's 0.1.0 / build 1 (project.yml's dev defaults), while the zip name, the notes and
+      # the download prefix come from the newest CHANGELOG.md section's plan, which is usually a later version.
+      # generate_appcast reads the versions from the app, so --version 0.1.0 --build 1 below are the app's; what this
+      # proves about the plan is that its zip name and notes file pair up in generate_appcast.
       - name: Release rehearsal (throwaway identity and EdDSA key)
         run: |
           set -euo pipefail
           APP="$DERIVED_DATA/Build/Products/Release/Shotkeeper.app"
-          GA="$DERIVED_DATA/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast"
           W="$RUNNER_TEMP/rehearsal"
           KC="$W/rehearsal.keychain-db"
           mkdir -p "$W/signed" "$W/mismatch"
           trap 'if [ -e "$KC" ]; then security delete-keychain "$KC" || true; fi' EXIT
-          if [ ! -x "$GA" ]; then
-            echo "::error::No generate_appcast in the SwiftPM artifacts folder"
-            find "$DERIVED_DATA/SourcePackages/artifacts" -maxdepth 4 -print
-            exit 1
-          fi
+          /bin/bash scripts/fetch-sparkle-tools.sh "$W/sparkle" "$APP"
+          GA="$W/sparkle/bin/generate_appcast"
           brew list --versions openssl@3 || brew install openssl@3
           OSSL="$(brew --prefix openssl@3)/bin/openssl"
           "$OSSL" version
@@ -294,7 +299,9 @@ jobs:
           ditto "$APP" "$W/signed/Shotkeeper.app"
           plutil -replace SUPublicEDKey -string "$PUB" "$W/signed/Shotkeeper.app/Contents/Info.plist"
           /bin/bash scripts/import-signing-cert.sh --throwaway "$KC"
-          /bin/bash scripts/sign-app.sh --keychain "$KC" "Shotkeeper Release" "$W/signed/Shotkeeper.app"
+          SHA1="$(security find-identity -p codesigning "$KC" | grep -Eo '[0-9A-F]{40} "Shotkeeper Release"' \
+            | sort -u | cut -d' ' -f1)"
+          /bin/bash scripts/sign-app.sh --keychain "$KC" "$SHA1" "$W/signed/Shotkeeper.app"
           ditto -c -k --sequesterRsrc --keepParent "$W/signed/Shotkeeper.app" "$W/signed/$ARCHIVE"
           SPARKLE_ED_PRIVATE_KEY="$SEED" /bin/bash scripts/make-appcast.sh --version 0.1.0 --build 1 \
             "$GA" "$W/signed/$ARCHIVE" "$NOTES" "$PREFIX" "$W/appcast.xml"
@@ -311,7 +318,9 @@ jobs:
             echo "::error::make-appcast.sh accepted an appcast signed with a key that doesn't match SUPublicEDKey"
             exit 1
           fi
-          grep -E "does not match|no sparkle:edSignature" "$W/mismatch.log"
+          # Both signs of a wrong key: generate_appcast's warning and the item without a signature.
+          grep "does not match" "$W/mismatch.log"
+          grep "no sparkle:edSignature" "$W/mismatch.log"
           echo "Release rehearsal: ok"
 
       - name: Zip the app

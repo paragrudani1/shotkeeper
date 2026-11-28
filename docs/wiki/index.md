@@ -39,7 +39,8 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
   `scripts/select-xcode.sh` and inside-out `scripts/sign-app.sh` (ad-hoc on every push), `deep-sign` lint (2026-11-28);
   tickets 07/08 Sparkle and the public key; ticket 09 release workflow (`release.yml`, `import-signing-cert.sh`,
   `make-appcast.sh`, the unsigned-item trap in `generate_appcast`, rehearsal on every push); ticket 10 README
-  (2026-11-28).
+  (2026-11-28); PR 43 review: `publish` fetches Sparkle's tools against a pinned SHA-256 and re-derives the plan
+  from the tag, strict ed25519 signature check, signing by SHA-1, a second draft is refused (2026-11-28).
 
 ## Standards
 - [../../CODING_STANDARDS.md](../../CODING_STANDARDS.md): review checklist (2026-11-21).

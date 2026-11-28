@@ -24,8 +24,10 @@
 #   not match key EdDSA" and writes the item without a signature (generate_appcast/Appcast.swift:199-210). Sparkle
 #   then refuses the update. Any "does not match" or "Error" line fails here.
 # - The appcast must have exactly one <item> and one <enclosure>, whose url is <prefix><archive name>, whose length is
-#   the archive's size, and which has a non-empty sparkle:edSignature (FeedXML.swift writes url, length, type,
-#   sparkle:edSignature); the notes must be embedded (<description> with CDATA). With --version/--build, the item's
+#   the archive's size, and whose sparkle:edSignature is an ed25519 signature (FeedXML.swift writes url, length, type,
+#   sparkle:edSignature): 64 bytes in base64, so exactly 88 characters ending in "==", and it must decode to 64 bytes
+#   (Sparkle 2.10.1 common_cli signs with ed25519, whose signatures are 64 bytes, RFC 8032 §5.1.6). Anything else,
+#   e.g. a 32-byte value, is not a signature Sparkle can check. The notes must be embedded (<description> with CDATA). With --version/--build, the item's
 #   <sparkle:shortVersionString> and <sparkle:version> must equal them.
 # The appcast goes to the log (it is public); the key never does. The output file must not exist yet. Exit 1 on a
 # failed check, 2 on a usage error. Runs under macOS's bash 3.2 and BSD tools.
@@ -45,7 +47,8 @@ self_test() {
   trap 'rm -rf "$tmp"' EXIT
   # Fake generate_appcast: checks its arguments, that the key came on stdin, and that the folder holds only the zip
   # and its notes; then writes an appcast like FeedXML.swift does. FAKE_MODE: ok, mismatch (warning, no signature),
-  # nosig, twoitems, nonotes, wrongurl, wronglength, fail (exit 1).
+  # nosig, shortsig (44 characters, 32 bytes), nopad (88 characters without "=="), badchar (88 characters with a
+  # character outside base64), longsig (92 characters), twoitems, nonotes, wrongurl, wronglength, fail (exit 1).
   cat > "$tmp/generate_appcast" <<'EOF'
 #!/bin/sh
 set -eu
@@ -60,12 +63,17 @@ zip="$(ls "$folder" | grep '\.zip$')"
 size="$(wc -c < "$folder/$zip" | tr -d ' ')"
 mode="${FAKE_MODE:-ok}"
 [ "$mode" = fail ] && { echo "Error generating appcast from directory $folder"; exit 1; }
-sig=' sparkle:edSignature="c2lnbmF0dXJl+/="'
+# base64 of a 64-byte string, as an ed25519 signature is.
+sig=' sparkle:edSignature="c2hvdGtlZXBlci1mYWtlLWVkMjU1MTktc2lnbmF0dXJlLTAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9wcXJzdA=="'
 url="$prefix$zip"
 desc='            <description><![CDATA[<p>Notes</p>]]></description>'
 case "$mode" in
   mismatch) echo "Warning: SUPublicEDKey in the app $folder/$zip does not match key EdDSA in the Keychain. Run generate_keys and update Info.plist to match"; sig="" ;;
   nosig) sig="" ;;
+  shortsig) sig=' sparkle:edSignature="c2hvdGtlZXBlci1mYWtlLWVkMjU1MTktc2lnLTMyYnk="' ;;
+  nopad) sig=' sparkle:edSignature="c2hvdGtlZXBlci1mYWtlLWVkMjU1MTktc2lnbmF0dXJlLTAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9wcXJzdABC"' ;;
+  badchar) sig=' sparkle:edSignature="c2hvdGtlZXBlci1mYWtlLWVkMjU1MTktc2lnbmF0dXJlLTAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9wcXJz-A=="' ;;
+  longsig) sig=' sparkle:edSignature="QUJDc2hvdGtlZXBlci1mYWtlLWVkMjU1MTktc2lnbmF0dXJlLTAxMjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9wcXJzdA=="' ;;
   nonotes) desc="" ;;
   wrongurl) url="https://example.com/other/$zip" ;;
   wronglength) size=$((size + 1)) ;;
@@ -125,7 +133,7 @@ EOF
   [ "$status" = 0 ] || fail "without --version/--build: exit $status"
 
   # Failures generate_appcast does not report with its exit code.
-  for mode in mismatch nosig twoitems nonotes wrongurl wronglength fail; do
+  for mode in mismatch nosig shortsig nopad badchar longsig twoitems nonotes wrongurl wronglength fail; do
     FAKE_MODE=$mode run "${good[@]}"
     [ "$status" = 1 ] || fail "$mode: expected exit 1, got $status"
     [ ! -e "$tmp/appcast.xml" ] || fail "$mode: no appcast is left behind"
@@ -134,6 +142,10 @@ EOF
   FAKE_MODE=mismatch run "${good[@]}"
   case "$out" in *"does not match"*) ;; *) fail "mismatch: generate_appcast's warning is shown" ;; esac
   case "$out" in *"no sparkle:edSignature"*) ;; *) fail "mismatch: the missing signature is named" ;; esac
+  for mode in shortsig nopad badchar longsig; do
+    FAKE_MODE=$mode run "${good[@]}"
+    case "$out" in *"is not an ed25519 signature"*) ;; *) fail "$mode: the bad signature is named" ;; esac
+  done
   run --version 0.2.1 --build 201 "${good[@]}"
   [ "$status" = 1 ] || fail "wrong version: expected exit 1"
   case "$out" in *"sparkle:shortVersionString is not 0.2.1"*) ;; *) fail "wrong version is named" ;; esac
@@ -243,8 +255,15 @@ enclosure="$({ grep -o '<enclosure [^>]*>' "$WORK/appcast.xml" || true; } | head
 size="$(wc -c < "$ARCHIVE" | tr -d ' ')"
 case "$enclosure" in *" url=\"$PREFIX$NAME\""*) ;; *) problem "the enclosure url is not $PREFIX$NAME" ;; esac
 case "$enclosure" in *" length=\"$size\""*) ;; *) problem "the enclosure length is not the archive's size, $size" ;; esac
-if ! printf '%s\n' "$enclosure" | grep -Eq ' sparkle:edSignature="[A-Za-z0-9+/]+=*"'; then
+# base64 decoder: GNU, BusyBox and macOS 13+ take -d; older macOS only -D.
+decode_base64() { printf '%s' "$1" | base64 -d 2> /dev/null || printf '%s' "$1" | base64 -D; }
+signature="$(printf '%s\n' "$enclosure" | sed -n 's/.* sparkle:edSignature="\([^"]*\)".*/\1/p')"
+if [ -z "$signature" ]; then
   problem "the enclosure has no sparkle:edSignature: Sparkle would refuse the update"
+elif ! printf '%s\n' "$signature" | grep -Eqx '[A-Za-z0-9+/]{86}=='; then
+  problem "the enclosure's sparkle:edSignature is not an ed25519 signature (88 base64 characters ending in ==)"
+elif [ "$({ decode_base64 "$signature" || true; } | wc -c | tr -d ' ')" != 64 ]; then
+  problem "the enclosure's sparkle:edSignature is not an ed25519 signature (it does not decode to 64 bytes)"
 fi
 if ! grep -q '<description' "$WORK/appcast.xml" || ! grep -q '<!\[CDATA\[' "$WORK/appcast.xml"; then
   problem "the release notes are not embedded"

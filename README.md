@@ -223,7 +223,9 @@ build number is 1), so **Check for Updates…** moves it to the latest release. 
 Pushing a tag `vMAJOR.MINOR.PATCH` runs `.github/workflows/release.yml`: it builds the app without secrets, signs
 it with the "Shotkeeper Release" certificate, and publishes `Shotkeeper-<version>.zip` and `appcast.xml` as the
 latest GitHub Release. `CHANGELOG.md` must have a `## <version> (<date>)` section first; it becomes the release
-notes. Details: [docs/wiki/auto-update.md](docs/wiki/auto-update.md).
+notes. A run that fails before publishing leaves at most a draft release; delete that draft before re-running (the
+workflow refuses to start while a release or draft for the tag exists). Details:
+[docs/wiki/auto-update.md](docs/wiki/auto-update.md).
 
 ## Build from source
 

@@ -255,12 +255,13 @@ Done by the Mac agent on Parag's MacBook Air, with Parag's authorisation (see [w
     `CURRENT_PROJECT_VERSION`; `check-app-plist.sh --require-public-key --version --build`; one artifact
     `release-build` (1 day): the app and Sparkle's `bin/` each as a `ditto` zip (upload-artifact drops symlinks and
     execute bits), and the plan's `notes.md` and `Shotkeeper-<version>.html`. Job outputs carry version, build number,
-    zip name, title and the notes file name.
+    zip name, title and the notes file name. (Superseded 2026-11-28: no Sparkle `bin/` in the artifact; see "PR 43
+    review fixes".)
   - `publish` (`environment: release`, `contents: write`): sparse checkout of `scripts/` only (the repository's own
     reviewed scripts at the tag, not from the build artifact, so the build job can't change what runs with secrets);
     unpack and re-run the plist check; **rehearsal** with a throwaway identity (below); import Parag's `.p12`; check
     the imported identity is SHA-1 `6F33B4F003EFC5CCBDD3946EB8FC437683A44B5B` (the app's DR pins that certificate);
-    `sign-app.sh --keychain … "Shotkeeper Release"`; `ditto -c -k --sequesterRsrc --keepParent`, then unzip and
+    `sign-app.sh --keychain … "Shotkeeper Release"` (by SHA-1 since the PR 43 review fixes); `ditto -c -k --sequesterRsrc --keepParent`, then unzip and
     `codesign --verify --deep --strict`; `make-appcast.sh`; `gh release create --verify-tag --draft` with both assets
     and `notes.md`; each asset must be listed as `<name> <local size> uploaded`; `gh release edit --draft=false
     --latest`; `curl -fsSL` the app's own `SUFeedURL` and `cmp` with the uploaded appcast (6 tries, 10 s apart, for
@@ -308,9 +309,69 @@ Done by the Mac agent on Parag's MacBook Air, with Parag's authorisation (see [w
 - **Re-running a failed release**: a failure before "Publish the GitHub Release" leaves no release; a failure after
   the draft was created leaves a draft for the tag, and `gh release create` then fails on a re-run. Delete that
   **draft** (never a published release) before re-running. A failure after publishing is fixed by a follow-up release.
+  (Corrected 2026-11-28: `gh release create --draft` does not fail, it makes a second draft; `publish` now refuses to
+  start instead, see "PR 43 review fixes".)
 - Earlier notes, both done: the build job passes `--require-public-key` with the plan's versions (ticket 08), and
   `publish` rehearses `sign-app.sh --keychain` with a throwaway identity first (PR #19 review).
 - **CI**: the workflow's first real run is ticket 11. Done only when `macos-app` is green on this PR.
+
+## PR 43 review fixes (2026-11-28, branch `t3/au-09-release`)
+
+- **2026-11-28: no build-job program runs with a secret.** The review's blocker: `publish` piped
+  `SPARKLE_ED_PRIVATE_KEY` into the `generate_appcast` that the build job zipped, so a compromised tool in `build`
+  (Homebrew, XcodeGen, SwiftPM, Xcode) could have swapped that binary and stolen the key. Now `build` uploads only the
+  app and the plan, and `publish` runs `scripts/fetch-sparkle-tools.sh`: `curl --proto =https` Sparkle's
+  `Sparkle-for-Swift-Package-Manager.zip` for 2.10.1, compare its SHA-256 with the pin
+  `4c2e48a3e50ebcc2c88a58a4c7264a1a99c3c31857ce754357afb9cdb323022a` before unpacking, `ditto -x -k`, run
+  `bin/generate_appcast` from there. The pin is the `checksum` of Sparkle's own `Package.swift` at tag 2.10.1 (commit
+  `ab7d712…`; a SwiftPM binary target's checksum is the zip's SHA-256), so it is the same zip SwiftPM verifies in the
+  build; GitHub's release API lists the same digest for the asset, and a download on 2026-11-28 hashed to it. The
+  script also requires the app's embedded `Sparkle.framework` to be 2.10.1, so a Sparkle bump in `App/project.yml`
+  without a new pin fails on the next push. The pin lives in the script, not in the two workflows, so `release.yml`
+  and the CI rehearsal can't drift apart; the CI rehearsal runs the same script on every push, so the download,
+  checksum and unpacked path are tested before a tag. Self-test with fake `curl`/`ditto`/`plutil`.
+- **2026-11-28: what `publish` still takes from `build`, and why it is acceptable.** Only data, never a program: (1)
+  the **app**. `publish` signs it with Parag's certificate. A tampered app gets signed, but the signature then covers
+  exactly the bytes that ship, and a compromised build could ship malicious code in a correctly signed release
+  anyway, so signing adds no new harm. `codesign`, `plutil` and `ditto` read the bundle; none of them runs it.
+  `generate_appcast` also reads the app inside the zip (Info.plist, code signature) while it holds the EdDSA key:
+  that parser is the one remaining place where build output meets a secret, and it is Sparkle's pinned tool reading
+  our own app, which the spec accepts ("the pinned dependency we already trust to verify our updates"). (2) the
+  **plan** (`notes.md`, the HTML notes, and the job outputs version, build number, zip name, title, notes name).
+  Those become file paths and asset names next to secrets: a notes name like `../../release.keychain-db` would have
+  put the keychain file into the public appcast. So `publish` re-derives every value from the tag (ReleasePlan's
+  rules: `vMAJOR.MINOR.PATCH`, no leading zeros, minor and patch ≤ 99, build `MAJOR×10000+MINOR×100+PATCH`,
+  `Shotkeeper-<v>.zip`, `Shotkeeper-<v>.html`, title `Shotkeeper <v>`) and stops on any difference, before it downloads
+  the artifact.
+- **Deviation from the spec's implementation notes** (requirements untouched): "Release flow" job 1 step 5 lists
+  Sparkle's `bin/` in the artifact and job 2 uses "`generate_appcast` from job 1"; both are replaced by the above.
+  Job 2 still runs "only system tools plus Sparkle's `generate_appcast`", now with `curl` and `plutil` too. Ticket 09's
+  checkbox "one artifact (`ditto`-archived app, Sparkle `bin/`, plan output)" describes the old flow (the tickets are
+  on `t3/roadmap-2026-11`, not on this branch).
+- **2026-11-28: `sparkle:edSignature` must be an ed25519 signature.** `make-appcast.sh` used to accept any base64.
+  Now the value must be exactly 88 characters, `[A-Za-z0-9+/]{86}==`, and decode to 64 bytes (an ed25519 signature
+  is 64 bytes, RFC 8032). Self-test cases: 44 characters (32 bytes), 88 without `==`, a non-base64 character, 92
+  characters. How a wrong key is caught: `publish` sees `generate_appcast`'s "does not match" warning **and** the
+  missing signature (two independent failures in `make-appcast.sh`); it cannot check the signature itself because it
+  has no public key other than the app's. The CI rehearsal checks both lines on its mismatch run, and on its good run
+  also verifies the signature over the zip with OpenSSL (`pkeyutl -verify -rawin`) against the throwaway public key.
+- **2026-11-28: signing by SHA-1.** `sign-app.sh` now takes `-` or a certificate's SHA-1 (40 hex digits; codesign(1):
+  "If identity consists of exactly forty hexadecimal digits, it is instead interpreted as the SHA-1 hash of the
+  certificate part of the desired identity"), not the name "Shotkeeper Release". `publish` signs with
+  `$RELEASE_CERT_SHA1`, so another certificate with the same name can never be picked. Both rehearsals read their
+  throwaway certificate's SHA-1 from `security find-identity -p codesigning <keychain>` (the import script already
+  required exactly one "Shotkeeper Release" identity there) and sign by it.
+- **2026-11-28: a second draft for a tag is refused.** `gh release create --draft` makes another draft when one with
+  the same tag exists, so a re-run after a failed publish could leave two. The first `publish` step lists the
+  releases (`gh api --paginate repos/<repo>/releases`) and stops if any has the pushed tag: a draft gets "Delete that
+  draft on the Releases page (or `gh release delete <tag>`, which keeps the tag), then re-run"; a published release
+  gets "fix with a follow-up release". It runs in `publish`, not `build`, because only a token with push access sees
+  drafts (GitHub REST "List releases"); it runs before anything is signed or uploaded, but after the build, so a
+  refused run costs one build.
+- **CI rehearsal pairing** (comment added): the rehearsal signs CI's 0.1.0 / build 1 app but takes the zip name,
+  notes and download prefix from the newest `CHANGELOG.md` section's plan, on purpose: `generate_appcast` reads the
+  versions from the app, so `--version 0.1.0 --build 1` are the app's, and the plan only has to prove its zip name
+  and notes file pair up.
 
 ## Ticket 10: README install, update and privacy (2026-11-28, same branch)
 
