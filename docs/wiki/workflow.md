@@ -509,3 +509,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: **PR #34** (wave 3 03, the Find Screenshots action) opened and its review started. Notable: a new
   `LaunchSetupGate` delays first-launch setup by 1 s, so a launch started by a shortcut shows no window. The review
   judges whether Parag should approve this.
+- 2026-11-28: **PR #36** (wave 1 07, read on demand) opened; review started. The runner's `drain()` now prefers the
+  latest requested pending row. The snapshot fixture rows changed from a NULL text status to `none` so existing images
+  stay the same. The chief of staff accepts this without asking Parag: it is fixture data, and a never-read badge
+  snapshot can be added separately. Watch the 07/08 interaction: 08's Stop must not revert a row the user asked for.
