@@ -763,3 +763,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   an input method was composing, so ↩ meant to commit Japanese or Chinese text granted uploads. The guards, the
   endpoint mapping and the fake host are OK. I fixed it myself in `3fc7f37`: `consentCardKey(isComposing:)` ignores ↩
   while composing, with a core test (15 consent tests and lint pass). Waiting on CI.
+- 2026-11-28: PR 47 (ticket 09) merged into `t3/wave2` as `295f021` via merge-if-green at `3fc7f37`. Ticket 10
+  (integration) started: merge main, run the checklist, add a CHANGELOG 0.3.0 section, open `t3/wave2` → main. The
+  real-Mac pass is recorded as a deviation (Parag: release, then feedback). Order: wave 2 reaches main first, because
+  `t3/wave3` contains wave 2 commits; wave 3 merges main after that. The clean-up wave is cut from main once wave 2
+  lands.
