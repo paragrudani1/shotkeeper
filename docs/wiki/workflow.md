@@ -459,3 +459,12 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   One 28.9 s first-run outlier means no short timeout. Known errors: junk characters after table numbers, slashed 0
   read as ø. The real-screenshot timing run was skipped: the tool needs `strings.txt`, and the agent wouldn't print
   file names. Constants become `vision-r3-accurate-h1/32-lc0`; an agent is updating PR #18 with them.
+- 2026-11-28: **Shortcuts gate passed.** With the CI-built probe (ad-hoc signed, `LSUIElement`, macOS 15 target)
+  installed on Parag's Mac (macOS 27.0.1), the Shortcuts editor's action search lists **"Find Probe Screenshots"
+  and "Open Probe Panel"** (Parag's screenshot, 2026-11-28). So App Intents work for Shotkeeper's signing; wave 3
+  can go ahead. **macOS 27 Shortcuts has no "Apps" sidebar.** App actions show in the shortcut editor's action
+  search ("Search for apps and actions"), not in the main window's search, which only finds the user's own
+  shortcuts. The chief of staff's first instructions to Parag were wrong on this point. The probe app is being
+  removed; branch `t3/probe-shortcuts` can be deleted after.
+- 2026-11-28: PR #18 (ticket 04) got the measured settings, the shared "file missing" constant and a
+  slow-first-read test (`aa0901b`), and CI is green. It had never been reviewed, so a review started before merge.
