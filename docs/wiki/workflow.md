@@ -900,3 +900,10 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   spec. My brief had wrongly said they never count, carrying over ticket 05's Clean Up window decision. A high-effort
   review is checking the spec wording. Lesson: quote the spec in briefs rather than paraphrasing another ticket's
   decision.
+- 2026-11-29: PR 55 review (high): fix first. The spec's "Never opened" counts Quick Look and Reveal in the search
+  panel and Recent; only the Clean Up window is excluded (design §5.4 "here"). So the agent was right and my brief was
+  wrong. `opensRecordedSince`, recording only after success, and the races are all fine. I fixed it myself in
+  `fe3ccf8`: pushed the held docs commit `7876168`, and a Recent row now records an open only if the file still
+  exists. Nits left: `SearchKey.action` is used only by tests; a drag to the Trash counts as an open.
+- 2026-11-29: PR 52's pull-request run passed at `635ac44`, but merge-if-green refused because the push run
+  46199821839 had failed on the artifact flake. I re-ran that run's failed job.
