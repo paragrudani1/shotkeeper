@@ -936,3 +936,5 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-29: Main's push run 46202500417 at `3999e45` passed. Release PR 58 merged into main as `a378d91`
   (docs only, a direct `--match-head-commit` merge). I tagged `v0.3.0` (annotated) on `a378d91` and pushed it; the
   release run started. PR 56 (midnight test fix) merged after the tag.
+- 2026-11-29: PR 57 (artifact flake fix) merged into main at `80129b4`. Integration branches (`t3/cleanup`) pick it
+  up at their next merge from main. Count clean macos-app runs from here (target: 39).
