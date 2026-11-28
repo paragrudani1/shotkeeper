@@ -35,6 +35,9 @@ final class SearchResultActions {
     var enqueueAnalyzeAgain: @MainActor (Int64) -> String? = { _ in FileActions.indexNotOpen.message }
     /// "Fix Settings…" in a status line: Settings › Model. Set by the app delegate.
     var fixSettings: @MainActor () -> Void = {}
+    /// "Undo" on a not-saved line: undoes that record and returns where the file is now
+    /// (`FileActions.undoFromSearch(recordID:)`). Set by the app delegate.
+    var undoRecord: @MainActor (UUID) throws -> URL = { _ in throw FileActions.indexNotOpen }
     /// The last rename (tests await it).
     private(set) var renameRequest: Task<Void, Never>?
     /// Where Copy Image and Copy Text write (tests use a private one).
@@ -240,7 +243,21 @@ final class SearchResultActions {
         switch action {
         case .useSuggestedName(let title): useSuggestion(title)
         case .fixSettings: fixSettings()
+        case .undo(let recordID): undoNotSaved(recordID)
         }
+    }
+
+    /// Undo on a not-saved Analyze Again line (review of PR #45): the run renamed or moved the file but its analysis
+    /// was not saved. The line says whether the file is back.
+    private func undoNotSaved(_ recordID: UUID) {
+        guard let undo = model.undoFromStatusLine(recordID) else { return }
+        let announcement: String
+        do {
+            announcement = model.finishUndoFromStatusLine(undo, restoredTo: try undoRecord(recordID))
+        } catch {
+            announcement = model.finishUndoFromStatusLine(undo, failed: UserFacingError.problem(for: error))
+        }
+        announce(announcement)
     }
 
     /// Use This Name: its own route, not the name editor's (`finishEdit` shows nothing without an open editor).

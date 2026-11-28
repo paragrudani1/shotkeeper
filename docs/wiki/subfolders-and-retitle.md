@@ -404,7 +404,8 @@ not created twice.
   conditional write protects only the text columns, from the other direction. Now the step ends in
   `ScreenshotIndex.saveAnalyzedAgain(_:ifUnchangedSince:)`: one transaction that writes the analysis columns and the
   path only if the row still has the path, hash, title, mark and restored flag the step read (and is `done`). It never
-  writes the text columns, the mark or the flag. If anything changed, nothing is written and the step runs again on
+  writes recognized text, the mark or the flag (it does set `text_status`/`text_status_before_run` when the hash
+  changed; amended in the PR #45 review fixes). If anything changed, nothing is written and the step runs again on
   the row as it is now, once (the PR #41 retry). If this run had already moved the file and the file is still there,
   the row follows it first; if an Undo put it back, it doesn't. Tests (`ReanalyzeTests`): `testATextReadDuringTheWriteStepIsKept`,
   `testAReadExistingStopDuringTheWriteStepStaysStopped`, `testATitleWriteDuringTheWriteStepIsNotOverwritten`,
@@ -441,6 +442,33 @@ not created twice.
   Analyze Again renames the selected row, so Edit name keeps its pill and doesn't animate. Reduce Motion: opacity
   only. This approximates the design's "moves down and shrinks from 18 to 12 pt"; a `matchedGeometryEffect` version
   is left for the real-Mac check.
+- 2026-11-28 (ticket 08, PR #45 review fix 1): **a second write conflict is `.notSaved`, not `.refused(.missing)`.**
+  The file is still there, so "this file is no longer there" was false, and the run's undo record went unused. New
+  `ReanalysisOutcome.notSaved(movedTo:renamed:moved:)`: nothing of the analysis is written. If this run renamed or
+  moved the file and it is still there, `movedTo` says where (the row follows it) and the report's `undoRecordID`
+  undoes it; if an Undo already put it back, or nothing moved, `movedTo` is nil. New copy in design §5.3's form
+  (lead "Not saved:"): "the screenshot changed while it was analyzed. It was renamed to “X” [and moved to Receipts],
+  but its description and tags were not updated." with an Undo button (`SearchStatusLineAction.undo(recordID)`,
+  `undoFromStatusLine` / `finishUndoFromStatusLine`: "Undone. The file is back as “…”." or "Could not undo: …."),
+  else "… Nothing was updated. Analyze again to try once more." with no button. Hidden panel: "Analysis not saved"
+  rename toast with that subline and Undo, or an error toast "Not saved: …". Tests (`ReanalyzeTests`):
+  `testASecondConflictAfterARenameIsNotSavedAndCanBeUndone`, `testASecondConflictWithoutAMoveIsNotSavedWithNothingToUndo`;
+  `SearchAnalyzeAgainTests` `testNotSaved…`, `testAFailedUndoFromANotSavedLineSaysWhy`;
+  `AnalyzedAgainToastTests.testNotSavedToastsSayTheFileIsThereAndOfferUndoWhenItMoved`.
+- 2026-11-28 (PR #45 review fix 3): **the row follows reanalyze's own move in one conditional write.**
+  `ScreenshotIndex.updatePath(id:from:to:)` checks the row id and old path and moves it in one transaction, replacing
+  the `lookup` + `updatePath` pair. Test: `ScreenshotIndexTests.testUpdatePathByIDMovesOnlyThatRowAndOnlyFromThatPath`.
+- 2026-11-28 (PR #45 review fix 4): **a press right after a result is not "stopped before it finished".**
+  `ProcessingQueue.enqueue` now returns false (discardable) when it ignored the job because the same job was still
+  running; `FileActions.analyzeAgain` then calls `AnalyzeAgainTracker.notEnqueued`, which takes the press back (no
+  job, no failure line; the user can press again). `enqueued` no longer forgets a finished job that the queue still
+  lists, so those stale updates are ignored until one drops it; the queue publishes that drop before it lists the new
+  job. Tests: `SearchAnalyzeAgainTests.testAPressRightAfterAResultIsNotReportedAsStopped` (fails with the old
+  `enqueued`), `ProcessingQueueTests` (the return value).
+- 2026-11-28 (PR #45 review fix 5): **✦ follows Settings while the panel is open.** `SearchPanelController`
+  observes `resultActions.analyzeAgainAvailability()` with `withObservationTracking` (it reads the coordinator's
+  observable `settings` and `readiness`) while the panel is shown, as `StatusItemController` does for the icon.
+  App-only; real-Mac check below.
 
 ### Ticket 07 real-Mac checks (open for ticket 10)
 - ⌘E is not taken by the field ("Use Selection for Find") or the SwiftUI default menus; ⌘E and ⇧⌘E on QWERTY, Dvorak
@@ -472,6 +500,10 @@ not created twice.
 - VoiceOver: "Waiting to analyze", "Analyzing", "Analyzed again. Renamed to …", "Analyzed again. Kept your name.
   Suggested name: …"; ", waiting to analyze" / ", analyzing" on the row; the ✦ hint names the destination.
 - A click on the not-available ✦ shows the reason line (a disabled-looking but clickable button).
+- (added 2026-11-28, PR #45 review) With the panel open and ✦ unavailable, Fix Settings… → enter the token or allow
+  the destination: the ✦ tooltip and look change without closing the panel.
+- (added 2026-11-28, PR #45 review) The not-saved line's Undo (hard to trigger: two writes to the row while the
+  analysis is written) puts the file back and the line says "Undone."; the menu's Undo lists that rename meanwhile.
 
 ## Verification
 - 2026-11-28 (`1312ab1`, ticket 02): `SCRATCH=.build/linux-w2-02 scripts/test-linux.sh` green, 433 tests;
@@ -564,3 +596,7 @@ not created twice.
   `testAReanalysisIsPublishedAsAnUpdate` now expects one `.updated`, not two (the move and the analysis are one write).
   It hung at first, because it waited for a second change that never comes. The app code, the 12 new snapshots
   and `SearchEditNameAppTests` (now calling `renameFromSearch(rowID:to:)`) compile only in CI (`macos-app`, pending).
+- 2026-11-28 (ticket 08, PR #45 review fixes): `SCRATCH=.build/linux-w2-08-fix scripts/test-linux.sh` green, 794
+  tests; `scripts/lint.sh` ok, no new `lint-allow`. Mutation check, restored afterwards: `enqueued` forgetting the
+  finished job again fails `testAPressRightAfterAResultIsNotReportedAsStopped` (4 assertions). The app changes (Undo
+  on the line, `analyzeAgainNotEnqueued`, the availability observation) compile only in CI (`macos-app`, pending).

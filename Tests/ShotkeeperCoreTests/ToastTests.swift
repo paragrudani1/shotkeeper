@@ -325,6 +325,31 @@ final class AnalyzedAgainToastTests: XCTestCase {
         } else { XCTFail() }
     }
 
+    /// Not saved (review of PR #45): never "no longer there". Renamed by this run: Undo through the run's record.
+    func testNotSavedToastsSayTheFileIsThereAndOfferUndoWhenItMoved() throws {
+        let id = UUID()
+        let movedTo = URL(fileURLWithPath: "/Users/parag/Desktop/Settings Dialog.png")
+        guard case .renamed(let moved) = toast(.notSaved(movedTo: movedTo, renamed: true, moved: false), undo: id)
+        else { return XCTFail("not the rename toast") }
+        XCTAssertEqual(moved.label, "Analysis not saved")
+        XCTAssertEqual(moved.name, "Settings Dialog")
+        XCTAssertEqual(moved.subline, "The screenshot changed while it was analyzed. It was renamed to “Settings "
+                       + "Dialog”, but its description and tags were not updated.")
+        XCTAssertEqual(moved.undoRecordIDs, [id])
+        XCTAssertTrue(moved.canUndo)
+        XCTAssertFalse(moved.canEditName)
+        XCTAssertNil(moved.suggestedTitle)
+        XCTAssertEqual(moved.accessibilityLabel, "Analysis not saved. \(moved.subline)")
+        XCTAssertTrue(ToastContent.renamed(moved).showsWhenRenameToastsAreOff)
+
+        let stayed = toast(.notSaved(movedTo: nil, renamed: false, moved: false))
+        guard case .error(let error) = stayed else { return XCTFail("not an error toast") }
+        XCTAssertEqual(error.title, "Not saved: the screenshot changed while it was analyzed. Nothing was updated. "
+                       + "Analyze again to try once more.")
+        XCTAssertNil(error.fixTitle)
+        XCTAssertTrue(stayed.showsWhenRenameToastsAreOff)
+    }
+
     /// Design §7, polish departure 6: the user asked for this one screenshot, so the answer shows even with "Show a
     /// toast after each rename" off. An ordinary rename confirmation still follows the setting.
     func testAnalyzedAgainToastsShowEvenWithRenameToastsOff() {

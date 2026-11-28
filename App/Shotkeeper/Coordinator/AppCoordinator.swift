@@ -783,6 +783,11 @@ extension AppCoordinator: FolderCaptureHost, FileActionsHost, ExistingTextReadin
         analyzeAgain.enqueued(rowID)
         onAnalyzeAgainJobs?(analyzeAgain.jobs)
     }
+
+    func analyzeAgainNotEnqueued(_ rowID: Int64) {
+        analyzeAgain.notEnqueued(rowID)
+        onAnalyzeAgainJobs?(analyzeAgain.jobs)
+    }
 }
 
 /// What the queue handler tells the main actor about an Analyze Again job.
@@ -805,9 +810,14 @@ extension AppCoordinator {
             analyzeAgain.attemptFailed(rowID, problem)
         case .finished(let rowID, let report):
             analyzeAgain.finished(rowID)
-            if case .updated = report.outcome {
+            switch report.outcome {
+            case .updated:
                 message.clearAfterSuccess()
                 refreshHistory()  // the menu's "Undo: <new title>"
+            case .notSaved(.some, _, _):
+                refreshHistory()  // not saved, but renamed or moved: the menu's Undo takes it back too
+            case .notSaved, .refused, .skipped:
+                break
             }
             onAnalyzeAgainJobs?(analyzeAgain.jobs)
             onAnalyzeAgainResult?(rowID, .finished(report))

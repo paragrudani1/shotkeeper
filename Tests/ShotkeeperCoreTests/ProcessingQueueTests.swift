@@ -495,9 +495,11 @@ final class ProcessingQueueTests: XCTestCase {
         let recorder = JobRecorder()
         let queue = jobQueue(recorder)
         await queue.pause()
-        await queue.enqueue(.reanalyze(rowID: 7))
+        let first = await queue.enqueue(.reanalyze(rowID: 7))
         await queue.enqueue(.reanalyze(rowID: 8))
-        await queue.enqueue(.reanalyze(rowID: 7))
+        let again = await queue.enqueue(.reanalyze(rowID: 7))
+        XCTAssertTrue(first)
+        XCTAssertTrue(again, "already waiting: it will run, so the press counts")
         let queued = await queue.queuedCount
         XCTAssertEqual(queued, 2)
         await queue.resume()
@@ -511,7 +513,8 @@ final class ProcessingQueueTests: XCTestCase {
         await queue.enqueue(.reanalyze(rowID: 7))
         await waitUntilBlocked(recorder)
         XCTAssertTrue(recorder.isBlocked)
-        await queue.enqueue(.reanalyze(rowID: 7), atFront: true)
+        let accepted = await queue.enqueue(.reanalyze(rowID: 7), atFront: true)
+        XCTAssertFalse(accepted, "ignored, and it says so (Analyze Again's tracker takes the press back, PR #45)")
         let queued = await queue.queuedCount
         XCTAssertEqual(queued, 1, "only the running job")
         recorder.release()

@@ -42,6 +42,13 @@ public enum ReanalysisOutcome: Equatable, Sendable {
     /// same as before"). `suggestedTitle` is the model's title when the user's name was kept (`.yourName`); it is
     /// not stored ("Use This Name" passes it to `rename(_:to:asSuggestedTitle: true)`).
     case updated(finalURL: URL, renamed: Bool, moved: Bool, titleKept: TitleKeptReason?, suggestedTitle: String?)
+    /// Analyzed, but the result was not saved: another action (a sort, an Edit name, a Use This Name, an Undo, a
+    /// `process` run) changed the row while this run wrote it, twice in a row. The row's title, description and tags
+    /// are as that action left them. `movedTo` is where this run renamed or moved the file, when it did and the file
+    /// is still there (the row follows it; the report's `undoRecordID` puts it back); then `renamed`/`moved` say which,
+    /// against where it was. Nil, with both false, when the file is where it was (review of PR #45: this was
+    /// `.refused(.missing)`, "this file is no longer there", for a file that was there).
+    case notSaved(movedTo: URL?, renamed: Bool, moved: Bool)
     case refused(ReanalysisRefusal)
     case skipped(ReanalysisSkipReason)
 }
@@ -53,7 +60,8 @@ public struct ReanalysisReport: Equatable, Sendable {
     /// The row as it was when the job started (its title is the one that turns over; its path is the toast's
     /// "was:"); nil when there was no row.
     public var before: IndexedScreenshot?
-    /// The undo record of this run's rename or move (the toast's Undo); nil when nothing moved.
+    /// The undo record of this run's rename or move (the toast's Undo); nil when nothing moved. With `.notSaved`,
+    /// set only when `movedTo` is (the file is still where this run put it).
     public var undoRecordID: UUID?
 
     public init(outcome: ReanalysisOutcome, before: IndexedScreenshot? = nil, undoRecordID: UUID? = nil) {
@@ -178,8 +186,9 @@ extension ScreenshotProcessor {
     /// at the old path with no file (reviews of PR #41 and #42). So the write is conditional
     /// (`ScreenshotIndex.saveAnalyzedAgain`): one transaction that writes only if the row still has the path,
     /// fingerprint, title, mark and restored flag this step read. If not, nothing is written here and the whole step
-    /// runs again on the row as it is now, once (`attemptsLeft`); a second conflict refuses it as `.missing`. When
-    /// this run had already moved the file and it is still there, the row follows it first (`updatePath`), so it never
+    /// runs again on the row as it is now, once (`attemptsLeft`); a second conflict gives `.notSaved` (with where this
+    /// run put the file, if it moved it). When this run had already moved the file and it is still there, the row
+    /// follows it first (`updatePath(id:from:to:)`, only if the row still has the path this step read), so it never
     /// points at a path with no file.
     private func update(_ row: IndexedScreenshot, step: UpdateStep, attemptsLeft: Int) throws -> ReanalysisReport {
         let (analysis, hash, capturedAt, settings) = (step.analysis, step.hash, step.capturedAt, step.settings)
@@ -252,14 +261,11 @@ extension ScreenshotProcessor {
             if finalURL != url {
                 next.movedFrom = step.movedFrom ?? url
                 next.undoRecordID = undoRecordID
-                if FileManager.default.fileExists(atPath: finalURL.path),
-                   let current = try index.lookup(id: row.id), current.path == url.path {
-                    try index.updatePath(from: url.path, to: finalURL.path)
+                if FileManager.default.fileExists(atPath: finalURL.path) {
+                    try index.updatePath(id: row.id, from: url.path, to: finalURL.path)
                 }
             }
-            guard attemptsLeft > 1 else {
-                return ReanalysisReport(outcome: .refused(.missing), undoRecordID: next.undoRecordID)
-            }
+            guard attemptsLeft > 1 else { return Self.notSaved(at: finalURL, step: next) }
             return try updateFreshRow(row.id, step: next, attemptsLeft: attemptsLeft - 1)
         }
 
@@ -270,6 +276,18 @@ extension ScreenshotProcessor {
                                                   titleKept: titleKept, suggestedTitle: suggestedTitle),
                                 // An Undo of this run's move during the write step put the file back: nothing to undo.
                                 undoRecordID: renamed || moved ? undoRecordID : nil)
+    }
+
+    /// The last conflict's report: what this run did to the file. `finalURL` is where the last attempt left it. Moved
+    /// when an attempt moved it (`movedFrom`) and it is still at `finalURL` (an Undo of that move put it back: then
+    /// there is nothing to undo).
+    private static func notSaved(at finalURL: URL, step: UpdateStep) -> ReanalysisReport {
+        guard let start = step.movedFrom, finalURL != start, FileManager.default.fileExists(atPath: finalURL.path)
+        else { return ReanalysisReport(outcome: .notSaved(movedTo: nil, renamed: false, moved: false)) }
+        let renamed = finalURL.lastPathComponent != start.lastPathComponent
+        let moved = finalURL.deletingLastPathComponent().path != start.deletingLastPathComponent().path
+        return ReanalysisReport(outcome: .notSaved(movedTo: finalURL, renamed: renamed, moved: moved),
+                                undoRecordID: step.undoRecordID)
     }
 
     /// The row's note after a re-analysis: earlier parts, minus the ones this run makes stale, then this run's

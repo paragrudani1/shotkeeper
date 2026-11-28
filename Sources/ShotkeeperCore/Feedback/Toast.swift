@@ -38,6 +38,7 @@ public struct RenamedToast: Equatable, Sendable {
     /// in Receipts".
     public var label: String {
         if let analyzedAgain {
+            if analyzedAgain.notSaved { return "Analysis not saved" }
             return analyzedAgain.movedInto.map { "Analyzed again, now in \($0)" } ?? "Analyzed again"
         }
         return sortedInto.isEmpty ? (renamed ? "Renamed" : "Moved") : "Sorted into \(sortedInto.joined(separator: " › "))"
@@ -94,9 +95,14 @@ public struct AnalyzedAgainToast: Equatable, Sendable {
     public var kept: String?
     /// The model's title when the user's name was kept (Use This Name).
     public var suggestedTitle: String?
+    /// The analysis was not saved, but this run renamed or moved the file (`.notSaved`): "Analysis not saved", with
+    /// why in `kept` and Undo.
+    public var notSaved: Bool
 
-    public init(rowID: Int64, movedInto: String? = nil, kept: String? = nil, suggestedTitle: String? = nil) {
+    public init(rowID: Int64, movedInto: String? = nil, kept: String? = nil, suggestedTitle: String? = nil,
+                notSaved: Bool = false) {
         self.rowID = rowID
+        self.notSaved = notSaved
         self.movedInto = movedInto
         self.kept = kept
         self.suggestedTitle = suggestedTitle
@@ -121,6 +127,21 @@ extension ToastContent {
             return .error(ErrorToast(.notAnalyzed, UserFacingProblem(message: String(reason.dropLast(reason.hasSuffix(".") ? 1 : 0)))))
         case .skipped(.awaitingConsent):
             return .error(ErrorToast(.analyzeAgainDropped, UserFacingProblem(message: "the destination changed")))
+        case .notSaved(let movedTo, let renamed, let moved):
+            // The file is still there (review of PR #45): never "no longer there". Moved by this run: the rename
+            // toast with Undo, labelled "Analysis not saved"; else an error toast that says nothing changed.
+            guard let movedTo, renamed || moved else {
+                return .error(ErrorToast(.notSaved, UserFacingProblem(
+                    message: "the screenshot changed while it was analyzed. Nothing was updated")))
+            }
+            let original = report.before.map { URL(fileURLWithPath: $0.path) } ?? movedTo
+            let place = SearchStatusLine.notSavedPlace(movedTo, renamed: renamed, moved: moved)
+            return .renamed(RenamedToast(
+                originalURL: original, currentURL: movedTo, undoRecordIDs: report.undoRecordID.map { [$0] } ?? [],
+                renamed: renamed,
+                analyzedAgain: AnalyzedAgainToast(rowID: rowID, kept: "The screenshot changed while it was analyzed. "
+                                                      + "\(place), but its description and tags were not updated.",
+                                                  notSaved: true)))
         case .updated(let finalURL, let renamed, let moved, let kept, let suggestion):
             let original = report.before.map { URL(fileURLWithPath: $0.path) } ?? finalURL
             let movedInto = moved ? finalURL.deletingLastPathComponent().lastPathComponent : nil
@@ -299,6 +320,8 @@ public struct ErrorToast: Equatable, Sendable {
         case notAnalyzed
         /// Analyze Again's request was dropped: "The destination changed. Analyze again." (spec copy).
         case analyzeAgainDropped
+        /// Analyze Again's result was not saved and the file was not moved: "Not saved: …".
+        case notSaved
     }
 
     public var action: Action
@@ -318,6 +341,7 @@ public struct ErrorToast: Equatable, Sendable {
         case .analyzeAgain: return "Could not analyze again: \(problem.message). The screenshot is unchanged."
         case .notAnalyzed: return "Not analyzed: \(problem.message)."
         case .analyzeAgainDropped: return "The destination changed. Analyze again."
+        case .notSaved: return "Not saved: \(problem.message). Analyze again to try once more."
         }
     }
     /// "Fix Settings…" when the fix is in Settings, else nil.

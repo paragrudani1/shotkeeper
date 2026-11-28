@@ -72,6 +72,27 @@ final class ScreenshotIndexTests: XCTestCase {
         XCTAssertEqual(try index.lookup(byPath: "/b.png")?.title, "Fresh")
     }
 
+    /// Analyze Again's row-follows-its-move write (review of PR #45): only the row with that id, only while it still
+    /// has the old path, in one transaction.
+    func testUpdatePathByIDMovesOnlyThatRowAndOnlyFromThatPath() throws {
+        let index = try ScreenshotIndex.inMemory()
+        let a = try index.save(entry("/a.png", title: "Alpha"))
+        let other = try index.save(entry("/other.png", title: "Other"))
+        try index.save(entry("/b.png", title: "Stale"))
+
+        XCTAssertFalse(try index.updatePath(id: a, from: "/moved-meanwhile.png", to: "/b.png"),
+                       "another action moved the row: nothing is written")
+        XCTAssertFalse(try index.updatePath(id: other, from: "/a.png", to: "/b.png"), "another row's path")
+        XCTAssertEqual(try index.lookup(byPath: "/b.png")?.title, "Stale", "the stale row is kept when nothing moves")
+        XCTAssertEqual(try index.lookup(id: a)?.path, "/a.png")
+
+        XCTAssertTrue(try index.updatePath(id: a, from: "/a.png", to: "/b.png"))
+        XCTAssertEqual(try index.lookup(id: a)?.path, "/b.png")
+        XCTAssertEqual(try index.lookup(byPath: "/b.png")?.title, "Alpha", "a stale row at the new path is replaced")
+        XCTAssertEqual(try index.stats().count, 2)
+        XCTAssertFalse(try index.updatePath(id: 9_999, from: "/b.png", to: "/c.png"), "no such row")
+    }
+
     func testRecentAndStats() throws {
         let index = try ScreenshotIndex.inMemory()
         try index.save(entry("/old.png", minutes: 0, tokens: 100))

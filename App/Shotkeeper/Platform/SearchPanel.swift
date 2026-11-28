@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import Quartz
 import ShotkeeperCore
 import SwiftUI
@@ -227,7 +228,7 @@ final class SearchPanelController {
         rememberFrontApp()
         positionOnActiveScreen()
         model.setOrganizedFolder(organizedFolder())
-        model.setAnalyzeAgainAvailability(resultActions.analyzeAgainAvailability())
+        followAnalyzeAgainAvailability()
         model.refresh()
         model.reloadSources()  // the source list is loaded each time the panel opens (wave 1 spec)
         panel.makeKeyAndOrderFront(nil)
@@ -243,13 +244,38 @@ final class SearchPanelController {
         if !panel.isVisible {
             positionOnActiveScreen()
             model.setOrganizedFolder(organizedFolder())
-            model.setAnalyzeAgainAvailability(resultActions.analyzeAgainAvailability())
+            followAnalyzeAgainAvailability()
             model.reloadSources()
         }
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
         model.requestFocus()
         watchIndexChanges()
+    }
+
+    /// Whether `followAnalyzeAgainAvailability` is waiting for a change.
+    private var followsAvailability = false
+
+    /// Sets the ✦ state from `resultActions.analyzeAgainAvailability()` and, while the panel is shown, sets it again
+    /// whenever what it reads changes. In the app that closure reads the coordinator's observable `settings` and
+    /// `readiness`, so after Fix Settings… the ✦ tooltip follows without closing the panel (review of PR #45). The
+    /// value is applied outside the tracking block, so the panel's own model is not observed.
+    private func followAnalyzeAgainAvailability() {
+        guard !followsAvailability else {
+            model.setAnalyzeAgainAvailability(resultActions.analyzeAgainAvailability())
+            return
+        }
+        followsAvailability = true
+        let availability = withObservationTracking {
+            resultActions.analyzeAgainAvailability()
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.followsAvailability = false
+                if self.panel.isVisible { self.followAnalyzeAgainAvailability() }
+            }
+        }
+        model.setAnalyzeAgainAvailability(availability)
     }
 
     /// Subscribes while the panel is shown (cancelled on dismiss, which ends the subscription). Changes of listed rows

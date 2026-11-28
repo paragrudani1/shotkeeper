@@ -318,6 +318,33 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
+    /// `updatePath(from:to:)` for row `id` only, and only while that row still has `oldPath`: the check and the
+    /// update are one transaction. Analyze Again uses it when its write conflicts after it moved the file, so the row
+    /// follows the file without a lookup-then-update gap in which another action could move the row (review of
+    /// PR #45). Returns false, writing nothing, when the row is gone or has another path.
+    @discardableResult
+    public func updatePath(id: Int64, from oldPath: String, to newPath: String) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            let updated = try db.transaction {
+                var found = false
+                try db.query("SELECT 1 FROM screenshots WHERE id = ? AND path = ? LIMIT 1",
+                             [.int(id), .text(oldPath)]) { _ in found = true }
+                guard found else { return false }
+                if oldPath == newPath { return true }
+                try db.query("DELETE FROM screenshots WHERE path = ? AND id != ? RETURNING id",
+                             [.text(newPath), .int(id)]) {
+                    changes.append(IndexChange(.removed, id: $0.int64(0), path: newPath))
+                }
+                try db.run("UPDATE screenshots SET path = ? WHERE id = ?", [.text(newPath), .int(id)])
+                changes.append(IndexChange(.updated, id: id, path: newPath))
+                return true
+            }
+            publish(changes)
+            return updated
+        }
+    }
+
     /// The row with this id, wherever its file is now (ids are stable across renames and moves).
     public func lookup(id: Int64) throws -> IndexedScreenshot? {
         try select("WHERE id = ? LIMIT 1", [.int(id)]).first

@@ -12,6 +12,8 @@ protocol AnalyzeAgainHost: AnyObject {
     var queue: ProcessingQueue? { get }
     /// The row was enqueued: it shows "Waiting to analyze…" until the queue's states and the result arrive.
     func analyzeAgainEnqueued(_ rowID: Int64)
+    /// The queue ignored it: the same job was still finishing there (`AnalyzeAgainTracker.notEnqueued`).
+    func analyzeAgainNotEnqueued(_ rowID: Int64)
 }
 
 /// Fix a title from the search window (wave 2 tickets 07–09). Edit name and Use This Name rename through
@@ -75,7 +77,23 @@ extension FileActions {
             return BackendGate.consentReason
         }
         host.analyzeAgainEnqueued(rowID)
-        Task { await queue.enqueue(.reanalyze(rowID: rowID), atFront: true, userRequest: request) }
+        Task { [weak host] in
+            // A press right after a result, while the queue still holds the finished job, is ignored there (review
+            // of PR #45): take it back instead of reporting the job as stopped.
+            let accepted = await queue.enqueue(.reanalyze(rowID: rowID), atFront: true, userRequest: request)
+            if !accepted { host?.analyzeAgainNotEnqueued(rowID) }
+        }
         return nil
+    }
+
+    /// "Undo" on the search panel's not-saved line: puts back the rename or move of an Analyze Again whose analysis
+    /// was not saved, with its undo record (the index row follows, `ScreenshotProcessor.undo(id:)`). Returns where
+    /// the file is now; then the menu's Undo history follows.
+    func undoFromSearch(recordID: UUID) throws -> URL {
+        guard let processor else { throw Self.indexNotOpen }
+        defer { host?.refreshHistory() }
+        let record = try processor.undo(id: recordID)
+        host?.clearMessageAfterSuccess()
+        return URL(fileURLWithPath: record.from)
     }
 }

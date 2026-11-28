@@ -277,6 +277,70 @@ final class SearchAnalyzeAgainTests: XCTestCase {
         XCTAssertEqual(state.statusLine?.text, "The destination changed. Analyze again.")
     }
 
+    // MARK: Not saved (review of PR #45: was "this file is no longer there" for a file that is there)
+
+    func testNotSavedWithoutAMoveSaysNothingWasUpdated() {
+        var state = loaded()
+        let feedback = state.finishAnalyzeAgain(rowID: 2, report(.notSaved(movedTo: nil, renamed: false, moved: false)))
+        XCTAssertEqual(state.statusLine?.text, "Not saved: the screenshot changed while it was analyzed. Nothing was "
+                       + "updated. Analyze again to try once more.")
+        XCTAssertNil(state.statusLine?.button)
+        XCTAssertEqual(state.statusLine?.tone, .warning)
+        XCTAssertFalse(state.statusLine?.text.contains("no longer there") ?? true)
+        XCTAssertEqual(feedback, AnalyzeAgainFeedback(announcement: state.statusLine!.text, turnsOver: false))
+        XCTAssertEqual(state.items[1].path, "\(folder)/Settings window dialog.png", "the row is where it was")
+    }
+
+    func testNotSavedAfterARenameSaysWhereTheFileIsAndOffersUndo() throws {
+        var state = loaded()
+        let record = UUID()
+        let moved = url("\(folder)/Receipts/Settings Dialog.png")
+        _ = state.finishAnalyzeAgain(rowID: 2, .finished(ReanalysisReport(
+            outcome: .notSaved(movedTo: moved, renamed: true, moved: true),
+            before: row("Settings window dialog", id: 2), undoRecordID: record)))
+        XCTAssertEqual(state.statusLine?.text, "Not saved: the screenshot changed while it was analyzed. It was renamed "
+                       + "to “Settings Dialog” and moved to Receipts, but its description and tags were not updated.")
+        XCTAssertEqual(state.statusLine?.button, SearchStatusLineButton(title: "Undo", action: .undo(record)))
+        XCTAssertEqual(state.items[1].path, moved.path, "the row shows the file where it is")
+        XCTAssertEqual(state.items[1].title, "Settings Dialog")
+
+        XCTAssertEqual(SearchStatusLine.analyzeAgainNotSaved(movedTo: moved, renamed: true, moved: false,
+                                                             undoRecordID: nil).detail,
+                       "the screenshot changed while it was analyzed. It was renamed to “Settings Dialog”, but its "
+                       + "description and tags were not updated.")
+        XCTAssertEqual(SearchStatusLine.analyzeAgainNotSaved(movedTo: moved, renamed: false, moved: true,
+                                                             undoRecordID: nil).detail,
+                       "the screenshot changed while it was analyzed. It was moved to Receipts, but its description "
+                       + "and tags were not updated.")
+
+        // Undo: once, then the line says the file is back.
+        state.select(0)
+        XCTAssertNil(state.undoFromStatusLine(record), "only on the selected row's line")
+        state.select(1)
+        XCTAssertNil(state.undoFromStatusLine(UUID()), "only this line's record")
+        let undo = try XCTUnwrap(state.undoFromStatusLine(record))
+        XCTAssertEqual(undo, AnalyzeAgainUndo(rowID: 2, recordID: record))
+        XCTAssertNil(state.statusLine?.button, "the button goes at once")
+        XCTAssertNil(state.undoFromStatusLine(record), "a second click undoes nothing")
+        let back = url("\(folder)/Settings window dialog.png")
+        XCTAssertEqual(state.finishUndoFromStatusLine(undo, restoredTo: back),
+                       "Undone. The file is back as “Settings window dialog”.")
+        XCTAssertEqual(state.items[1].path, back.path)
+        XCTAssertEqual(state.items[1].title, "Settings window dialog")
+    }
+
+    func testAFailedUndoFromANotSavedLineSaysWhy() throws {
+        var state = loaded()
+        let record = UUID()
+        _ = state.finishAnalyzeAgain(rowID: 2, .finished(ReanalysisReport(
+            outcome: .notSaved(movedTo: url("\(folder)/Settings Dialog.png"), renamed: true, moved: false),
+            undoRecordID: record)))
+        let undo = try XCTUnwrap(state.undoFromStatusLine(record))
+        XCTAssertEqual(state.finishUndoFromStatusLine(undo, failed: UserFacingProblem(message: "the old name is taken")),
+                       "Could not undo: the old name is taken.")
+        XCTAssertEqual(state.statusLine?.tone, .error)
+    }
+
     /// A result's line belongs to its row: it comes back when the user returns, and goes when the panel hides.
     func testTheResultLineStaysWithItsRow() {
         var state = loaded()
@@ -358,6 +422,39 @@ final class SearchAnalyzeAgainTests: XCTestCase {
         XCTAssertEqual(tracker.update([.reanalyze(rowID: 2): .running]), [:], "a stale update after the result")
         XCTAssertEqual(tracker.jobs, [:])
         XCTAssertEqual(tracker.update([:]), [:], "gone: nothing failed")
+    }
+
+    /// A press right after a result, before the queue dropped the finished job (review of PR #45). The queue lists
+    /// the finished job a little longer; that is not the new job, and its drop is not a failure.
+    func testAPressRightAfterAResultIsNotReportedAsStopped() {
+        var tracker = AnalyzeAgainTracker()
+        tracker.enqueued(2)
+        _ = tracker.update([.reanalyze(rowID: 2): .running])
+        tracker.finished(2)
+
+        // The queue took the press (the finished job was already gone there): its drop comes first, then the new job.
+        tracker.enqueued(2)
+        XCTAssertEqual(tracker.update([.reanalyze(rowID: 2): .running]), [:], "the finished job, still listed")
+        XCTAssertEqual(tracker.jobs, [2: .queued], "the new job waits; the stale state is not it")
+        XCTAssertEqual(tracker.update([:]), [:], "the finished job's drop does not end the new one")
+        XCTAssertEqual(tracker.update([.reanalyze(rowID: 2): .queued]), [:])
+        XCTAssertEqual(tracker.update([.reanalyze(rowID: 2): .running]), [:])
+        XCTAssertEqual(tracker.jobs, [2: .running], "the new job's states count again")
+        tracker.finished(2)
+
+        // The queue ignored the press (the finished job was still running there): taken back, nothing failed.
+        tracker.enqueued(2)
+        XCTAssertEqual(tracker.update([.reanalyze(rowID: 2): .running]), [:])
+        tracker.notEnqueued(2)
+        XCTAssertEqual(tracker.jobs, [:])
+        XCTAssertEqual(tracker.update([:]), [:], "no \"stopped before it finished\"")
+        XCTAssertEqual(tracker.jobs, [:])
+
+        // `notEnqueued` after the queue already listed the job (it was taken after all) changes nothing.
+        tracker.enqueued(3)
+        _ = tracker.update([.reanalyze(rowID: 3): .queued])
+        tracker.notEnqueued(3)
+        XCTAssertEqual(tracker.jobs, [3: .queued])
     }
 
     func testAJobThatLeavesTheQueueWithoutAResultFailedWithItsLastProblem() {

@@ -53,7 +53,7 @@ At launch, re-enqueue `index.entries(withStatus: .pending)` and `.failed` if you
 | Part | File | Owns |
 |---|---|---|
 | `FolderCapture` (`coordinator.capture`) | `App/Shotkeeper/Coordinator/FolderCapture.swift` | Folder watcher, `ScreenshotDetector`, re-queue of `pending` rows, Process Existing (a `UserUploadRequest` from `coordinator.userUploadRequests`). |
-| `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast()` (the menu's Undo: `undoLastAction()`, a whole sort or one record), `undo(ids:)`, `rename(_:to:)` through `ScreenshotProcessor`. `FileActions+Retitle.swift` (wave 2 tickets 07, 08): `renameFromSearch(rowID:to:)` (Edit name) and `useSuggestedName(rowID:title:)` (Use This Name), both `ScreenshotProcessor.rename(rowID:to:asSuggestedTitle:)` off the main actor, then the menu's Undo; `useSuggestedName(_ toast:)` for the hidden-panel toast; `analyzeAgain(rowID:) -> String?` (issues `UserUploadRequests.request(forSelectedIn:madeIn:)` only when ready and allowed now, enqueues `.reanalyze` at the front; nil = queued, else the reason), through `AnalyzeAgainHost` (the coordinator). |
+| `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast()` (the menu's Undo: `undoLastAction()`, a whole sort or one record), `undo(ids:)`, `rename(_:to:)` through `ScreenshotProcessor`. `FileActions+Retitle.swift` (wave 2 tickets 07, 08): `renameFromSearch(rowID:to:)` (Edit name) and `useSuggestedName(rowID:title:)` (Use This Name), both `ScreenshotProcessor.rename(rowID:to:asSuggestedTitle:)` off the main actor, then the menu's Undo; `useSuggestedName(_ toast:)` for the hidden-panel toast; `analyzeAgain(rowID:) -> String?` (issues `UserUploadRequests.request(forSelectedIn:madeIn:)` only when ready and allowed now, enqueues `.reanalyze` at the front; nil = queued, else the reason; an enqueue the queue ignored is taken back), through `AnalyzeAgainHost` (the coordinator); `undoFromSearch(recordID:) -> URL` (the not-saved line's Undo). |
 | `SortExistingRun` (`coordinator.fileActions.sorting`) | `App/Shotkeeper/Coordinator/FileActions+Subfolders.swift` | "Sort Existing Screenshots…" (observable): `count(settings:folderName:)` (plan off the main actor, `showsSpinner` after 0.3 s, then `question` for the sheet alert), `start(_:)` (sort off the main actor, `phase`/`progress`, then the toast and last message), `stop()` (cancels the task; "Stop" and "Stop Sorting"). |
 | `ExistingTextReading` (`coordinator.existingText`) | `App/Shotkeeper/Coordinator/ExistingTextReading.swift` | "Read Text in Existing Screenshots…" / "Stop Reading Text" over core `ReadExistingText`: `progress`, `countToRead`, `start()`, `stop()` (hands the put-back ids to `onRowsPutBack`, wired to the search panel), `resume()` (in `startServices()`, before the runner starts). |
 | `textRunner` (private) | `App/Shotkeeper/Coordinator/AppCoordinator.swift` | `TextRecognitionRunner` with `VisionTextRecognizer`: `start()` in `startServices()`, `stop()` in `stopServices()`; `readTextNow(id:)` (ticket 07) calls `readNow(id:)` for the search panel. |
@@ -119,8 +119,10 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `saveAnalyzedAgain(_:ifUnchangedSince:) -> Bool` (ticket 08): Analyze Again's conditional write. Writes the
     analysis columns (`analyzedAgainColumns`; `text_status = pending` and a cleared `text_status_before_run` only when
     the hash changed) and the path, in one transaction, only if the row still has the path, hash, title,
-    `title_source` and `restored_by_undo` it was read with and is `done`. Never writes the text columns, the mark or the
+    `title_source` and `restored_by_undo` it was read with and is `done`. Never writes recognized text, the mark or the
     restored flag.
+    `updatePath(id:from:to:) -> Bool` (review of PR #45): `updatePath` for that row only, only while it still has
+    `from`, in one transaction (Analyze Again's row following its own move after a conflict).
     `pendingTextRow(id:)`: the row while it is `pending`, else nil.
     Search matches recognized text too (AND over all FTS columns) at the lowest weight: `ScreenshotIndex.ftsColumns`
     holds the FTS columns and their bm25 weights (title 10, tags 6, description 3, key_text 1, source 2,
@@ -175,7 +177,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `recognizedBy` (e.g. `vision-r3-accurate-h1/96-lc0`). `current` is the measured `.accurate`, 1/32, language
     correction off (`vision-r3-accurate-h1/32-lc0`; `docs/research/vision-ocr-settings.md`).
 - **Queue/**
-  - `ProcessingQueue` (actor): `enqueue(_:atFront:userRequest:)`, `pause(until:)`, `resume()`, `setRequestsPerMinute(_:)`,
+  - `ProcessingQueue` (actor): `enqueue(_:atFront:userRequest:) -> Bool` (discardable; false when the same job is
+    running, so the call was ignored), `pause(until:)`, `resume()`, `setRequestsPerMinute(_:)`,
     `statusUpdates()`, `status`, `jobStateUpdates()`, `jobStates`, `waitUntilIdle()`, `succeededCount`, `failedCount`,
     `lastFailure` (`.process` jobs only).
   - `QueueJob`: `.process(URL)` or `.reanalyze(rowID:)`. A job equal to one queued or running (same kind and key) is
@@ -221,7 +224,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       `done`, note gains "analyzed again", `textStatus = .pending` only when the content hash changed), today's
       rename and move rules, undo record, Finder, then one conditional `saveAnalyzedAgain` (a sort, Undo, Edit name,
       Use This Name or `process` that changed the row meanwhile makes the step run again on the row as it is now, once;
-      a text read or a Stop of "Read Text in Existing Screenshots…" is never written over). `TitleKeptReason`: `.restoredByUndo` (index
+      a text read or a Stop of "Read Text in Existing Screenshots…" is never written over). A second conflict gives
+      `.notSaved(movedTo:renamed:moved:)`: nothing of the analysis written; `movedTo` (with the report's
+      `undoRecordID`) when this run renamed or moved the file and it is still there, else nil. `TitleKeptReason`: `.restoredByUndo` (index
       only, checked first), `.yourName` (with `suggestedTitle`, not stored; pass it to
       `rename(_:to:asSuggestedTitle: true)`), `.renameOff`, `.lowConfidence`, `.unusable`, `.renameFailed`. The kept
       reasons other than `.renameOff` keep the row's old title. `titleKept == nil && !renamed` = "the title is the
@@ -253,8 +258,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `RestoredToast(restored:failedCount:)` says "Moved back" for records of one sort batch (`fromSort`) or when no undone record changed a name.
     `ToastContent.showsWhenRenameToastsAreOff`: errors, a sort's toasts and Analyze Again's show even with rename toasts off.
     `ToastContent.analyzedAgain(rowID:_:time:now:)` (ticket 08, design §7): `RenamedToast.analyzedAgain`
-    (`AnalyzedAgainToast`: `movedInto`, `kept`, `suggestedTitle`; `canEditName`, `useSuggestedNameTitle`) or an
-    `ErrorToast` `.analyzeAgain` / `.notAnalyzed` / `.analyzeAgainDropped`. `BatchToast.kind`
+    (`AnalyzedAgainToast`: `movedInto`, `kept`, `suggestedTitle`, `notSaved` ("Analysis not saved" with Undo);
+    `canEditName`, `useSuggestedNameTitle`) or an `ErrorToast` `.analyzeAgain` / `.notAnalyzed` /
+    `.analyzeAgainDropped` / `.notSaved`. `BatchToast.kind`
     `.renamed` / `.sorted` ("Sorted 180 screenshots", `failedCount`, `stoppedLeft`, `undoHelp`). `RenamedToast.sortedInto` gives the label "Sorted into Chats › Slack"
     (else "Renamed" / "Moved") and `accessibilityLabel` ("Renamed and sorted into Receipts: <name>."). `ToastCountdown`: 4 s, `pause(at:)`/`resume(at:)`, `fraction(at:)`.
   - `RecentItems.make(from:)` (last 5 `done`, newest first) → `RecentItem` with `accessibilityLabel(now:time:)`.
@@ -315,7 +321,7 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     row (status line + `takeAnnouncement()`). Status line: `statusLines` by row id, `statusLine` for the selection,
     `SearchStatusLine` (`symbol`, `tone`, `lead`, `detail`, `button`, `clearsWhenLeft`, `struckTitle`,
     `detailOnOwnLine`, `showsSpinner`, `text`; factories per state; `SearchStatusLineAction` `.useSuggestedName(title)`,
-    `.fixSettings`). Row indicator: `activity(for:) -> SearchRowActivity?` (`.renaming`,
+    `.fixSettings`, `.undo(recordID)`). Row indicator: `activity(for:) -> SearchRowActivity?` (`.renaming`,
     `.waitingToAnalyze(held:)`, `.analyzing`), `rowAccessibilityLabel(_:now:)`.
   - Analyze Again (wave 2 ticket 08, `Search/AnalyzeAgain.swift`): `AnalyzeAgainAvailability(settings:readiness:)`
     (`.available(AnalyzeAgainDestination)` / `.unavailable(reason:)`, UI only) in
@@ -325,8 +331,10 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `setAnalyzeAgainJobs(_:) -> String?` (queue states: "Waiting to analyze…", "Analyzing…", held, and the selected
     row's announcement); `finishAnalyzeAgain(rowID:_: AnalyzeAgainResult) -> AnalyzeAgainFeedback` (the outcome's
     line, the turn-over, the announcement); `isAnalyzing(_:)`. Use This Name's own route:
-    `useSuggestedName(_:) -> SuggestedNameCommit?`, `finishUseSuggestedName(_:renamed:)` / `(_:failed:)`.
-    `AnalyzeAgainTracker` (the coordinator's): `enqueued`, `attemptFailed`, `finished`, `update(_ states:) -> [rowID:
+    `useSuggestedName(_:) -> SuggestedNameCommit?`, `finishUseSuggestedName(_:renamed:)` / `(_:failed:)`. The
+    not-saved line's Undo: `undoFromStatusLine(_:) -> AnalyzeAgainUndo?`, `finishUndoFromStatusLine(_:restoredTo:)` /
+    `(_:failed:)`.
+    `AnalyzeAgainTracker` (the coordinator's): `enqueued`, `notEnqueued` (the queue ignored it), `attemptFailed`, `finished`, `update(_ states:) -> [rowID:
     problem]` (a job that left the queue without a result failed with its last attempt's problem). Folder line: `organizedFolder`,
     `SearchResultItem.metadata(time:organizedFolder:)` (`SearchMetadataRow.help`, `accessibilityLabel`).
     `SearchKeyMap`: ⌘E (`.editName`), ⇧⌘E (`.analyzeAgain`, ticket 08).

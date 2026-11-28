@@ -95,4 +95,7 @@ public enum SearchStatusLineAction: Hashable, Sendable {
     case useSuggestedName(String)
     /// "Fix Settings…": open Settings › Model (the backend's problem, or the consent question until ticket 09).
     case fixSettings
+    /// "Undo": put back the rename or move of an Analyze Again whose analysis was not saved (`.notSaved`), through
+    /// its undo record (`undoFromStatusLine`).
+    case undo(UUID)
 }

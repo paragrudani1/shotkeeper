@@ -881,6 +881,67 @@ final class ReanalyzeTests: XCTestCase {
         XCTAssertEqual(after.description, "A November invoice")
     }
 
+    /// A processor whose Finder metadata writer gives the row a new title before every write: each write step
+    /// conflicts, so the retry conflicts too.
+    private func processorThatAlwaysConflicts(_ analysis: ScreenshotAnalysis, rowID: Int64) -> ScreenshotProcessor {
+        let index = self.index!
+        let count = Locked(0)
+        let hook = Locked<(@Sendable () -> Void)?>(nil)
+        hook.set {
+            let n = count.mutate { value -> Int in value += 1; return value }
+            guard let current = try? index.lookup(id: rowID) else { return }
+            _ = try? index.recordTitle(path: current.path, title: "Changed \(n)", source: .model, note: nil)
+        }
+        let hooked = HookedMetadataWriter(writer) { hook.get?() }
+        let settings = self.settings!
+        let later = self.later
+        return ScreenshotProcessor(analyzer: StubAnalyzer(analysis), imagePreparer: PassthroughImagePreparer(),
+                                   metadataWriter: hooked, index: index, undoLog: undoLog,
+                                   settings: { settings.get }, now: { later })
+    }
+
+    /// Review of PR #45: a second conflict after this run renamed the file is not "no longer there". The report
+    /// says where the file is, the row follows it, and the run's undo record puts it back.
+    func testASecondConflictAfterARenameIsNotSavedAndCanBeUndone() async throws {
+        let row = try await indexedScreenshot()
+        let before = URL(fileURLWithPath: row.path).standardizedFileURL
+        let p = processorThatAlwaysConflicts(newAnalysis(), rowID: row.id)
+
+        let report = try await p.reanalyzeWithReport(rowID: row.id)
+
+        let renamed = desktop("Acme Invoice For November.png")
+        XCTAssertEqual(report.outcome, .notSaved(movedTo: renamed, renamed: true, moved: false))
+        let record = try XCTUnwrap(undoLog.records().last)
+        XCTAssertEqual(report.undoRecordID, record.id)
+        XCTAssertEqual(record.from, before.path)
+        XCTAssertEqual(report.before?.path, row.path)
+        try assertIndexMatchesDisk([renamed.path])
+        let after = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertEqual(after.path, renamed.path, "the row follows the file")
+        XCTAssertNotEqual(after.description, "A November invoice", "the analysis is not written")
+        XCTAssertTrue(after.title?.hasPrefix("Changed") ?? false, "the other action's title stays")
+
+        _ = try p.undo(id: try XCTUnwrap(report.undoRecordID))
+        try assertIndexMatchesDisk([before.path])
+        XCTAssertEqual(try index.lookup(id: row.id)?.path, before.path)
+    }
+
+    /// A second conflict when this run did not move the file: not saved, nothing to undo, the file where it was.
+    func testASecondConflictWithoutAMoveIsNotSavedWithNothingToUndo() async throws {
+        let row = try await indexedScreenshot()
+        settings.mutate { $0.renameEnabled = false }
+        let records = try undoLog.records().count
+        let p = processorThatAlwaysConflicts(newAnalysis(), rowID: row.id)
+
+        let report = try await p.reanalyzeWithReport(rowID: row.id)
+
+        XCTAssertEqual(report.outcome, .notSaved(movedTo: nil, renamed: false, moved: false))
+        XCTAssertNil(report.undoRecordID)
+        XCTAssertEqual(try undoLog.records().count, records)
+        try assertIndexMatchesDisk([row.path])
+        XCTAssertNotEqual(try index.lookup(id: row.id)?.description, "A November invoice")
+    }
+
     /// The report carries the row as it was and the undo record of the rename (the toast's "was:" and Undo).
     func testTheReportCarriesTheRowBeforeAndTheUndoRecord() async throws {
         let row = try await indexedScreenshot()

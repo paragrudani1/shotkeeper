@@ -115,11 +115,23 @@ public struct AnalyzeAgainTracker: Equatable, Sendable {
     public init() {}
 
     /// The press was enqueued: the row shows "Waiting to analyze…" at once.
+    ///
+    /// A press right after a result, before the queue dropped the finished job, keeps ignoring that job's queue
+    /// updates until one no longer lists it (review of PR #45). The queue publishes the drop before it lists a new job
+    /// for the row, so the new job's states count from then on. If the queue ignored the press (the finished job was
+    /// still running there), `notEnqueued(_:)` takes it back.
     public mutating func enqueued(_ rowID: Int64) {
         jobs[rowID] = .queued
         notSeenYet.insert(rowID)
-        finishedNotGone.remove(rowID)
         lastProblem[rowID] = nil
+    }
+
+    /// The queue ignored the press (`ProcessingQueue.enqueue` returned false: the same job was still running, just
+    /// finishing). Nothing was queued and nothing failed: the row goes back to no job, without a failure line.
+    public mutating func notEnqueued(_ rowID: Int64) {
+        guard notSeenYet.contains(rowID) else { return }
+        jobs[rowID] = nil
+        notSeenYet.remove(rowID)
     }
 
     /// An attempt threw; the queue may retry it. Kept as the reason if the job then leaves the queue.
@@ -210,6 +222,9 @@ extension SearchStatusLine {
                                     detail: refusal.reason(time: time, now: now))
         case .skipped(.awaitingConsent):
             return analyzeAgainDropped
+        case .notSaved(let movedTo, let renamed, let moved):
+            return analyzeAgainNotSaved(movedTo: movedTo, renamed: renamed, moved: moved,
+                                        undoRecordID: report.undoRecordID)
         case .updated(let finalURL, let renamed, let moved, let kept, let suggestion):
             let place = moved ? ", now in \(finalURL.deletingLastPathComponent().lastPathComponent)" : ""
             if renamed && kept == nil {
@@ -239,6 +254,45 @@ extension SearchStatusLine {
                                         detail: "The title is the same as before. Description and tags are updated.")
             }
         }
+    }
+
+    /// The analysis was not saved: the row changed twice while it was written (`.notSaved`, review of PR #45). New
+    /// copy in design §5.3's form ("Not analyzed: …"): the file is there, so it does not say it is gone. When this
+    /// run renamed or moved it, the line says where it is now and offers Undo with the run's undo record.
+    public static func analyzeAgainNotSaved(movedTo: URL?, renamed: Bool, moved: Bool,
+                                            undoRecordID: UUID?) -> SearchStatusLine {
+        let changed = "the screenshot changed while it was analyzed."
+        guard let movedTo, renamed || moved else {
+            return SearchStatusLine(symbol: "exclamationmark.triangle.fill", tone: .warning, lead: "Not saved:",
+                                    detail: "\(changed) Nothing was updated. Analyze again to try once more.")
+        }
+        return SearchStatusLine(symbol: "exclamationmark.triangle.fill", tone: .warning, lead: "Not saved:",
+                                detail: "\(changed) \(notSavedPlace(movedTo, renamed: renamed, moved: moved)), but its "
+                                    + "description and tags were not updated.",
+                                button: undoRecordID.map { SearchStatusLineButton(title: "Undo", action: .undo($0)) })
+    }
+
+    /// "It was renamed to “Acme Invoice”", "It was moved to Receipts", "It was renamed to “…” and moved to Receipts".
+    static func notSavedPlace(_ url: URL, renamed: Bool, moved: Bool) -> String {
+        let stem = url.deletingPathExtension().lastPathComponent
+        let folder = url.deletingLastPathComponent().lastPathComponent
+        switch (renamed, moved) {
+        case (true, true): return "It was renamed to “\(stem)” and moved to \(folder)"
+        case (true, false): return "It was renamed to “\(stem)”"
+        default: return "It was moved to \(folder)"
+        }
+    }
+
+    /// After the not-saved line's Undo: the file is back.
+    public static func analyzeAgainUndone(to url: URL) -> SearchStatusLine {
+        SearchStatusLine(symbol: "arrow.uturn.backward", tone: .secondary, lead: "Undone.",
+                         detail: "The file is back as “\(url.deletingPathExtension().lastPathComponent)”.")
+    }
+
+    /// The not-saved line's Undo failed: "Could not undo: <readable message>."
+    public static func analyzeAgainUndoFailed(_ problem: UserFacingProblem) -> SearchStatusLine {
+        SearchStatusLine(symbol: "exclamationmark.octagon.fill", tone: .error, lead: "Could not undo:",
+                         detail: sentenceEnd(problem.message))
     }
 
     /// `text` with a full stop at the end.
@@ -296,6 +350,13 @@ extension ReanalysisRefusal {
 public struct SuggestedNameCommit: Equatable, Sendable {
     public var rowID: Int64
     public var title: String
+}
+
+/// "Undo" on a not-saved line: put back row `rowID`'s file with undo record `recordID`
+/// (`ScreenshotProcessor.undo(id:)`).
+public struct AnalyzeAgainUndo: Equatable, Sendable {
+    public var rowID: Int64
+    public var recordID: UUID
 }
 
 extension SearchWindowState {
@@ -381,6 +442,12 @@ extension SearchWindowState {
             line = .analyzeAgainFailed(problem)
         case .finished(let report):
             line = .analyzedAgain(report, time: time, now: now)
+            if case .notSaved(let movedTo?, _, _) = report.outcome,
+               let index = items.firstIndex(where: { $0.id == rowID }) {
+                // Not saved, but the file has its new name or folder: the row shows it there (and Undo finds it).
+                items[index].path = movedTo.path
+                items[index].title = movedTo.deletingPathExtension().lastPathComponent
+            }
             if case .updated(let finalURL, let renamed, _, let kept, let suggestion) = report.outcome {
                 let stem = finalURL.deletingPathExtension().lastPathComponent
                 if let index = items.firstIndex(where: { $0.id == rowID }) {
@@ -402,6 +469,37 @@ extension SearchWindowState {
     /// The selected row's title is dimmed to 45% while it is analyzed (design §5.3).
     public func isAnalyzing(_ id: Int64) -> Bool {
         analyzeAgainJobs[id] == .running
+    }
+
+    // MARK: Undo on a not-saved line
+
+    /// "Undo" on the selected row's not-saved line: what to undo. Nil unless that line offers this Undo. The button
+    /// leaves the line at once, so a second click undoes nothing.
+    public mutating func undoFromStatusLine(_ recordID: UUID) -> AnalyzeAgainUndo? {
+        guard let selected, var line = statusLines[selected.id], line.button?.action == .undo(recordID) else { return nil }
+        line.button = nil
+        statusLines[selected.id] = line
+        return AnalyzeAgainUndo(rowID: selected.id, recordID: recordID)
+    }
+
+    /// The Undo put the file back at `url`: the row shows it there at once (the change feed's refresh brings the
+    /// rest). Returns what to announce.
+    public mutating func finishUndoFromStatusLine(_ undo: AnalyzeAgainUndo, restoredTo url: URL) -> String {
+        let url = url.standardizedFileURL
+        if let index = items.firstIndex(where: { $0.id == undo.rowID }) {
+            items[index].path = url.path
+            items[index].title = url.deletingPathExtension().lastPathComponent
+        }
+        let line = SearchStatusLine.analyzeAgainUndone(to: url)
+        statusLines[undo.rowID] = line
+        return line.text
+    }
+
+    /// The Undo failed (the file was moved or renamed since, or its old name is taken). Returns what to announce.
+    public mutating func finishUndoFromStatusLine(_ undo: AnalyzeAgainUndo, failed problem: UserFacingProblem) -> String {
+        let line = SearchStatusLine.analyzeAgainUndoFailed(problem)
+        statusLines[undo.rowID] = line
+        return line.text
     }
 
     // MARK: Use This Name

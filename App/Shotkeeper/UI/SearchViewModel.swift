@@ -337,6 +337,18 @@ final class SearchViewModel {
         return feedback
     }
 
+    func undoFromStatusLine(_ recordID: UUID) -> AnalyzeAgainUndo? {
+        state.undoFromStatusLine(recordID)
+    }
+
+    func finishUndoFromStatusLine(_ undo: AnalyzeAgainUndo, restoredTo url: URL) -> String {
+        state.finishUndoFromStatusLine(undo, restoredTo: url)
+    }
+
+    func finishUndoFromStatusLine(_ undo: AnalyzeAgainUndo, failed problem: UserFacingProblem) -> String {
+        state.finishUndoFromStatusLine(undo, failed: problem)
+    }
+
     func useSuggestedName(_ title: String) -> SuggestedNameCommit? {
         state.useSuggestedName(title)
     }
