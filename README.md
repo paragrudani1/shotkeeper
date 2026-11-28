@@ -224,7 +224,7 @@ Pushing a tag `vMAJOR.MINOR.PATCH` runs `.github/workflows/release.yml`: it buil
 it with the "Shotkeeper Release" certificate, and publishes `Shotkeeper-<version>.zip` and `appcast.xml` as the
 latest GitHub Release. `CHANGELOG.md` must have a `## <version> (<date>)` section first; it becomes the release
 notes. A run that fails before publishing leaves at most a draft release; delete that draft before re-running (the
-workflow refuses to start while a release or draft for the tag exists). Details:
+workflow stops before signing while a release or draft for the tag exists). Details:
 [docs/wiki/auto-update.md](docs/wiki/auto-update.md).
 
 ## Build from source

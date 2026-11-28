@@ -45,7 +45,8 @@ random_password() {
   head -c 24 /dev/urandom | base64 | tr -d '/+=\n'
 }
 
-# import_identity <keychain> <p12>; P12_PASSWORD in the environment.
+# import_identity <keychain> <p12>; the password in the unexported $P12_PW (CODING_STANDARDS #2: P12_PASSWORD is unset
+# before any child runs; `security import` takes the password only as -P, see [G1] in docs/research/auto-update.md).
 import_identity() {
   local keychain="$1" p12="$2" keychain_password identities count
   keychain_password="$(random_password)"
@@ -55,7 +56,7 @@ import_identity() {
   security create-keychain -p "$keychain_password" "$keychain"
   security set-keychain-settings -lut 21600 "$keychain"
   security unlock-keychain -p "$keychain_password" "$keychain"
-  if ! security import "$p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain" >/dev/null; then
+  if ! security import "$p12" -P "$P12_PW" -A -t cert -f pkcs12 -k "$keychain" >/dev/null; then
     rm -f "$p12"
     echo "import-signing-cert: security import failed (wrong .p12 password, or not a PKCS#12 file)" >&2
     exit 1
@@ -111,6 +112,7 @@ self_test() {
   cat > "$tmp/bin/security" <<'EOF'
 #!/bin/sh
 log="$FAKE_DIR/calls"
+[ -z "${P12_PASSWORD:-}" ] || { echo "fake security: P12_PASSWORD is in my environment" >&2; exit 68; }
 line="$1"; shift
 for a in "$@"; do line="$line|$a"; done
 echo "$line" >> "$log"
@@ -265,6 +267,8 @@ if [ "$1" = "--throwaway" ]; then
   P12_PASSWORD="$(random_password)"
   export P12_PASSWORD
   throwaway_p12 "$WORK" "$WORK/throwaway.p12"
+  P12_PW="$P12_PASSWORD"
+  unset P12_PASSWORD
   import_identity "$KEYCHAIN" "$WORK/throwaway.p12"
   exit 0
 fi
@@ -278,4 +282,6 @@ if [ ! -f "$P12" ]; then
   exit 1
 fi
 trap 'rm -f "$P12"' EXIT
+P12_PW="$P12_PASSWORD"
+unset P12_PASSWORD
 import_identity "$KEYCHAIN" "$P12"

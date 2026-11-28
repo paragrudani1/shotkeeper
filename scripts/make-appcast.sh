@@ -56,6 +56,7 @@ echo "$*" > "$FAKE_DIR/argv"
 [ "$1 $2 $3 $4" = "--ed-key-file - --embed-release-notes --download-url-prefix" ] || { echo "fake: bad args $*" >&2; exit 64; }
 prefix="$5"; [ "$6" = "-o" ] || exit 64; out="$7"; folder="$8"
 [ ! -e ./- ] || exit 65
+[ -z "${SPARKLE_ED_PRIVATE_KEY:-}" ] || { echo "fake: the key is in my environment" >&2; exit 68; }
 key="$(cat)"
 [ "$key" = "$FAKE_KEY" ] || { echo "fake: key not on stdin" >&2; exit 66; }
 [ "$(ls "$folder" | tr '\n' ' ')" = "$FAKE_LISTING" ] || { echo "fake: folder holds $(ls "$folder")" >&2; exit 67; }
@@ -206,6 +207,9 @@ if [ -z "${SPARKLE_ED_PRIVATE_KEY:-}" ]; then
   echo "make-appcast: SPARKLE_ED_PRIVATE_KEY is not set" >&2
   exit 2
 fi
+# CODING_STANDARDS #2: no child process inherits the key; it reaches generate_appcast only on stdin.
+ED_KEY="$SPARKLE_ED_PRIVATE_KEY"
+unset SPARKLE_ED_PRIVATE_KEY
 for f in "$GENERATE_APPCAST" "$ARCHIVE" "$NOTES"; do
   [ -f "$f" ] || { echo "make-appcast: no file at $f" >&2; exit 1; }
 done
@@ -222,7 +226,7 @@ cp "$ARCHIVE" "$WORK/feed/$NAME"
 cp "$NOTES" "$WORK/feed/${NAME%.zip}.html"
 
 status=0
-(cd "$WORK/cwd" && printf '%s\n' "$SPARKLE_ED_PRIVATE_KEY" \
+(cd "$WORK/cwd" && printf '%s\n' "$ED_KEY" \
   | "$GENERATE_APPCAST" --ed-key-file - --embed-release-notes --download-url-prefix "$PREFIX" \
       -o "$WORK/appcast.xml" "$WORK/feed") > "$WORK/log" 2>&1 || status=$?
 echo "--- generate_appcast output"

@@ -75,6 +75,8 @@ Recorded in [workflow](workflow.md) ("Auto-update spec", 2026-11-28); copied her
   [--keychain <file>] <identity> <app>`. Both are `#!/bin/bash`, use only BSD-compatible `grep`/`sed`, and CI runs
   them with `/bin/bash` (3.2) on macOS. Ticket 09's release job calls both: `scripts/sign-app.sh --keychain
   "$KEYCHAIN" "Shotkeeper Release" <app>` after it has created and unlocked the temp keychain.
+- *Superseded 2026-11-28 (PR 43 fixes, `34d86c7`): `sign-app.sh` accepts only `-` or a 40-digit certificate SHA-1;
+  the name is refused.*
 - **Identity**: only `-` or `Shotkeeper Release` is accepted (anything else exits 2 without echoing it). `--keychain`
   is refused with `-` (exit 2); a missing keychain file or a path that is not an app exits 1. The script never
   echoes the identity, the keychain path or the app path ("identity: ad-hoc" / "identity: release certificate");
@@ -389,3 +391,7 @@ Done by the Mac agent on Parag's MacBook Air, with Parag's authorisation (see [w
 - `CHANGELOG.md` 0.2.0 describes what ships: wave 1's search filters, on-device text reading, Copy Text, Read Text in
   Existing Screenshots, and Check for Updates…. Not mentioned because 0.2.0 doesn't have them: Shortcuts, Spotlight
   search of screenshot text (wave 3). The date stays 2026-11-28 until ticket 11.
+- 2026-11-28 (final review of PR 44): `make-appcast.sh`, `import-signing-cert.sh` and the release import step copy each
+  secret into an unexported variable and unset the env var before running any tool, so no child process inherits it
+  (CODING_STANDARDS #2). `security import` still takes the .p12 password as `-P`; it has no other non-interactive
+  input. Sparkle 2 allows rotating the EdDSA key or the signing certificate, never both in one release.

@@ -12,8 +12,9 @@ name: Release
 #   it signs (the signature then covers exactly what ships), and the plan, whose values it re-derives from the tag
 #   (PR 43 review, docs/wiki/auto-update.md 2026-11-28). It signs, makes the zip and the appcast, and publishes the
 #   GitHub Release only after both assets are uploaded; a failure before that leaves at most a draft, and the next
-#   run refuses to start until that draft is deleted.
+#   run stops before signing until that draft is deleted.
 # Secrets reach only the publish steps that name them, through env:, never as an argument of a script, never echoed.
+# Each step copies a secret into an unexported shell variable and unsets the env var before running any tool.
 # No `set -x` anywhere. Third-party actions are pinned to full commit SHAs ([G3] in docs/research/auto-update.md).
 on:
   push:
@@ -272,10 +273,15 @@ jobs:
         run: |
           set -euo pipefail
           K="$RUNNER_TEMP/keys"
+          P12_B64="$SIGNING_CERT_P12_BASE64"
+          P12_PW="$P12_PASSWORD"
+          unset SIGNING_CERT_P12_BASE64 P12_PASSWORD
           umask 077
           mkdir "$K"
-          printf '%s' "$SIGNING_CERT_P12_BASE64" | base64 -D -o "$K/release.p12"
-          /bin/bash scripts/import-signing-cert.sh "$K/release.keychain-db" "$K/release.p12"
+          printf '%s' "$P12_B64" | base64 -D -o "$K/release.p12"
+          unset P12_B64
+          P12_PASSWORD="$P12_PW" /bin/bash scripts/import-signing-cert.sh "$K/release.keychain-db" "$K/release.p12"
+          unset P12_PW
           if ! security find-identity -p codesigning "$K/release.keychain-db" | grep -q "$RELEASE_CERT_SHA1"; then
             echo "::error::The imported identity is not the Shotkeeper Release certificate $RELEASE_CERT_SHA1"
             exit 1
