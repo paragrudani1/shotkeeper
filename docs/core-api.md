@@ -95,22 +95,34 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
 - **Index/**
   - `ScreenshotIndex`: `save(_:) -> id` (upsert by path), `updatePath(from:to:)`, `lookup(id:)`, `lookup(byPath:)`, `lookup(byHash:)`,
     `recent(limit:)`, `recentProcessed(limit:)` (`done` only), `entries(withStatus:limit:)`, `search(_:limit:)` (empty → recent),
-    `stats()`, `markRestoredByUndo(path:)`. Thread-safe. Schema version 4 (2 added `restored_by_undo`; 3 adds the
+    `stats()`, `markRestoredByUndo(path:)`. Thread-safe. Schema version 5 (2 added `restored_by_undo`; 3 adds the
     recognized-text columns and `text_status_before_run`, rebuilds FTS with `recognized_text`, and adds the filter and
     pending-text indexes; 4 adds `title_source` and sets it to `user` where `note` is "renamed by the user" or ends
-    with "; renamed by the user", other rows NULL).
+    with "; renamed by the user", other rows NULL; 5 adds `last_opened_at REAL` and `trashed_from TEXT`, NULL for
+    existing rows). `lookup(byHash:)` skips trashed rows.
+  - Clean-up (wave 4 ticket 01): `recordOpened(id:at:) -> Bool` sets `last_opened_at` to the later of the stored value
+    and `at`, `done` rows only. `markTrashed(id:trashPath:) -> Bool`: a `done` row gets `trashed_from` = its path,
+    `path` = `trashPath`, `status` = `.trashed` in one statement. `markPutBack(trashPath:originalPath:) -> Bool`: the
+    trashed row at `trashPath` goes back to `done` at `originalPath`, `trashed_from` cleared (call after the file is
+    back). Both replace a stale row at their target path, as `updatePath` does. `remove(id:) -> Bool` deletes the row
+    (index data only, never a file). Each publishes `.updated` (`remove`: `.removed`; a replaced stale row: `.removed`
+    first) only when it wrote. The upsert keeps the later of the stored and the saved `last_opened_at`, unless the
+    content hash changed (then the saved value, nil for `process`'s fresh entry). Rule for every entry point that acts
+    on a row: require `status == done` (trashed rows are out of search, counts, Recent, `lookup(byHash:)`,
+    `newestPendingTextRow()`, `recordOpened` and Analyze Again).
   - `changes() -> AsyncStream<IndexChange>`: every committed row change from the call on, in commit order (unbounded
     buffer, also for a stream held but not iterated; one subscription per call, ended by dropping the stream or
     cancelling its iteration; finishes when the index is freed). `IndexChange`: `kind` (`.inserted` / `.updated`
     / `.removed`), `id` (stable across path changes) and `path` (after the change; for `.removed`, the path it had).
     `save` → inserted or updated (also for an identical row); `updatePath` → updated, plus removed for a stale row it replaced; `markRestoredByUndo`
-    → updated; `setRecognizedText` → updated, only when it applied; `requestText(id:)` → updated, only when it set
+    → updated; `recordOpened`, `markTrashed`, `markPutBack` → updated; `remove(id:)` → removed; `setRecognizedText` → updated, only when it applied; `requestText(id:)` → updated, only when it set
     `pending`. For Spotlight, search refresh and clean-up.
   - Recognized text (wave 1): `setRecognizedText(_ result: TextRecognitionResult, recognizedBy:id:ifContentHash:ifPath:)
     -> Bool` is the conditional write: it applies only while the row's `content_hash` equals `ifContentHash`, its
     `path` equals `ifPath` (the file that was read) and its `textStatus` is `.pending`, and sets `.text(s)` → `.done`, `.noText` → `.noText` (text nil), `.failed(reason:)` →
     `.failed` (reason in `textError`, never recognized text), plus `textRecognizedBy`. Nothing else in the row changes.
-    `newestPendingTextRow()`: the runner's next row (newest `COALESCE(captured_at, processed_at)`, then id).
+    `newestPendingTextRow()`: the runner's next row (newest `COALESCE(captured_at, processed_at)`, then id; trashed
+    rows skipped).
     `lookup(id:)`. Read existing (ticket 08): `existingTextToReadCount()` (`done` rows with `textStatus` nil or
     `.failed`), `queueExistingForText() -> [Int64]` (marks them `.pending` and sets `textStatusBeforeRun`
     (`TextStatusBeforeRun` `.notRequested`/`.failed`, column `text_status_before_run`; `textError` keeps the old
@@ -138,7 +150,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     recognized_text 0.5); the FTS table, triggers and `bm25Weights` come from it.
   - SQL indexes (migration 3): `screenshots_taken_at` on `COALESCE(captured_at, processed_at)` (date filter: use that
     exact expression), `screenshots_source_app_or_site`, and `screenshots_text_pending` (partial, `text_status = 'pending'`).
-  - Columns (internal): `ScreenshotIndex.columns` declares each column once (SQL, migration, bind, read). Adding one:
+  - Columns (internal): `ScreenshotIndex.columns` declares each column once (SQL, migration, bind, read, and an
+    optional `upsert:` merge expression, default `excluded.<name>`; `last_opened_at` is the first with one). Adding one:
     an entry with the next `addedIn`, `SQLiteMigration(version: n, statements: addColumns("new_column"))`, and
     `n: ["new_column"]` in the test-side `shippedColumns`.
   - `search(_ query: ScreenshotQuery, limit:now:calendar:) -> ScreenshotSearchResult` (search window): text +
@@ -152,7 +165,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
   - `sources() -> [SourceFacet]` (wave 1 ticket 03): the source list, one facet per `SourceKey` over `done` rows
     (`key`, `displayName` = most common trimmed spelling, alphabetical tie-break; `count` over the whole index), sorted by
     count then name; rows without a source left out.
-  - `IndexedScreenshot`: one row; `note` explains kept names / non-fatal problems. `ProcessingStatus`: pending/done/failed/skipped.
+  - `IndexedScreenshot`: one row; `note` explains kept names / non-fatal problems. `ProcessingStatus`: pending/done/failed/skipped/trashed
+    (trashed: `path` is the file in the Trash, `trashedFrom` where it was). `lastOpenedAt: Date?`, `trashedFrom: String?`.
     Text fields: `recognizedText`, `textStatus: TextStatus?` (nil = never requested; `.pending` / `.done` /
     `.noText` (stored `none`) / `.failed`), `textRecognizedBy`, `textError`. `save` writes them like every column, so a
     fresh entry without them clears old text.
@@ -233,7 +247,7 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     - `reanalyze(rowID:request:) -> ReanalysisOutcome` (Analyze Again, `ScreenshotProcessor+Reanalyze.swift`): the
       only way past `.alreadyIndexed`. Keyed on the row id (`ScreenshotIndex.lookup(id:)`), the path read at each
       call, and again by id after `analyze` (the name rules apply to that fresh row, so a rename or Undo made meanwhile
-      counts). `.refused(.missing | .notDone(status) | .excluded(rule) | .paused(until:))` and
+      counts). `.refused(.missing | .notDone(status) | .excluded(rule) | .paused(until:))` (a trashed row is `.missing`) and
       `.skipped(.awaitingConsent)` write nothing (`.missing`/`.notDone` can also come after the send). `.updated(finalURL:renamed:moved:titleKept:suggestedTitle:)`: analysis applied to the row (still
       `done`, note gains "analyzed again", `textStatus = .pending` only when the content hash changed), today's
       rename and move rules, undo record, Finder, then one conditional `saveAnalyzedAgain` (a sort, Undo, Edit name,

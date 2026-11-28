@@ -40,7 +40,9 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
   Pause refuses and drops Analyze Again, no menu Undo mid-sort, `place` reverts an unrecorded move, rule Off keeps
   subfolders, Sort Existing skips a watched folder inside the organized folder (2026-11-28).
 - [clean-up](clean-up.md): wave 4 Clean Up: the Trash choke point `FileOrganizer.trash`, the written exception in
-  AGENTS.md and CODING_STANDARDS #1, lint rule `trash` (2026-11-28).
+  AGENTS.md and CODING_STANDARDS #1, lint rule `trash`; ticket 01's index migration 5 (`last_opened_at`,
+  `trashed_from`), the `trashed` status, the first per-column upsert rule, `recordOpened` / `markTrashed` /
+  `markPutBack` / `remove`, and the rule that every entry point acting on a row requires `done` (2026-11-28).
 - [ui-polish](ui-polish.md): UI polish PRs (spec `../specs/ui-polish-2026-11.md`): toast batching, restored-by-undo rule, status item menu, focus, deviations; PR 2 search window rules, Quick Look, batch view; PR 3 setup steps, consent and watch gate, computed Clairic cost, icon geometry (2026-11-21); the consent choke point `UploadConsent.decide` (2026-11-22); PR 4 Settings scene, shortcut recorder, filename style, contrast; app icon: one geometry source, SVG + asset catalog + Icon Composer `.icon` (shipped on every macOS, Parag's decision), glyph stays code-drawn (2026-11-22).
 
 - [prefactor-app](prefactor-app.md): app prefactor before the eight features: `AppCoordinator` parts (`FolderCapture`, `FileActions`), search-panel action set, search key table in core (`SearchKeyMap`), shared app test harness and row builder, snapshots per screen, `scripts/lint.sh` in CI (2026-11-28).

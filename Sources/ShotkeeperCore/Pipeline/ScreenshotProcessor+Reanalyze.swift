@@ -2,13 +2,13 @@ import Foundation
 
 /// Why Analyze Again did not run. Nothing was sent and nothing was written.
 public enum ReanalysisRefusal: Equatable, Sendable {
-    /// No row with that id, or no file at the row's path.
+    /// No row with that id, no file at the row's path, or the row is trashed (its file is in the Trash).
     case missing
     /// The file matches an exclude rule.
     case excluded(ExcludeRules.Rule)
     /// Shotkeeper is paused.
     case paused(until: Date)
-    /// The row is not `done` (pending, failed or skipped), before the analysis or after it: a `process` run may be
+    /// The row is not `done` (pending, failed or skipped; a trashed row is `.missing`), before the analysis or after it: a `process` run may be
     /// working on that path, and search shows only `done` rows. Ticket 08 needs wording for it; nothing was written.
     case notDone(ProcessingStatus)
 }
@@ -79,7 +79,7 @@ extension ScreenshotProcessor {
     /// `.alreadyIndexed`. Keyed on the row id; the row's current path is read at every call, so a rename made while
     /// the job waited does not lose the file.
     ///
-    /// Look up the row (`.refused(.missing)`, `.refused(.notDone)`) → exclude rules and Pause (`.refused`, nothing
+    /// Look up the row (`.refused(.missing)`, also for a trashed row; `.refused(.notDone)`) → exclude rules and Pause (`.refused`, nothing
     /// sent) → fingerprint and prepare → `UploadConsent.decide` on the snapshot read once right before `analyze`, with
     /// `request` (`.skipped(.awaitingConsent)`, nothing written) → `analyze` with the pipeline's `AnalysisContext` →
     /// look up the row again by id (a rename or Undo made meanwhile counts; gone, not `done` or no file: refused,
@@ -103,6 +103,8 @@ extension ScreenshotProcessor {
         // 1. The row and its file, at the path the row has now. Only `done` rows (search shows only those).
         guard let row = try index.lookup(id: rowID) else { return ReanalysisReport(outcome: .refused(.missing)) }
         func report(_ outcome: ReanalysisOutcome) -> ReanalysisReport { ReanalysisReport(outcome: outcome, before: row) }
+        // A trashed row's file is in the Trash: for the user it is gone, not "being processed" (clean-up spec).
+        guard row.status != .trashed else { return report(.refused(.missing)) }
         guard row.status == .done else { return report(.refused(.notDone(row.status))) }
         let url = URL(fileURLWithPath: row.path).standardizedFileURL
         let fm = FileManager.default
@@ -172,6 +174,7 @@ extension ScreenshotProcessor {
             ReanalysisReport(outcome: .refused(refusal), undoRecordID: step.undoRecordID)
         }
         guard let current = try index.lookup(id: rowID) else { return refused(.missing) }
+        guard current.status != .trashed else { return refused(.missing) }
         guard current.status == .done else { return refused(.notDone(current.status)) }
         guard FileManager.default.fileExists(atPath: URL(fileURLWithPath: current.path).standardizedFileURL.path)
         else { return refused(.missing) }
