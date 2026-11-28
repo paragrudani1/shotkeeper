@@ -31,6 +31,17 @@ enum SearchSnapshots {
             UISnapshot("search-edit-name") { Fixtures.searchEditName(.editing) },
             UISnapshot("search-edit-name-error") { Fixtures.searchEditName(.unusableName) },
             UISnapshot("search-edit-name-clash") { Fixtures.searchEditName(.clash) },
+            // Analyze Again (wave 2 ticket 08, design §5.3, §5.4) on the selected invoice.
+            UISnapshot("search-analyze-waiting") { Fixtures.searchAnalyze(.waiting) },
+            UISnapshot("search-analyze-analyzing") { Fixtures.searchAnalyze(.analyzing) },
+            UISnapshot("search-analyze-held") { Fixtures.searchAnalyze(.held) },
+            UISnapshot("search-analyze-renamed") { Fixtures.searchAnalyze(.renamed) },
+            UISnapshot("search-analyze-kept-your-name") { Fixtures.searchAnalyze(.keptYourName) },
+            UISnapshot("search-analyze-kept-restored") { Fixtures.searchAnalyze(.keptRestored) },
+            UISnapshot("search-analyze-excluded") { Fixtures.searchAnalyze(.excluded) },
+            UISnapshot("search-analyze-paused") { Fixtures.searchAnalyze(.paused) },
+            UISnapshot("search-analyze-failed") { Fixtures.searchAnalyze(.failed) },
+            UISnapshot("search-row-indicators") { Fixtures.searchAnalyze(.rowIndicators) },
         ]
     }
 }
@@ -181,6 +192,65 @@ extension Fixtures {
             pill = .renamed
         }
         return (state, pill)
+    }
+
+    /// Analyze Again states (wave 2 ticket 08) on the selected invoice (row 2), through core's state machine.
+    enum AnalyzeSnapshot {
+        case waiting, analyzing, held, renamed, keptYourName, keptRestored, excluded, paused, failed, rowIndicators
+    }
+
+    static func searchAnalyze(_ stage: AnalyzeSnapshot) -> some View {
+        searchView(searchAnalyzeState(stage), copied: false, problem: nil)
+    }
+
+    static func searchAnalyzeState(_ stage: AnalyzeSnapshot) -> SearchWindowState {
+        var state = SearchWindowState(now: now, time: time)
+        state.organizedFolder = organizedFolder
+        state.setSources(searchSources)
+        var rows = searchRows
+        if stage == .keptYourName {
+            rows[1].path = "\(organizedFolder)/Receipts/Acme March.png"
+            rows[1].titleSource = .user
+        }
+        state.apply(ScreenshotSearchResult(rows: rows, matchCount: rows.count, totalCount: 214), for: state.query)
+        state.moveSelection(by: 1)
+        state.analyzeAgainAvailability = .available(.cloudflare)
+        let invoice = rows[1]
+        let id = invoice.id
+        let receipts = "\(organizedFolder)/Receipts"
+        func finished(_ outcome: ReanalysisOutcome) {
+            _ = state.finishAnalyzeAgain(rowID: id, .finished(ReanalysisReport(outcome: outcome, before: invoice)))
+        }
+        switch stage {
+        case .waiting:
+            _ = state.pressAnalyzeAgain()
+        case .analyzing:
+            _ = state.pressAnalyzeAgain()
+            _ = state.setAnalyzeAgainJobs([id: .running])
+        case .held:
+            _ = state.pressAnalyzeAgain()
+            _ = state.setAnalyzeAgainJobs([id: .held(.needsAttention("Cloudflare API token is not set"))])
+        case .renamed:
+            finished(.updated(finalURL: URL(fileURLWithPath: "\(receipts)/Acme Cloud invoice November 2026.png"),
+                              renamed: true, moved: false, titleKept: nil, suggestedTitle: nil))
+        case .keptYourName:
+            finished(.updated(finalURL: URL(fileURLWithPath: invoice.path), renamed: false, moved: false,
+                              titleKept: .yourName, suggestedTitle: "Acme invoice for November"))
+        case .keptRestored:
+            finished(.updated(finalURL: URL(fileURLWithPath: invoice.path), renamed: false, moved: false,
+                              titleKept: .restoredByUndo, suggestedTitle: nil))
+        case .excluded:
+            finished(.refused(.excluded(ExcludeRules.Rule(.filenameContains, "1Password"))))
+        case .paused:
+            finished(.refused(.paused(until: now.addingTimeInterval(32 * 60))))
+        case .failed:
+            _ = state.finishAnalyzeAgain(rowID: id, .failed(UserFacingProblem(message: "Cloudflare API token was rejected",
+                                                                               needsSettings: true)))
+        case .rowIndicators:
+            // Design §5.4: analyzing (spinner), queued (clock) and held (clock in the warning color) on three rows.
+            _ = state.setAnalyzeAgainJobs([rows[0].id: .running, id: .queued, rows[2].id: .held(.offline)])
+        }
+        return state
     }
 
     static func searchIndexError() -> some View {

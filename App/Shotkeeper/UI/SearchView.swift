@@ -10,6 +10,10 @@ struct SearchViewActions {
     var clickCopyTextBadge: () -> Void
     /// The ✎ button (⌘E), and the name editor's Save (↩) and Cancel (esc) buttons.
     var editName: () -> Void
+    /// The ✦ button (⇧⌘E): Analyze Again, or the reason line when it is not available.
+    var analyzeAgain: () -> Void
+    /// A status line's button: Use This Name, Fix Settings….
+    var statusLineButton: (SearchStatusLineAction) -> Void
     var saveName: () -> Void
     var cancelName: () -> Void
     var reveal: (URL) -> Void
@@ -17,6 +21,7 @@ struct SearchViewActions {
     var processExisting: () -> Void
 
     @MainActor static let none = SearchViewActions(open: { _ in }, copy: { _ in }, clickCopyTextBadge: {}, editName: {},
+                                                   analyzeAgain: {}, statusLineButton: { _ in },
                                                    saveName: {}, cancelName: {}, reveal: { _ in }, quickLook: {},
                                                    processExisting: {})
 }
@@ -307,10 +312,9 @@ struct SearchResultList: View {
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(Array(model.state.items.enumerated()), id: \.element.id) { offset, item in
-                        let renaming = model.state.activity(for: item.id) == .renaming
                         SearchResultRow(item: item, isSelected: offset == model.state.selectedIndex,
                                         now: model.now(), time: model.time,
-                                        showsSpinner: renaming && model.showsSavingSpinner,
+                                        indicator: indicator(for: item.id),
                                         accessibilityText: model.state.rowAccessibilityLabel(item, now: model.now())) { clickCount in
                             // AppKit clicks: select on the first mouse-down (no double-click delay), open on the second.
                             if clickCount >= 2 { actions.open(URL(fileURLWithPath: item.path)) } else { model.select(offset) }
@@ -333,6 +337,25 @@ struct SearchResultList: View {
     }
 }
 
+extension SearchResultList {
+    /// The row's trailing indicator (design §5.4): a spinner while analyzing (or renaming, after 0.3 s), `clock`
+    /// while waiting to analyze (warning color when the queue is held).
+    func indicator(for id: Int64) -> SearchRowIndicator? {
+        switch model.state.activity(for: id) {
+        case .renaming?: return model.showsSavingSpinner ? .spinner : nil
+        case .analyzing?: return .spinner
+        case .waitingToAnalyze(let held)?: return .clock(held: held)
+        case nil: return nil
+        }
+    }
+}
+
+/// What sits at a result row's trailing edge.
+enum SearchRowIndicator: Equatable {
+    case spinner
+    case clock(held: Bool)
+}
+
 /// What the result list scrolls to follow: the selected row and where it is in the list.
 private struct SelectionPosition: Equatable {
     let id: Int64?
@@ -344,8 +367,8 @@ struct SearchResultRow: View {
     let isSelected: Bool
     let now: Date
     let time: TimeLabel
-    /// A 12 pt spinner at the row's end: its name is being saved (wave 2 design §5.4; only after 0.3 s).
-    var showsSpinner = false
+    /// The row's end: a 12 pt spinner (renaming after 0.3 s, analyzing) or `clock` (waiting to analyze), design §5.4.
+    var indicator: SearchRowIndicator?
     /// The VoiceOver label with the row's activity ("…, renaming"); nil reads the item's own label.
     var accessibilityText: String?
     /// Mouse-down on the row with its click count (1 = select, 2 = open).
@@ -366,10 +389,18 @@ struct SearchResultRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
-            if showsSpinner {
+            switch indicator {
+            case .spinner?:
                 ProgressView()
                     .controlSize(.mini)
                     .frame(width: 12, height: 12)
+            case .clock(let held)?:
+                Image(systemName: "clock")
+                    .font(.system(size: 12))
+                    .foregroundStyle(held ? Brand.warningText : Brand.secondaryText)
+                    .frame(width: 12, height: 12)
+            case nil:
+                EmptyView()
             }
         }
         .padding(.horizontal, 8)

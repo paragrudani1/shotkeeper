@@ -318,6 +318,33 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
+    /// `updatePath(from:to:)` for row `id` only, and only while that row still has `oldPath`: the check and the
+    /// update are one transaction. Analyze Again uses it when its write conflicts after it moved the file, so the row
+    /// follows the file without a lookup-then-update gap in which another action could move the row (review of
+    /// PR #45). Returns false, writing nothing, when the row is gone or has another path.
+    @discardableResult
+    public func updatePath(id: Int64, from oldPath: String, to newPath: String) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            let updated = try db.transaction {
+                var found = false
+                try db.query("SELECT 1 FROM screenshots WHERE id = ? AND path = ? LIMIT 1",
+                             [.int(id), .text(oldPath)]) { _ in found = true }
+                guard found else { return false }
+                if oldPath == newPath { return true }
+                try db.query("DELETE FROM screenshots WHERE path = ? AND id != ? RETURNING id",
+                             [.text(newPath), .int(id)]) {
+                    changes.append(IndexChange(.removed, id: $0.int64(0), path: newPath))
+                }
+                try db.run("UPDATE screenshots SET path = ? WHERE id = ?", [.text(newPath), .int(id)])
+                changes.append(IndexChange(.updated, id: id, path: newPath))
+                return true
+            }
+            publish(changes)
+            return updated
+        }
+    }
+
     /// The row with this id, wherever its file is now (ids are stable across renames and moves).
     public func lookup(id: Int64) throws -> IndexedScreenshot? {
         try select("WHERE id = ? LIMIT 1", [.int(id)]).first
@@ -376,6 +403,101 @@ public final class ScreenshotIndex: @unchecked Sendable {
             }
             publish(changes)
             return !changes.isEmpty
+        }
+    }
+
+    /// A manual rename's index write when the file moved (`ScreenshotProcessor.rename`): the row at `oldPath` gets
+    /// `newPath`, `title`, `source` and `note` (appended as in `recordTitle`) in ONE transaction, so a search can never
+    /// read the new path with the old title (wave 2 ticket 07 open item, fixed in ticket 08: a refresh between two
+    /// writes cleared the pending rename and lost the "no longer matches" line). A stale row already at `newPath` is
+    /// replaced, as `updatePath` does. Returns false when no row had `oldPath`. Publishes the replaced row's
+    /// `.removed` and one `.updated` for the row.
+    @discardableResult
+    public func recordRename(from oldPath: String, to newPath: String, title: String, source: TitleSource,
+                             note: String?) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            let updated = try db.transaction {
+                var id: Int64?
+                try db.query("SELECT id FROM screenshots WHERE path = ? LIMIT 1", [.text(oldPath)]) { id = $0.int64(0) }
+                guard let id else { return false }
+                if oldPath != newPath {
+                    try db.query("DELETE FROM screenshots WHERE path = ? RETURNING id", [.text(newPath)]) {
+                        changes.append(IndexChange(.removed, id: $0.int64(0), path: newPath))
+                    }
+                }
+                let note: SQLiteValue = .optional(note)
+                try db.run("""
+                    UPDATE screenshots SET path = ?, title = ?, title_source = ?,
+                        note = CASE WHEN ? IS NULL THEN note WHEN note IS NULL THEN ? ELSE note || '; ' || ? END
+                    WHERE id = ?
+                    """, [.text(newPath), .text(title), .text(source.rawValue), note, note, note, .int(id)])
+                guard db.changes > 0 else { return false }
+                changes.append(IndexChange(.updated, id: id, path: newPath))
+                return true
+            }
+            publish(changes)
+            return updated
+        }
+    }
+
+    /// Columns Analyze Again writes (`saveAnalyzedAgain`): the analysis, its bookkeeping and the fingerprint. Not the
+    /// text columns (the text runner's and "Read Text in Existing Screenshots…"'s), not `title_source` or
+    /// `restored_by_undo` (Edit name's, Use This Name's and Undo's), not `original_filename` or `captured_at`.
+    static let analyzedAgainColumns: Set<String> = [
+        "content_hash", "processed_at", "title", "title_confidence", "source_app_or_site", "content_type",
+        "description", "tags", "key_text", "date_mentioned", "produced_by", "billed_input_tokens", "status",
+        "last_error", "note",
+    ]
+
+    /// Analyze Again's write (`ScreenshotProcessor.reanalyze`), conditional like the text runner's: writes `entry`'s
+    /// `analyzedAgainColumns` (plus `text_status = pending` and a cleared `text_status_before_run` when the content
+    /// hash changed) and moves the row to `entry.path`, in one transaction, only if row `read.id` still has what the
+    /// re-analysis read and decided on: the same `path`, `content_hash`, `title`, `title_source` (nil = `model`) and
+    /// `restored_by_undo`, and `status = done`. Returns false and writes nothing otherwise: a sort, a Stop's or an
+    /// Undo's move, an Edit name, a Use This Name or a `process` run got there first (review open item, ticket 08).
+    /// A text read or a "Read Text in Existing Screenshots…" Stop meanwhile is not a conflict: those columns are not
+    /// written, so neither is undone.
+    ///
+    /// A stale row already at `entry.path` (when it differs) is replaced, as `updatePath` does. Publishes `.updated`
+    /// (and the stale row's `.removed`) only when it wrote.
+    @discardableResult
+    public func saveAnalyzedAgain(_ entry: IndexedScreenshot, ifUnchangedSince read: IndexedScreenshot) throws -> Bool {
+        let hashChanged = entry.contentHash != read.contentHash
+        let columns = Self.columns.filter { Self.analyzedAgainColumns.contains($0.name) }
+        var assignments = columns.map { "\($0.name) = ?" } + ["path = ?"]
+        var bindings = columns.map { $0.bind(entry) } + [.text(entry.path)]
+        if hashChanged {
+            assignments += ["text_status = ?", "text_status_before_run = NULL"]
+            bindings.append(.text(TextStatus.pending.rawValue))
+        }
+        let condition: [SQLiteValue] = [
+            .int(read.id), .text(read.path), .text(read.contentHash), .optional(read.title),
+            .text((read.titleSource ?? .model).rawValue), .int(read.restoredByUndo ? 1 : 0),
+            .text(ProcessingStatus.done.rawValue),
+        ]
+        return try lock.withLock {
+            var changes: [IndexChange] = []
+            let wrote = try db.transaction {
+                var unchanged = false
+                try db.query("""
+                    SELECT 1 FROM screenshots WHERE id = ? AND path = ? AND content_hash = ? AND title IS ?
+                        AND COALESCE(title_source, 'model') = ? AND restored_by_undo = ? AND status = ?
+                    """, condition) { _ in unchanged = true }
+                guard unchanged else { return false }
+                if entry.path != read.path {
+                    try db.query("DELETE FROM screenshots WHERE path = ? AND id != ? RETURNING id",
+                                 [.text(entry.path), .int(read.id)]) {
+                        changes.append(IndexChange(.removed, id: $0.int64(0), path: entry.path))
+                    }
+                }
+                try db.run("UPDATE screenshots SET \(assignments.joined(separator: ", ")) WHERE id = ?",
+                           bindings + [.int(read.id)])
+                changes.append(IndexChange(.updated, id: read.id, path: entry.path))
+                return true
+            }
+            publish(changes)
+            return wrote
         }
     }
 

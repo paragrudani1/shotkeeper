@@ -33,7 +33,8 @@ final class ToastPanelTests: XCTestCase {
     func testControllerShowsReplacesAndDismisses() {
         let controller = ToastController(handlers: .init(undo: { _ in .restored(RestoredToast(restoredPaths: ["/a.png"])) },
                                                          rename: { toast, _ in .success(toast) },
-                                                         viewInSearch: { _ in }, fixSettings: {}))
+                                                         useSuggestedName: { toast in .success(toast) },
+            viewInSearch: { _ in }, fixSettings: {}))
         controller.show(.renamed(Fixtures.renamed), on: NSScreen.main)
         XCTAssertTrue(controller.isVisible)
         XCTAssertEqual(controller.model.countdown?.isRunning, true)
@@ -54,6 +55,7 @@ final class ToastPanelTests: XCTestCase {
                 renamedTo = name
                 return .success(toast.edited(to: URL(fileURLWithPath: "/d/\(name).png"), undoRecordID: UUID()))
             },
+            useSuggestedName: { toast in .success(toast) },
             viewInSearch: { _ in }, fixSettings: {}))
         controller.show(.renamed(Fixtures.renamed), on: NSScreen.main)
         controller.beginEdit()
@@ -76,6 +78,7 @@ final class ToastPanelTests: XCTestCase {
         let controller = ToastController(handlers: .init(
             undo: { _ in .restored(RestoredToast(restoredPaths: [])) },
             rename: { _, _ in .failure(UserFacingError.problem(for: ManualRenameError.unusableName("..."))) },
+            useSuggestedName: { toast in .success(toast) },
             viewInSearch: { _ in }, fixSettings: {}))
         controller.show(.renamed(Fixtures.renamed), on: NSScreen.main)
         controller.beginEdit()

@@ -367,6 +367,108 @@ not created twice.
   clears the pending rename (path matches), and the next refresh that drops the row (title no longer matches) neither
   moves the selection by the "no longer matches" rule nor announces it. The window is microseconds (debounce 0 in
   tests); not worked around. Fix: one index write for path and title.
+- 2026-11-28 (ticket 08): **Analyze Again in the search window.** Core `Search/AnalyzeAgain.swift`:
+  `AnalyzeAgainAvailability(settings:readiness:)` (UI only, from `BackendGate.readiness`: ready = set up and allowed, or
+  local), the ✦ button state, `pressAnalyzeAgain()`, the queue states' lines (`setAnalyzeAgainJobs`), every outcome's
+  line and announcement (`finishAnalyzeAgain`), and `AnalyzeAgainTracker` for the coordinator. App:
+  `FileActions+Retitle.analyzeAgain(rowID:)` issues the request and enqueues `.reanalyze(rowID:)` with `atFront: true`;
+  the coordinator's queue handler calls `reanalyzeWithReport` and passes the result to the panel, or to a toast when
+  the panel is hidden. Tests: `SearchAnalyzeAgainTests`, `AnalyzedAgainToastTests`.
+- 2026-11-28 (ticket 08, review item 1): **a request only for a destination allowed at the click.** New
+  `UserUploadRequests.request(forSelectedIn:madeIn:)` returns nil unless the selected target is the local model or
+  `UploadConsent.grant(for:in:)` finds a grant (the PR #17 note: the "asks first" branch can't be forgotten).
+  `FileActions.analyzeAgain` also requires `readiness == .ready`. When either says no, the row shows the interim
+  "**Analyze Again needs a model:** <reason>." with Fix Settings… (Settings › Model), and nothing is queued or sent.
+  `request(for:madeIn:)` stays for Process Existing, which already refuses unless ready. `decide` is unchanged and is
+  still the only place that decides. Test: `UploadConsentTests.testAnAnalyzeAgainRequestIsIssuedOnlyForAnAllowedDestination`.
+- 2026-11-28 (ticket 08, review item 2): **Use This Name has its own route.** `useSuggestedName(_:)` /
+  `finishUseSuggestedName(_:renamed:)` / `(_:failed:)` work with no editor open. Success is Edit name's: "✓ Renamed",
+  the line cleared (or the clash line), the mark back to `model`, and the pending rename, so the selection follows the
+  row after the refresh (or the "no longer matches" line). A missing file shows the missing-file pill; another error
+  shows "Could not rename: …" on the line. Test: `testUseThisNameWorksWithoutTheEditor`.
+- 2026-11-28 (ticket 08, review item 3, closes ticket 07's open item): **one index write per rename.**
+  `ScreenshotIndex.recordRename(from:to:title:source:note:)` sets path, title, `title_source` and note in one
+  transaction. A stale row at the new path is replaced, as `updatePath` does. `ScreenshotProcessor.rename` uses it
+  (the unchanged-name paths keep `recordTitle`). Tests: `ScreenshotProcessorSubfolderTests.testARenameByHandIsOneIndexWrite`,
+  `testUseThisNameIsOneIndexWrite` (exactly one `.updated` on the change feed).
+- 2026-11-28 (ticket 08, review item 4): **Save renames the path the index has now.** The panel passes the row id;
+  `ScreenshotProcessor.rename(rowID:to:asSuggestedTitle:)` looks the path up at save time. A sort that moved the file
+  before the refresh no longer makes Save say the file is gone. `finishEdit` treats a result with no undo record as
+  unchanged (the file may come back at a new path with the same name) and moves the row there. Test:
+  `testRenameByRowIDUsesThePathTheIndexHasNow`.
+- 2026-11-28 (ticket 08, review item 5): **the reanalyze read-then-save race was not covered; now it is.** Ticket 06's
+  final step re-read the row by id, then (in a later statement) called `updatePath` and an upsert `save` of the whole
+  row. Between those writes: a sort or its Undo All could move the row (ghost row), an Undo of this run's own rename
+  had its `restored_by_undo` written back as false, a Use This Name had its mark and title written back, and a text
+  read or a "Stop Reading Text" had its text columns written back (the PR #37 merge note). `TextRecognitionRunner`'s
+  conditional write protects only the text columns, from the other direction. Now the step ends in
+  `ScreenshotIndex.saveAnalyzedAgain(_:ifUnchangedSince:)`: one transaction that writes the analysis columns and the
+  path only if the row still has the path, hash, title, mark and restored flag the step read (and is `done`). It never
+  writes recognized text, the mark or the flag (it does set `text_status`/`text_status_before_run` when the hash
+  changed; amended in the PR #45 review fixes). If anything changed, nothing is written and the step runs again on
+  the row as it is now, once (the PR #41 retry). If this run had already moved the file and the file is still there,
+  the row follows it first; if an Undo put it back, it doesn't. Tests (`ReanalyzeTests`): `testATextReadDuringTheWriteStepIsKept`,
+  `testAReadExistingStopDuringTheWriteStepStaysStopped`, `testATitleWriteDuringTheWriteStepIsNotOverwritten`,
+  `testAnUndoOfThisRunsRenameDuringTheWriteStepIsRespected`; the PR #41 sort tests pass unchanged.
+- 2026-11-28 (ticket 08): **how a failure reaches the row.** The handler cannot tell a last attempt from one the queue
+  will retry. It reports each thrown attempt (`AnalyzeAgainTracker.attemptFailed`) and rethrows. The tracker reports
+  "Could not analyze again: <last problem>" when the job leaves `jobStateUpdates()` without a result, or "the analysis
+  stopped before it finished" if no attempt said why. Results reach the main actor before the queue drops the job,
+  and queue updates that arrive after a result are ignored until one no longer lists the job. Tests:
+  `testTheTrackerFollowsTheQueueAndTheResults`, `testAJobThatLeavesTheQueueWithoutAResultFailedWithItsLastProblem`.
+- 2026-11-28 (ticket 08): **wording the design leaves open.** Queue paused (a hold, not Pause's exclusion window):
+  "Waiting to analyze: Shotkeeper is paused (until 3:42 PM)." `.refused(.notDone)`: "Not analyzed: this screenshot is
+  being processed right now. Try again when it's done." `.renameFailed`: "The name stays: it could not be renamed."
+  Kept your name without a usable suggestion: "Analyzed again. Kept your name. The model gave no usable title." (no
+  button). Moved with the same title: "Analyzed again, now in Receipts. The title is the same as before." The
+  exclude rule's display text is its pattern, as Settings › Exclusions shows it. `.skipped(.awaitingConsent)` (the
+  request was dropped) uses the spec's "The destination changed. Analyze again." line already. Ticket 09 owns its
+  snapshot. Toasts: "Kept the original name because you restored it with Undo." and "The title is the same as before."
+  as the subline. Errors read "Not analyzed: …" / "Could not analyze again: … The screenshot is unchanged.".
+- 2026-11-28 (ticket 08): **announcements.** A press: "Waiting to analyze". The job starting: "Analyzing" (selected
+  row only; another row starting is not announced). Held: the line. Results: design §9 for renamed and kept your
+  name; otherwise the line's full text. A result for a row that is not selected updates its line silently (the line
+  comes back with the row). A hidden-panel toast announces its label and result
+  (`ToastContent.announcement`).
+- 2026-11-28 (ticket 08): **a disabled ✦ still explains itself.** When Analyze Again is not available, ✦ is drawn
+  disabled (`PanelIconButtonStyle(looksDisabled:)`) but stays clickable, so a click shows the reason line, as ⇧⌘E
+  does (with a beep). It is truly disabled only while the row waits or is analyzed. ⇧⌘E then beeps too.
+- 2026-11-28 (ticket 08): **keyboard deviation, confirmed.** The status line's Use This Name and Fix Settings… have no
+  key (design §9, departure 10; recorded for ticket 07, the buttons exist now). Use This Name = ⌘E plus pasting the
+  suggestion; Fix Settings… = ⌘, from the menu. With Full Keyboard Access they are the stop after ✦.
+- 2026-11-28 (ticket 08): **turn-over, as built.** A new title fades in where the old one was (`.id(title)` with an
+  opacity transition). The status line, with the old title struck through, slides down from the title with a fade
+  (`.move(edge: .top)` + opacity), over 300 ms, keyed to the view model's `turnOverCount`. That is bumped only when
+  Analyze Again renames the selected row, so Edit name keeps its pill and doesn't animate. Reduce Motion: opacity
+  only. This approximates the design's "moves down and shrinks from 18 to 12 pt"; a `matchedGeometryEffect` version
+  is left for the real-Mac check.
+- 2026-11-28 (ticket 08, PR #45 review fix 1): **a second write conflict is `.notSaved`, not `.refused(.missing)`.**
+  The file is still there, so "this file is no longer there" was false, and the run's undo record went unused. New
+  `ReanalysisOutcome.notSaved(movedTo:renamed:moved:)`: nothing of the analysis is written. If this run renamed or
+  moved the file and it is still there, `movedTo` says where (the row follows it) and the report's `undoRecordID`
+  undoes it; if an Undo already put it back, or nothing moved, `movedTo` is nil. New copy in design §5.3's form
+  (lead "Not saved:"): "the screenshot changed while it was analyzed. It was renamed to “X” [and moved to Receipts],
+  but its description and tags were not updated." with an Undo button (`SearchStatusLineAction.undo(recordID)`,
+  `undoFromStatusLine` / `finishUndoFromStatusLine`: "Undone. The file is back as “…”." or "Could not undo: …."),
+  else "… Nothing was updated. Analyze again to try once more." with no button. Hidden panel: "Analysis not saved"
+  rename toast with that subline and Undo, or an error toast "Not saved: …". Tests (`ReanalyzeTests`):
+  `testASecondConflictAfterARenameIsNotSavedAndCanBeUndone`, `testASecondConflictWithoutAMoveIsNotSavedWithNothingToUndo`;
+  `SearchAnalyzeAgainTests` `testNotSaved…`, `testAFailedUndoFromANotSavedLineSaysWhy`;
+  `AnalyzedAgainToastTests.testNotSavedToastsSayTheFileIsThereAndOfferUndoWhenItMoved`.
+- 2026-11-28 (PR #45 review fix 3): **the row follows reanalyze's own move in one conditional write.**
+  `ScreenshotIndex.updatePath(id:from:to:)` checks the row id and old path and moves it in one transaction, replacing
+  the `lookup` + `updatePath` pair. Test: `ScreenshotIndexTests.testUpdatePathByIDMovesOnlyThatRowAndOnlyFromThatPath`.
+- 2026-11-28 (PR #45 review fix 4): **a press right after a result is not "stopped before it finished".**
+  `ProcessingQueue.enqueue` now returns false (discardable) when it ignored the job because the same job was still
+  running; `FileActions.analyzeAgain` then calls `AnalyzeAgainTracker.notEnqueued`, which takes the press back (no
+  job, no failure line; the user can press again). `enqueued` no longer forgets a finished job that the queue still
+  lists, so those stale updates are ignored until one drops it; the queue publishes that drop before it lists the new
+  job. Tests: `SearchAnalyzeAgainTests.testAPressRightAfterAResultIsNotReportedAsStopped` (fails with the old
+  `enqueued`), `ProcessingQueueTests` (the return value).
+- 2026-11-28 (PR #45 review fix 5): **✦ follows Settings while the panel is open.** `SearchPanelController`
+  observes `resultActions.analyzeAgainAvailability()` with `withObservationTracking` (it reads the coordinator's
+  observable `settings` and `readiness`) while the panel is shown, as `StatusItemController` does for the icon.
+  App-only; real-Mac check below.
 
 ### Ticket 07 real-Mac checks (open for ticket 10)
 - ⌘E is not taken by the field ("Use Selection for Find") or the SwiftUI default menus; ⌘E and ⇧⌘E on QWERTY, Dvorak
@@ -385,6 +487,23 @@ not created twice.
 - (added 2026-11-28, PR 42 review) A rename that only changes letter case ("invoice" → "Invoice") on a
   case-insensitive volume: the file gets the new case, no " 2" is added, and the row shows the new name.
 - (added 2026-11-28, PR 42 review) Dvorak ⇧⌘. is not Analyze Again; Dvorak ⌘. edits the name.
+
+### Ticket 08 real-Mac checks (open for ticket 10)
+- A live Analyze Again on Clairic and on the local model; it jumps a running Process Existing batch.
+- Offline: "Waiting to analyze: you're offline…", then it resumes and finishes. Needs attention: Fix Settings… opens
+  Settings › Model.
+- The turn-over animation and Reduce Motion; the 45% dim while analyzing; the row's spinner and clock (warning color
+  when held).
+- Hide the panel while it runs: the toast shows ("Analyzed again", or Kept your name with Use This Name) even with
+  "Show a toast after each rename" off. Edit name in that toast uses the toast's editor.
+- ⌘Z undoes an Analyze Again rename ("Undo: <title>"); "Undo Move: <title>" for a move with the name kept.
+- VoiceOver: "Waiting to analyze", "Analyzing", "Analyzed again. Renamed to …", "Analyzed again. Kept your name.
+  Suggested name: …"; ", waiting to analyze" / ", analyzing" on the row; the ✦ hint names the destination.
+- A click on the not-available ✦ shows the reason line (a disabled-looking but clickable button).
+- (added 2026-11-28, PR #45 review) With the panel open and ✦ unavailable, Fix Settings… → enter the token or allow
+  the destination: the ✦ tooltip and look change without closing the panel.
+- (added 2026-11-28, PR #45 review) The not-saved line's Undo (hard to trigger: two writes to the row while the
+  analysis is written) puts the file back and the line says "Undone."; the menu's Undo lists that rename meanwhile.
 
 ## Verification
 - 2026-11-28 (`1312ab1`, ticket 02): `SCRATCH=.build/linux-w2-02 scripts/test-linux.sh` green, 433 tests;
@@ -470,3 +589,14 @@ not created twice.
   `scripts/lint.sh` ok. A sort that moves the row open in the name editor: the change feed gives the row its new path
   and Save renames it there; a Save before that refresh lands reports the file is no longer there. An Edit name during
   a sort makes the sort skip that file as missing.
+- 2026-11-28 (ticket 08): `SCRATCH=.build/linux-w2-08 scripts/test-linux.sh` green, 786 tests; `scripts/lint.sh` ok, no
+  new `lint-allow`. Mutation check, restored afterwards: dropping `saveAnalyzedAgain`'s condition fails
+  `testAnUndoOfThisRunsRenameDuringTheWriteStepIsRespected`, `testATitleWriteDuringTheWriteStepIsNotOverwritten` and
+  the PR #41 test `testASortBetweenTheRowReadAndThePlaceLeavesOneRowPerFile`. Changed test:
+  `testAReanalysisIsPublishedAsAnUpdate` now expects one `.updated`, not two (the move and the analysis are one write).
+  It hung at first, because it waited for a second change that never comes. The app code, the 12 new snapshots
+  and `SearchEditNameAppTests` (now calling `renameFromSearch(rowID:to:)`) compile only in CI (`macos-app`, pending).
+- 2026-11-28 (ticket 08, PR #45 review fixes): `SCRATCH=.build/linux-w2-08-fix scripts/test-linux.sh` green, 794
+  tests; `scripts/lint.sh` ok, no new `lint-allow`. Mutation check, restored afterwards: `enqueued` forgetting the
+  finished job again fails `testAPressRightAfterAResultIsNotReportedAsStopped` (4 assertions). The app changes (Undo
+  on the line, `analyzeAgainNotEnqueued`, the availability observation) compile only in CI (`macos-app`, pending).

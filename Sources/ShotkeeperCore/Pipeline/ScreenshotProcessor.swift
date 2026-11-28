@@ -371,14 +371,24 @@ public final class ScreenshotProcessor: Sendable {
             try? organizer.move(finalURL, to: url)
             throw error
         }
-        _ = try? index.updatePath(from: url.path, to: finalURL.path)
+        // Path, title and mark in one index write: a search between two writes saw the new path with the old title
+        // (wave 2 ticket 07's open item).
         if asSuggestedTitle {
-            recordTitle(proposedName, source: .model, note: nil, at: finalURL.path)
+            _ = try? index.recordRename(from: url.path, to: finalURL.path, title: proposedName, source: .model, note: nil)
         } else {
-            recordTitle(stem, source: .user, note: ScreenshotIndex.renamedByUserNote, at: finalURL.path)
+            _ = try? index.recordRename(from: url.path, to: finalURL.path, title: stem, source: .user,
+                                        note: ScreenshotIndex.renamedByUserNote)
         }
         let finalStem = finalURL.deletingPathExtension().lastPathComponent
         return ManualRenameResult(finalURL: finalURL, undoRecordID: record.id, takenStem: finalStem == stem ? nil : stem)
+    }
+
+    /// `rename(_:to:asSuggestedTitle:)` for index row `rowID`, at the path the index has for it NOW (search window:
+    /// a sort may have moved the file after the panel's last refresh; review of PR 42). No row: the file is reported
+    /// missing (`FileOrganizerError.sourceMissing`), as for a row whose file is gone.
+    public func rename(rowID: Int64, to proposedName: String, asSuggestedTitle: Bool = false) throws -> ManualRenameResult {
+        guard let row = try index.lookup(id: rowID) else { throw FileOrganizerError.sourceMissing("row \(rowID)") }
+        return try rename(URL(fileURLWithPath: row.path), to: proposedName, asSuggestedTitle: asSuggestedTitle)
     }
 
     /// Sets the title of the row at `path` and whose it is, appending `note` (index only; no row, nothing to do).

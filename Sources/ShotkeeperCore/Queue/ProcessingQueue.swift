@@ -107,11 +107,15 @@ public actor ProcessingQueue {
     ///     waiting keeps its place.
     ///   - userRequest: the user's request to send this file (`UserUploadRequest`). A job still waiting takes it on; a
     ///     running job does not (its attempts already started without it), and nothing is kept for later.
-    public func enqueue(_ job: QueueJob, atFront: Bool = false, userRequest: UserUploadRequest? = nil) {
+    /// - Returns: false when the same job is running (or just finished and not yet removed), so this call was
+    ///   ignored; true when the job is waiting now (added, or already waiting). Analyze Again's tracker uses it
+    ///   (review of PR #45: a press right after a result was ignored and then reported as a failure).
+    @discardableResult
+    public func enqueue(_ job: QueueJob, atFront: Bool = false, userRequest: UserUploadRequest? = nil) -> Bool {
         let job = job.standardized
-        guard !inFlight.contains(job) else { return }
+        guard !inFlight.contains(job) else { return false }
         if let userRequest { carried[job] = userRequest }
-        guard !pending.contains(job) else { return }
+        guard !pending.contains(job) else { return true }
         if atFront {
             pending.insert(job, at: pending.prefix(while: frontJobs.contains).count)
             frontJobs.insert(job)
@@ -120,6 +124,7 @@ public actor ProcessingQueue {
         }
         spawnWorkers()
         publish()
+        return true
     }
 
     /// User upload requests carried by queued or running jobs (tests).

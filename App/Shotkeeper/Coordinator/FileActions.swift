@@ -17,7 +17,7 @@ protocol FileActionsHost: AnyObject {
 /// Changes to a user's file after it was processed: undo (menu and toast) and the toast's "Edit name". Every change
 /// goes through `ScreenshotProcessor`, which uses `FileOrganizer` and writes the undo record (CODING_STANDARDS #1).
 ///
-/// Features that act on processed files (sort into subfolders, move to the Bin, re-analyze) add their action
+/// Features that act on processed files (sort into subfolders, move to the Bin, analyze again) add their action
 /// here, in a `FileActions+<Feature>.swift` file, instead of in `AppCoordinator`.
 @MainActor
 final class FileActions {
@@ -33,6 +33,8 @@ final class FileActions {
     }
     /// "Sort Existing Screenshots…" (`FileActions+Subfolders.swift`; observable for Settings and the menu).
     let sorting = SortExistingRun()
+    /// Analyze Again's settings, request issuer and queue (`FileActions+Retitle.swift`); the coordinator.
+    weak var analyzeAgainHost: (any AnalyzeAgainHost)?
 
     static let indexNotOpen = UserFacingProblem(message: "the index is not open")
 

@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import Quartz
 import ShotkeeperCore
 import SwiftUI
@@ -188,8 +189,8 @@ final class SearchPanelController {
     let model: SearchViewModel
     /// "Process Existing Screenshots…" in the empty state (the app delegate starts the scan).
     var onProcessExisting: () -> Void = {}
-    /// ⌘S while the Source pill is disabled (design §6), and ⇧⌘E until Analyze Again exists (ticket 08). Replaced in
-    /// tests.
+    /// ⌘S while the Source pill is disabled (design §6), and ⇧⌘E when Analyze Again did not queue (already waiting,
+    /// or not available). Replaced in tests.
     var beep: () -> Void = { NSSound.beep() }
     /// The organized folder from Settings, read each time the panel opens (the preview's Folder line).
     var organizedFolder: @MainActor () -> URL? = { nil }
@@ -227,6 +228,7 @@ final class SearchPanelController {
         rememberFrontApp()
         positionOnActiveScreen()
         model.setOrganizedFolder(organizedFolder())
+        followAnalyzeAgainAvailability()
         model.refresh()
         model.reloadSources()  // the source list is loaded each time the panel opens (wave 1 spec)
         panel.makeKeyAndOrderFront(nil)
@@ -242,12 +244,38 @@ final class SearchPanelController {
         if !panel.isVisible {
             positionOnActiveScreen()
             model.setOrganizedFolder(organizedFolder())
+            followAnalyzeAgainAvailability()
             model.reloadSources()
         }
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
         model.requestFocus()
         watchIndexChanges()
+    }
+
+    /// Whether `followAnalyzeAgainAvailability` is waiting for a change.
+    private var followsAvailability = false
+
+    /// Sets the ✦ state from `resultActions.analyzeAgainAvailability()` and, while the panel is shown, sets it again
+    /// whenever what it reads changes. In the app that closure reads the coordinator's observable `settings` and
+    /// `readiness`, so after Fix Settings… the ✦ tooltip follows without closing the panel (review of PR #45). The
+    /// value is applied outside the tracking block, so the panel's own model is not observed.
+    private func followAnalyzeAgainAvailability() {
+        guard !followsAvailability else {
+            model.setAnalyzeAgainAvailability(resultActions.analyzeAgainAvailability())
+            return
+        }
+        followsAvailability = true
+        let availability = withObservationTracking {
+            resultActions.analyzeAgainAvailability()
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.followsAvailability = false
+                if self.panel.isVisible { self.followAnalyzeAgainAvailability() }
+            }
+        }
+        model.setAnalyzeAgainAvailability(availability)
     }
 
     /// Subscribes while the panel is shown (cancelled on dismiss, which ends the subscription). Changes of listed rows
@@ -324,7 +352,11 @@ final class SearchPanelController {
         case .editName:
             return resultActions.editName()
         case .analyzeAgain:
-            beep()  // bound so the key tables are final; ticket 08 performs it
+            switch resultActions.analyzeAgain() {
+            case .noSelection: return false
+            case .alreadyQueued, .unavailable: beep()  // the line (or the disabled ✦) says why
+            case .enqueue: break
+            }
         }
         return true
     }
@@ -415,6 +447,8 @@ final class SearchPanelController {
                           copy: { [weak self] in self?.resultActions.copy($0) },
                           clickCopyTextBadge: { [weak self] in self?.resultActions.clickCopyTextBadge() },
                           editName: { [weak self] in _ = self?.resultActions.editName() },
+                          analyzeAgain: { [weak self] in _ = self?.resultActions.analyzeAgain() },
+                          statusLineButton: { [weak self] in self?.resultActions.statusLineButton($0) },
                           saveName: { [weak self] in self?.resultActions.saveName() },
                           cancelName: { [weak self] in self?.resultActions.cancelName() },
                           reveal: { [weak self] in self?.resultActions.reveal($0) },
