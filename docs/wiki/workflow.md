@@ -679,3 +679,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   for ticket 08: resolve the path from the index by row id at save time. Lesson: the agent briefly reset a local branch
   that another worktree had checked out, then restored it. Merge on a new local branch, never on a branch another
   worktree holds.
+- 2026-11-28: PR 43 CI run 46171332297 at `c4f427f` passed, including "Release rehearsal (throwaway identity and EdDSA
+  key)": a self-signed identity signs on the GitHub macOS runner, and the appcast signature verifies. Not merged yet;
+  waiting on the review fixes.
