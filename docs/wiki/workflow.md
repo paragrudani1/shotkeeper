@@ -532,3 +532,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   (`showsSetupOnReopen`); the CI step asserts the frozen parameter names (`actions.<intent>.parameters[].name`). An
   already-open setup is brought to the front instead of restarted. 646 Linux tests pass. It merges once `macos-app` is
   green on that head.
+- 2026-11-28: Main (#35) merged into `t3/wave2` (`c7b1012`), and `t3/wave2` into `t3/wave3` (`e045eeb`). Every 2 s
+  real-time wait in wave 2's queue and index tests is now event-based (`waitUntilBlocked`, `waitForJobStates`, a
+  signalling iterator), with 60 s loud backstops. 20 parallel runs of the queue tests and 5 of the full suite passed
+  with 0 failures. The push CI runs on the two integration branches check `macos-app`.
