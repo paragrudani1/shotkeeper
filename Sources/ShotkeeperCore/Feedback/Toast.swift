@@ -70,57 +70,130 @@ public struct RestoredToast: Equatable, Sendable {
     public var restoredPaths: [String]
     /// Files that could not be put back (moved, renamed, or their old name is taken).
     public var failedCount: Int
+    /// Every undone record only moved its file (same name, other folder): "Moved back" (wave 2 design §7).
+    public var movedBack: Bool
+    /// Every undone record came from a sort run (`UndoRecord.batch`): "will not sort these files again".
+    public var fromSort: Bool
 
     public init(restoredPaths: [String], failedCount: Int = 0) {
         self.restoredPaths = restoredPaths
         self.failedCount = failedCount
+        movedBack = false
+        fromSort = false
+    }
+
+    /// From the undone records: says "Moved back" when no name changed.
+    public init(restored: [UndoRecord], failedCount: Int = 0) {
+        self.init(restoredPaths: restored.map(\.from), failedCount: failedCount)
+        movedBack = !restored.isEmpty && restored.allSatisfy {
+            let from = URL(fileURLWithPath: $0.from), to = URL(fileURLWithPath: $0.to)
+            return from.lastPathComponent == to.lastPathComponent
+                && from.deletingLastPathComponent().path != to.deletingLastPathComponent().path
+        }
+        fromSort = !restored.isEmpty && restored.allSatisfy { $0.batch != nil }
     }
 
     private var isSingle: Bool { restoredPaths.count == 1 && failedCount == 0 }
+    private var total: Int { restoredPaths.count + failedCount }
 
-    public var label: String { isSingle ? "Original name restored" : "Original names restored" }
+    public var label: String {
+        if movedBack { return "Moved back" }
+        return isSingle ? "Original name restored" : "Original names restored"
+    }
     public var title: String {
         if isSingle { return RenamedToast.stem(URL(fileURLWithPath: restoredPaths[0])) }
-        let total = restoredPaths.count + failedCount
+        if movedBack {
+            if failedCount == 0 { return "\(MenuText.screenshots(total)) are back where they were" }
+            return "\(restoredPaths.count) of \(MenuText.screenshots(total)) \(restoredPaths.count == 1 ? "is" : "are") back"
+        }
         return failedCount == 0 ? "Restored \(MenuText.screenshots(total))"
             : "Restored \(restoredPaths.count) of \(MenuText.screenshots(total))"
     }
     public var subline: String {
+        if movedBack {
+            if failedCount > 0 { return "\(failedCount) could not be moved back: moved, renamed or name taken" }
+            if isSingle {
+                let folder = URL(fileURLWithPath: restoredPaths[0]).deletingLastPathComponent().lastPathComponent
+                return "Back in “\(folder)”. Shotkeeper will not move this file again."
+            }
+            return fromSort ? "Shotkeeper will not sort these files again" : "Shotkeeper will not move these files again"
+        }
         if failedCount > 0 { return "\(failedCount) could not be restored: moved, renamed or name taken" }
         return isSingle ? "Shotkeeper will not rename this file again" : "Shotkeeper will not rename these files again"
     }
 }
 
-/// One summary for a burst (more than 3 files within 10 s) or a "Process existing screenshots" run.
+extension ToastContent {
+    /// What VoiceOver announces when the toast appears (design §9): "Moved back" after a sort undo, the title of a
+    /// finished sort. Nil for the others, which VoiceOver reads from the toast itself.
+    public var announcement: String? {
+        switch self {
+        case .restored(let toast) where toast.movedBack: return toast.label
+        case .batch(let toast) where toast.kind == .sorted: return toast.title
+        default: return nil
+        }
+    }
+}
+
+/// One summary for a burst (more than 3 files within 10 s) or a "Process existing screenshots" run, or for a
+/// "Sort Existing Screenshots…" run (`SortText.toast(for:)`).
 public struct BatchToast: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        /// New screenshots renamed and/or moved.
+        case renamed
+        /// Existing screenshots sorted into subfolders, names unchanged.
+        case sorted
+    }
+
+    public var kind: Kind
+    /// Files renamed, or sorted for `.sorted`.
     public var renamedCount: Int
     /// Skipped by exclude rules (privacy: never sent, renamed or indexed).
     public var excludedCount: Int
-    /// Current paths of the renamed files, in processing order ("View in Search", thumbnails).
+    /// Current paths of the renamed (or sorted) files, in processing order ("View in Search", thumbnails).
     public var renamedPaths: [String]
     /// Undo records of the renamed files, in processing order ("Undo All").
     public var undoRecordIDs: [UUID]
+    /// `.sorted`: files that could not be moved.
+    public var failedCount: Int
+    /// `.sorted`: files Stop left where they are; nil when the run was not stopped.
+    public var stoppedLeft: Int?
 
-    public init(renamedCount: Int = 0, excludedCount: Int = 0, renamedPaths: [String] = [], undoRecordIDs: [UUID] = []) {
+    public init(kind: Kind = .renamed, renamedCount: Int = 0, excludedCount: Int = 0, renamedPaths: [String] = [],
+                undoRecordIDs: [UUID] = [], failedCount: Int = 0, stoppedLeft: Int? = nil) {
+        self.kind = kind
         self.renamedCount = renamedCount
         self.excludedCount = excludedCount
         self.renamedPaths = renamedPaths
         self.undoRecordIDs = undoRecordIDs
+        self.failedCount = failedCount
+        self.stoppedLeft = stoppedLeft
     }
 
-    /// "Renamed 37 screenshots"
-    public var title: String { "Renamed \(MenuText.screenshots(renamedCount))" }
-    /// "2 skipped by your exclude rules", nil when none were skipped.
-    public var subline: String? { excludedCount > 0 ? "\(excludedCount) skipped by your exclude rules" : nil }
+    /// "Renamed 37 screenshots", "Sorted 180 screenshots"
+    public var title: String {
+        "\(kind == .sorted ? "Sorted" : "Renamed") \(MenuText.screenshots(renamedCount))"
+    }
+    /// "2 skipped by your exclude rules"; for a sort "Stopped, 120 left where they are" and/or "3 could not be
+    /// moved". Nil when there is nothing to add.
+    public var subline: String? {
+        var parts: [String] = []
+        if let stoppedLeft { parts.append("Stopped, \(stoppedLeft) left where they are") }
+        if failedCount > 0 { parts.append("\(failedCount) could not be moved") }
+        if excludedCount > 0 { parts.append("\(excludedCount) skipped by your exclude rules") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
     /// The newest three, for the stacked thumbnails (back to front).
     public var thumbnailPaths: [String] { Array(renamedPaths.suffix(3)) }
     public var primaryTitle: String { "View in Search" }
     public var undoTitle: String { "Undo All" }
+    /// Undo All's tooltip.
+    public var undoHelp: String { kind == .sorted ? "Move them all back" : "Restore the original names" }
     public var canUndo: Bool { !undoRecordIDs.isEmpty }
 }
 
 public struct ErrorToast: Equatable, Sendable {
-    public enum Action: String, Equatable, Sendable { case rename, undo }
+    public enum Action: String, Equatable, Sendable { case rename, undo, sort }
 
     public var action: Action
     public var problem: UserFacingProblem
@@ -135,6 +208,7 @@ public struct ErrorToast: Equatable, Sendable {
         switch action {
         case .rename: return "Could not rename: \(problem.message)"
         case .undo: return "Could not undo: \(problem.message)"
+        case .sort: return "Could not sort: \(problem.message)"
         }
     }
     /// "Fix Settings…" when the fix is in Settings, else nil.

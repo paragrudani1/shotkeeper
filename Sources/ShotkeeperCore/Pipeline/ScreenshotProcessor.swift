@@ -305,12 +305,13 @@ public final class ScreenshotProcessor: Sendable {
 
     /// Undoes `ids` newest first (the reverse of the given order), so a rename made on top of an earlier one is
     /// undone before it. Keeps going after a failure; the failed ids are returned.
+    /// The log is read once for the whole list (`UndoLog.undo(ids:at:)`).
     public func undo(ids: [UUID]) -> UndoBatchResult {
-        var result = UndoBatchResult(restored: [], failed: [])
-        for id in ids.reversed() {
-            do { result.restored.append(try undo(id: id)) } catch { result.failed.append(id) }
+        guard let (restored, failed) = try? undoLog.undo(ids: ids.reversed(), at: now()) else {
+            return UndoBatchResult(restored: [], failed: ids.reversed())
         }
-        return result
+        restored.forEach(recordRestored)
+        return UndoBatchResult(restored: restored, failed: failed)
     }
 
     /// The most recent rename/move that can still be undone (for "Undo: <title>" in the menu).

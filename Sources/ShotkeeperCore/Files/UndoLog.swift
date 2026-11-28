@@ -8,12 +8,16 @@ public struct UndoRecord: Codable, Equatable, Sendable, Identifiable {
     public var from: String
     /// Absolute path after the change.
     public var to: String
+    /// Shared by every record one run wrote ("Sort Existing Screenshots…"), so the menu's Undo takes back the whole
+    /// run (`ScreenshotProcessor.lastUndoAction()`). Nil for a single rename or move. The clean-up spec's `batch`.
+    public var batch: UUID?
 
-    public init(id: UUID = UUID(), timestamp: Date, from: String, to: String) {
+    public init(id: UUID = UUID(), timestamp: Date, from: String, to: String, batch: UUID? = nil) {
         self.id = id
         self.timestamp = timestamp
         self.from = from
         self.to = to
+        self.batch = batch
     }
 }
 
@@ -28,7 +32,8 @@ public enum UndoError: Error, Equatable, Sendable {
 }
 
 /// Append-only JSONL log of renames/moves. One line per event:
-///   `{"kind":"move","id":…,"timestamp":…,"from":…,"to":…}` and, after an undo, `{"kind":"undo","id":…,"timestamp":…}`.
+///   `{"kind":"move","id":…,"timestamp":…,"from":…,"to":…}` (plus `"batch":…` when one run wrote it) and, after an
+///   undo, `{"kind":"undo","id":…,"timestamp":…}`.
 /// Survives restarts; unreadable lines (e.g. a truncated last line after a crash) are skipped. Thread-safe.
 public final class UndoLog: @unchecked Sendable {
     public let fileURL: URL
@@ -41,9 +46,13 @@ public final class UndoLog: @unchecked Sendable {
     }
 
     @discardableResult
-    public func append(from: URL, to: URL, at timestamp: Date = Date()) throws -> UndoRecord {
-        let record = UndoRecord(timestamp: timestamp, from: from.standardizedFileURL.path, to: to.standardizedFileURL.path)
-        try lock.withLock { try write(Line(kind: .move, id: record.id, timestamp: timestamp, from: record.from, to: record.to)) }
+    public func append(from: URL, to: URL, at timestamp: Date = Date(), batch: UUID? = nil) throws -> UndoRecord {
+        let record = UndoRecord(timestamp: timestamp, from: from.standardizedFileURL.path, to: to.standardizedFileURL.path,
+                                batch: batch)
+        try lock.withLock {
+            try write(Line(kind: .move, id: record.id, timestamp: timestamp, from: record.from, to: record.to,
+                           batch: batch))
+        }
         return record
     }
 
@@ -62,6 +71,36 @@ public final class UndoLog: @unchecked Sendable {
             guard let record = state.active.first(where: { $0.id == id }) else { throw UndoError.notFound(id) }
             try revert(record, moves: state.moves, at: timestamp)
             return record
+        }
+    }
+
+    /// Undoes `ids` in the given order with the same no-replace revert as `undo(id:)`, reading the log once (Undo
+    /// All of a 1,000-file sort read it 1,000 times: 25 s on the Linux test box, ticket 05). Keeps going after a
+    /// failure. Each undo line is written right after its move; the log is flushed to disk once at the end, so a
+    /// crash in between can only leave a record that looks undoable while its file is already back, and undoing it
+    /// then fails with `fileNotAtDestination` without touching anything.
+    public func undo(ids: [UUID], at timestamp: Date = Date()) throws -> (restored: [UndoRecord], failed: [UUID]) {
+        try lock.withLock {
+            let state = try state()
+            let active = Dictionary(state.active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var done = state.undone
+            var restored: [UndoRecord] = []
+            var failed: [UUID] = []
+            for id in ids {
+                guard !done.contains(id), let record = active[id] else {
+                    failed.append(id)
+                    continue
+                }
+                do {
+                    try revert(record, moves: state.moves, at: timestamp, flush: false)
+                    done.insert(id)
+                    restored.append(record)
+                } catch {
+                    failed.append(id)
+                }
+            }
+            if !restored.isEmpty { try flush() }
+            return (restored, failed)
         }
     }
 
@@ -84,9 +123,10 @@ public final class UndoLog: @unchecked Sendable {
         var timestamp: Date
         var from: String?
         var to: String?
+        var batch: UUID?  // absent in lines written before ticket 05, and in single moves
     }
 
-    private func revert(_ record: UndoRecord, moves: [UndoRecord], at timestamp: Date) throws {
+    private func revert(_ record: UndoRecord, moves: [UndoRecord], at timestamp: Date, flush: Bool = true) throws {
         // A later move put another file at the same path (ours was deleted or moved away in between): the file
         // there now is not the one this record moved, so it must not be "put back".
         if let position = moves.firstIndex(where: { $0.id == record.id }),
@@ -101,7 +141,7 @@ public final class UndoLog: @unchecked Sendable {
         } catch FileOrganizerError.destinationExists {
             throw UndoError.originalPathOccupied(record.from)  // appeared between the check and the rename
         }
-        try write(Line(kind: .undo, id: record.id, timestamp: timestamp, from: nil, to: nil))
+        try write(Line(kind: .undo, id: record.id, timestamp: timestamp, from: nil, to: nil, batch: nil), flush: flush)
     }
 
     /// `moves`: every move in log order (undone ones included); `active`: those not undone.
@@ -115,7 +155,8 @@ public final class UndoLog: @unchecked Sendable {
             switch entry.kind {
             case .move:
                 if let from = entry.from, let to = entry.to {
-                    moves.append(UndoRecord(id: entry.id, timestamp: entry.timestamp, from: from, to: to))
+                    moves.append(UndoRecord(id: entry.id, timestamp: entry.timestamp, from: from, to: to,
+                                            batch: entry.batch))
                 }
             case .undo:
                 undone.insert(entry.id)
@@ -124,7 +165,7 @@ public final class UndoLog: @unchecked Sendable {
         return (moves.filter { !undone.contains($0.id) }, undone, moves)
     }
 
-    private func write(_ line: Line) throws {
+    private func write(_ line: Line, flush: Bool = true) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         if !fm.fileExists(atPath: fileURL.path) { _ = fm.createFile(atPath: fileURL.path, contents: nil) }
@@ -141,6 +182,12 @@ public final class UndoLog: @unchecked Sendable {
         data.append(try Self.encoder.encode(line))
         data.append(UInt8(ascii: "\n"))
         try handle.write(contentsOf: data)
+        if flush { try handle.synchronize() }
+    }
+
+    private func flush() throws {
+        let handle = try FileHandle(forUpdating: fileURL)
+        defer { try? handle.close() }
         try handle.synchronize()
     }
 
