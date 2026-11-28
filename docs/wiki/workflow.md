@@ -588,3 +588,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   `title_source`. Reanalyze resets `textStatusBeforeRun` on a content change (mutation-checked). 691 and 719 Linux
   tests pass. **Open for the wave 2 final review:** reanalyze's last step is a read-then-save of the whole row, so a
   Stop landing in that gap re-queues the row.
+- 2026-11-28: **Final review of wave 1 (`d980231` against main): ready to merge to main**, no blockers. Cross-ticket
+  checks are clean: one "file missing" constant, no interim code left, migration 3 end to end, privacy, and the seams
+  between filters, text, Copy Text, read on demand and Read Existing. Should-fixes are in progress: README, stale wiki
+  lines, the macOS 14 comment in the Vision recognizer, one SQL constant for "queued by a run", and domain-and-code
+  errors in the measure script. Story 5 (midnight rollover while the panel is open) is partial. The reviewer gathered
+  a **34-item real-Mac checklist** (items 1–34 across tickets 02–08), which becomes docs/wiki/mac-checklist-wave1.md.
