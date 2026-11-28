@@ -523,3 +523,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   and `t3/auto-update` (`736cc11`) cleanly. Wave 2 needs a hand-resolved `ProcessingQueueTests` merge plus the
   conversion of its 2 s real-time waits; an agent is doing that and will then merge wave 2 into `t3/wave3`. PR #34's
   CI passed on its old head, but its fix agent is still pushing, so it isn't merged yet.
+- 2026-11-28: **PR #36 review (read on demand): fix first**, with one should-fix. A request that throws left the
+  waiting copy set, so a later read could copy text after "could not be read". It also found no lost or double reads
+  and no starvation. Snapshot fixtures moved to `none`, which was accepted. A fix agent adds `cancelWaitingTextCopy`
+  and records the reviewer's design for ticket 08's Stop (batch on the runner actor, `readNow` removes ids from the
+  batch, a conditional revert by hash). The 08 review must check 08 against that design.
