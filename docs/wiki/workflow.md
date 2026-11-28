@@ -790,3 +790,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   
   Its wiki and CHANGELOG commit `caa43cc` was held back so the macos-app run isn't cancelled. I push it after the run.
   A high-effort re-check started.
+- 2026-11-28: PR 48 re-check of `31a4c8e` (high): merge. The Pause drop can't race a job starting because `pause()`
+  never suspends. Only Analyze Again jobs are dropped. The move back in `place` can't overwrite, and the index row
+  matches the file in every branch. Nits left: an open-ended Pause during a settings hold isn't refused at the press,
+  and a job hit by Pause while offline shows "paused" until it's back online. In both cases the queue drops the job and
+  nothing is sent. CI passed on `31a4c8e`, and I pushed the held docs commit `caa43cc` to `t3/wave2`. Merge follows
+  that commit's CI.
