@@ -741,3 +741,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: PR 46 (environment: test-run time limit plus `test.log`, the `collectOrFail` helper for 10 stream waits,
   and the `test-await-loop` lint rule) merged into main via merge-if-green at `f41b932`. The wave branches must move
   any new bare `for await` in tests to `collectOrFail` when they next merge main.
+- 2026-11-28: Ticket 09 agent opened PR 47 (head `a6b91b6`, 805 Linux tests). The consent card grants through
+  `AppCoordinator.allowUploads` only if the question and `UserUploadRequests.generation` are unchanged since the press.
+  New copy: "Analyze Again is off: the index is not open". A high-effort review started. In parallel, an agent is
+  merging main (auto-update plus PR 46) into `t3/wave3`.
