@@ -802,3 +802,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   clean-up integration branch `t3/cleanup` was cut from main at `08a677e` rather than from wave 2 as the tickets README
   says, because wave 2 is on main now. Four agents started: wave 3 integration (ticket 06), clean-up 01 (migration 5),
   02 (trash choke point) and 05 (duplicates window). 03 starts when a slot frees.
+- 2026-11-28: Clean-up 02 agent opened PR 49 (head `bb0edc2`, 850 Linux tests). `FileOrganizer.trash` is the only path
+  to the Trash: `trashItem` behind `#if canImport(Darwin)`, every error leaves the file in place, and there's a fake
+  Trash in tests. The exception wording in AGENTS.md and CODING_STANDARDS #1 comes from the spec's drafts. The lint
+  `trash` rule has no allow marker. Unverified: "no Trash on this volume" arriving as `featureUnsupported` (real-Mac
+  checks 3 and 4). A high-effort review started. I also merged main into the docs branch with no conflicts and opened
+  docs PR 51 → main, so specs and tickets reach main and the integration branches.
