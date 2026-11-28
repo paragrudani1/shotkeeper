@@ -725,3 +725,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   safe for feed consumers. Should-fix: after a second conflict, a run that already moved the file says "no longer
   there" with no Undo. Nits: the "text columns" wording, lookup+updatePath in two statements, a press racing `.finished`,
   and a stale ✦ after Fix Settings…. A fix agent started.
+- 2026-11-28: The PR 45 fix agent pushed `dccce6b` (794 Linux tests). Changes: a new `.notSaved(movedTo:renamed:moved:)`
+  outcome with honest copy and an Undo through the run's record; `updatePath(id:from:to:)` as one conditional
+  transaction; `enqueue` returns false when it ignores a job, and the tracker skips a finished job's late updates; the
+  panel observes settings and readiness so ✦ refreshes. Waiting on CI.
