@@ -196,6 +196,38 @@ final class SearchConsentAppTests: TempDirectoryTestCase {
         XCTAssertTrue(enqueued.isEmpty)
     }
 
+    /// "Search in Shotkeeper" with text while the card is open (wave 3 final review): the card is cancelled before
+    /// the text goes in, nothing is granted or sent, and the panel searches the new text. With no text the card stays.
+    /// The rule is core's (`SearchConsentCardTests.testASearchFromAShortcutCancelsTheCardThenSearches`).
+    func testASearchFromAShortcutCancelsTheCardFirst() async throws {
+        try start()
+        defer { close() }
+        try screenshot("Settings window dialog")
+        try screenshot("Invoice March")
+        await showPanel()
+        model.setText("settings")
+        await model.waitForPendingSearch()
+
+        XCTAssertTrue(controller.handle(.analyzeAgain))
+        controller.show(typing: nil, returningFocusTo: nil)
+        await model.waitForPendingSearch()
+        XCTAssertNotNil(model.state.consentCard, "no text: still asking")
+        XCTAssertEqual(model.state.text, "settings")
+
+        controller.show(typing: "invoice", returningFocusTo: nil)
+        XCTAssertNil(model.state.consentCard, "cancelled before the text went in")
+        XCTAssertEqual(model.state.text, "invoice")
+        await model.waitForPendingSearch()
+        XCTAssertEqual(model.selected.map { URL(fileURLWithPath: $0.path).lastPathComponent }, "Invoice March.png")
+        XCTAssertTrue(controller.isVisible)
+        XCTAssertNil(model.state.statusLine, "Cancel leaves no line")
+        XCTAssertTrue(coordinator.settings.uploadGrants.isEmpty, "nothing granted")
+        XCTAssertTrue(enqueued.isEmpty, "nothing queued or sent")
+        controller.resultActions.allowConsent()  // a late Allow (the button) has no card to answer
+        XCTAssertTrue(coordinator.settings.uploadGrants.isEmpty)
+        XCTAssertTrue(enqueued.isEmpty)
+    }
+
     /// A custom endpoint URL that names no endpoint ("gpu-box.lan:8080", no scheme): the real gate reads
     /// `.notConfigured`, and Analyze Again is off with design §5.3's line and a beep for ⇧⌘E; never asked.
     func testAnIncompleteEndpointURLIsOffAndExplainsItself() async throws {

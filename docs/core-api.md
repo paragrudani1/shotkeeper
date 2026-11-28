@@ -58,6 +58,7 @@ At launch, re-enqueue `index.entries(withStatus: .pending)` and `.failed` if you
 | `ExistingTextReading` (`coordinator.existingText`) | `App/Shotkeeper/Coordinator/ExistingTextReading.swift` | "Read Text in Existing Screenshots…" / "Stop Reading Text" over core `ReadExistingText`: `progress`, `countToRead`, `start()`, `stop()` (hands the put-back ids to `onRowsPutBack`, wired to the search panel), `resume()` (in `startServices()`, before the runner starts). |
 | `textRunner` (private) | `App/Shotkeeper/Coordinator/AppCoordinator.swift` | `TextRecognitionRunner` with `VisionTextRecognizer`: `start()` in `startServices()`, `stop()` in `stopServices()`; `readTextNow(id:)` (ticket 07) calls `readNow(id:)` for the search panel. |
 | `UpdateChecks` (`coordinator.updates`) | `App/Shotkeeper/Coordinator/UpdateChecks.swift` | "Check for Updates…" (auto-update): `start()` from `startServices()`, `canCheckForUpdates` (the menu row's enabled state), `checkForUpdates()`. The only file that imports Sparkle (lint `sparkle-import`); manual checks only. |
+| Shortcuts actions (wave 3) | `App/Shotkeeper/Intents/`, `Platform/FrontAppTracker.swift` | `FindScreenshotsIntent` (core `FindScreenshotsRequest.files`), `SearchInShotkeeperIntent` (core `ShortcutSearchText`, then `AppDelegate.showSearchFromShortcut` → `SearchPanelController.show(typing:returningFocusTo:)`, the ⌥⌘S `show()`), `ShortcutsOptions` (the two `AppEnum`s), `ShotkeeperShortcuts` (the App Shortcut). `ShortcutsAppAccess` (index or its problem, the `LaunchSetupGate`, `openSearch`) is registered with `AppDependencyManager` in `AppDelegate.init`; `FrontAppTracker` remembers the last other app so Esc gives the keyboard back after the action activated Shotkeeper. Identifiers are frozen (`docs/design/shortcuts-actions.md` §6); CI's "Check App Intents metadata" pins them. |
 | Test Connection | `App/Shotkeeper/Coordinator/ConnectionTest.swift` | `testConnection(settings:secrets:)` (generated image only). |
 | `SearchResultActions` | `App/Shotkeeper/Platform/SearchResultActions.swift` | Open / Copy Image / Reveal / Copy Text on a search result; `clickCopyTextBadge()`; Edit name: `editName()`, `saveName()`, `cancelName()`, `rename` (wired to `renameFromSearch(rowID:to:)`); Analyze Again: `analyzeAgain() -> AnalyzeAgainPress`, `analyzeAgainJobsChanged(_:)`, `analyzeAgainFinished(rowID:_:)`, `statusLineButton(_:)` (Use This Name through `renameToSuggestion`, Fix Settings… through `fixSettings`), wired to `analyzeAgainAvailability` / `enqueueAnalyzeAgain`; the consent card (ticket 09): `allowConsent()` (core's check against the availability now, then `grantConsent`, wired to Settings' `AppCoordinator.allowUploads`, then `enqueueAnalyzeAgain`) and `cancelConsent()`; `SearchPanelController` routes every key to the card while it is open (`SearchWindowState.consentCardKey`), and `SearchConsentCardView.swift` draws it over the dimmed preview; `readText` (wired to `readTextNow(id:)`; ⇧⌘C on a queued row calls it too); `readsCancelled(_:)` (rows Stop put back drop their waiting copy). `WorkspaceActions`: the `NSWorkspace`/pasteboard calls. |
 | Wave 2 views | `App/Shotkeeper/UI/SearchTitleViews.swift`, `UI/SettingsSubfolderSection.swift` | The search preview's title row, name editor, status line and icon buttons (Edit name, Analyze Again; `SearchView.swift` only hosts them); Settings › General's subfolder picker, example, note and Sort Existing row (`SubfolderSettingsText`, `SortExistingRun`). |
@@ -450,7 +451,29 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `shortcutHint(for:)` (" (⌘D)", the tooltip ending, built from `bindings`),
     `reservedCommandCharacters` (A V X Z H M Q stay free). `SearchKeyMapTests` fail when two actions share a key. The app
     only translates `NSEvent`s (`SearchPanel.swift`) and performs the action (`SearchPanelController.handle`).
+  - Find Screenshots (wave 3 ticket 02, 2026-11-28): **`FindScreenshotsRequest`** (`Search/FindScreenshotsRequest.swift`),
+    the Shortcuts action's core. `init(text:contentType:date:source:limit:)` clamps `limit` to `limits` (1…50, default
+    1); `query` is the search window's `ScreenshotQuery` (source through `SourceKey`, blank = none).
+    `run(in:fileExists:now:calendar:) -> [URL]`: `index.search` for `limit + missingFileAllowance` (20) rows, rows
+    whose file is missing dropped, the first `limit` paths in ranked order; no match → `[]`; index errors are thrown
+    (show `UserFacingError.problem(for:)`). Reads only; sends and logs nothing. The app's intent (ticket 03) maps its
+    parameters to it and wraps the URLs as `IntentFile`s.
+    `files(in:indexProblem:fileExists:now:calendar:) throws(FindScreenshotsFailure)` (ticket 03) is what the app's
+    `FindScreenshotsIntent` calls: `run`, with a nil index (never opened) or a search error turned into
+    **`FindScreenshotsFailure.message`**, the approved Shortcuts error copy (design `shortcuts-actions.md` §4).
+  - Search in Shotkeeper (wave 3 ticket 04, 2026-11-28): **`ShortcutSearchText.fieldText(from:)`**
+    (`Search/ShortcutSearchText.swift`): the action's optional Text → the field text, or nil to open the window as it
+    is (nil, empty or whitespace-only). Words are joined by single spaces (line breaks from a clipboard included). The
+    app's `SearchInShotkeeperIntent` passes the result to `SearchPanelController.show(typing:returningFocusTo:)`, which
+    calls `setText` and then the ⌥⌘S `show()`.
 - **Setup/** (first-run setup; the app renders it)
+  - **`LaunchSetupGate`** (`Setup/LaunchSetupGate.swift`, wave 3 ticket 03): `showsSetupAtLaunch(hasSeenPrivacyNotice:)`
+    is false once an App Intent called `intentStarted()` in this process. The app asks it `intentGrace` (1 s) after
+    launch, so a launch made to run Find Screenshots in the background opens no setup window. AppKit's
+    `launchIsDefaultLaunch` is not an input (also false when saved state is restored). `showsSetupOnReopen(
+    hasSeenPrivacyNotice:)` is for the user opening the running app again: true while setup is unseen, whatever
+    intents ran. `launchFinished(at:)` / `launchFinishedInstant` record `applicationDidFinishLaunching` for the intent's
+    log line.
   - **`UploadConsent.decide(target:grants:capturedAt:userRequest:) -> UploadDecision`** (`Setup/UploadConsent.swift`):
     THE consent decision (CODING_STANDARDS #2), pure. `.allow` for `UploadTarget.thisMac`; for a cloud target only
     when a grant covers the target AND (`capturedAt >= grantedAt` OR a `UserUploadAuthorization` made for the same

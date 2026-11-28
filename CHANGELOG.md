@@ -4,7 +4,7 @@ Release notes for Shotkeeper, newest first. Every release needs a `## <version> 
 workflow fails without one (`shotkeeper-cli release-plan`). The section becomes the GitHub Release text and the notes
 in the app's update window. Write paragraphs and `- ` bullets; inline `code` works, other Markdown shows as plain text.
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-11-29)
 
 Subfolders:
 
@@ -39,8 +39,20 @@ Analyze Again:
   undone.
 - If your current model's destination isn't allowed yet, Shotkeeper asks first in the search window. Nothing is sent
   while Shotkeeper is paused (a request still waiting when you pause is dropped, not sent later) or for a screenshot
-  that matches an exclude rule. The text read from the image stays on
-  your Mac.
+  that matches an exclude rule. The text read from the image stays on your Mac.
+
+Shortcuts:
+
+- Find Screenshots is a new Shortcuts action. Give it some words, and optionally a type, a date (today, yesterday,
+  the last 7 or 30 days) and an app or site. It returns the matching screenshot files, best match first, in the same
+  order as the search window. You get one file unless you raise the limit (up to 50). Leave the words empty to get
+  the newest screenshots. The next step in your shortcut can mail, copy or open them.
+- Find Screenshots runs in the background without opening a window. It only reads Shotkeeper's index on your Mac:
+  nothing is uploaded and the files stay where they are. Only analyzed screenshots are returned, and files you moved
+  or deleted yourself are left out.
+- Search in Shotkeeper is a new Shortcuts action that opens the search window, with any text you give it typed into
+  the search field. You can also say "Search screenshots in Shotkeeper" or "Open Shotkeeper search" to Siri.
+- To add either action, open a shortcut in the Shortcuts editor and search for its name in the action search.
 
 ## 0.2.0 (2026-11-28)
 
