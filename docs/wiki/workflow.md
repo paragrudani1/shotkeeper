@@ -468,3 +468,5 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   removed; branch `t3/probe-shortcuts` can be deleted after.
 - 2026-11-28: PR #18 (ticket 04) got the measured settings, the shared "file missing" constant and a
   slow-first-read test (`aa0901b`), and CI is green. It had never been reviewed, so a review started before merge.
+- 2026-11-28: Probe app removed from Parag's Mac (bundle id checked before deletion; `lsregister -u`; no process left).
+  Branch `t3/probe-shortcuts` is kept as prior art until wave 3 lands, then deleted. Wave 3 tickets started.
