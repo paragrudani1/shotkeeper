@@ -879,4 +879,5 @@ Deviation recorded above (2026-11-28, Parag: "just release"). Nothing below was 
   only in CI (`macos-app`).
 - 2026-11-28 (ticket 10, `6441392`, main merged): `SCRATCH=.build/linux-w2-10 scripts/test-linux.sh` green, 828
   tests (twice: after the merge and after the spelling fix); `scripts/lint.sh` ok, no new `lint-allow`. Pushed to
-  `t3/wave2` as a fast-forward; CI run 46189632922: `linux-core` green, `macos-app` running at hand-back.
+  `t3/wave2` as a fast-forward; CI run 46189632922: `linux-core` and `macos-app` green. Its artifact has 266 PNGs;
+  `menu-sorting-dark` shows Stop Sorting under Process Existing and Check for Updates… between About and Quit.
