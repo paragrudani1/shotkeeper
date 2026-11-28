@@ -392,3 +392,56 @@ Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration bran
   copied", "No text found in this screenshot." and "The text could not be read.".
 - Quick Look (Space): does macOS Live Text let the user select part of the text? Record the result here (spec
   "Which key copies the text"; design §9).
+
+## Ticket 07: read one screenshot on demand (2026-11-28, branch `t3/w1-07-read-on-demand`)
+
+### What was built
+- Core `TextRecognitionRunner.readNow(id:) throws -> Bool`: marks the row `pending` through the new
+  `ScreenshotIndex.requestText(id:)` and reads it next, before the rows already queued. The runner keeps a list of
+  requested ids; its pass takes the latest requested row that is still `pending` (`ScreenshotIndex.pendingTextRow(id:)`),
+  else the newest `pending` row as before. The only change to shared runner code is that one next-row choice in
+  `drain()` (ticket 08 builds on the same runner).
+- Core `SearchWindowState`: a never-read row's badge is `.copyText`; `requestCopyText` records a wait for `.readFirst`
+  too; `clickCopyTextBadge(pasteboardChangeCount:) -> CopyTextBadgeClick` (`.readAgain(id:)` on a failed row, else
+  what ⇧⌘C does); `Announcement.readingText` ("Reading text").
+- App: `SearchResultActions.readText` (wired to `AppCoordinator.readTextNow(id:)`, which calls the runner) and
+  `clickCopyTextBadge()`; `SearchViewActions.copyText` became `clickCopyTextBadge`.
+
+### Decisions
+- 2026-11-28: **the interim behaviour of ticket 06 is gone** (supersedes the two "interim until ticket 07" lines and
+  the "until ticket 07, a click on Read text again" line above). A never-read row shows the Copy Text badge like a
+  ready one; ⇧⌘C or a click asks the runner to read it now, announces "Reading text", and copies under the late-copy
+  rule. On a failed row the badge re-reads it ahead of the queue (the badge turns to "Reading text…" on the mark's
+  refresh) and copies nothing, then or after the read; ⇧⌘C there still only shows the error pill. No beep remains.
+- 2026-11-28: **`requestText(id:)` marks only a `done` row whose text is NULL or `failed`.** A `pending` row is left
+  as it is (and still moves to the front of the runner's list); `done` with text and `none` are not re-read. It sets
+  only `text_status`: `text_error` stays until the read writes over it (the conditional write sets every text column).
+  It publishes `.updated` only when it changed the row, so refreshes still go through the panel's debounced feed.
+- 2026-11-28: **a request does not interrupt a read in progress** (one at a time keeps Vision's memory bounded); the
+  requested row is read right after it. With several requests, **the latest is read first**: it is the row the user is
+  looking at, and an older request's copy has been dropped by the late-copy rule if the user moved on.
+- 2026-11-28: **a refresh that lands before the runner's mark keeps the copy waiting.** `resolveWaitingTextCopy`
+  treats `.readFirst` for the waited-for row like `.wait`. Before, it dropped the request ("saved again as never read").
+- 2026-11-28: a request the index could not store (the write threw) shows "The text could not be read." The error
+  itself is not shown or logged. A request that returns false (row not analysed or already read) does nothing; the
+  next refresh shows the row as it is.
+- 2026-11-28: **the search snapshots' fixture rows have text status `none`.** With a never-read row now showing the
+  badge, the fixtures' NULL status would have added a Copy Text badge to every search snapshot. `none` is the one status
+  with no badge, so every existing PNG stays as it was (ticket 07: "existing ones unchanged"), and the `search-text-*`
+  snapshots set their own status as before. No new snapshot names.
+- 2026-11-28, **for ticket 08:** a row asked for with `readNow` may also be in 08's batch. If 08's Stop sets rows still
+  `pending` back to their previous state, a row the user is waiting to copy goes back to NULL and is not read; the
+  waiting copy then waits until the user moves on (nothing is written). 08 may want to leave rows in the runner's
+  request list `pending`.
+
+### Verification
+- 2026-11-28: every slice was written red first. Checked by hand that the new runner tests fail without what they
+  cover: no request list (7 fail), requests read oldest first instead of latest (`testTheLatestRequestIsReadFirst`),
+  `requestText` without the `done` check (4 fail); and `SearchCopyTextTests` with `.readFirst` dropping the wait again
+  (3 fail).
+
+### Real-Mac checks (CI can't see these)
+- Copying from an old (never-read) screenshot copies after a short wait; VoiceOver says "Reading text", then "Text
+  copied".
+- Switching rows during that wait leaves the clipboard alone.
+- "Read text again" on a file that is back in place succeeds, and the badge reads Copy Text without copying.

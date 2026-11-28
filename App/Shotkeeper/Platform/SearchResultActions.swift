@@ -11,8 +11,11 @@ final class SearchResultActions {
     var hidePanel: @MainActor () -> Void = {}
     /// Posts a VoiceOver announcement from the panel.
     var announce: @MainActor (String) -> Void = { _ in }
-    /// Copy Text on a row that was never read. Ticket 07 reads it on demand; until then this beeps.
-    var beep: @MainActor () -> Void = { NSSound.beep() }
+    /// Reads row `id` now, ahead of the queue (core `TextRecognitionRunner.readNow`, through the coordinator): Copy
+    /// Text on a never-read row, and "Read text again". Returns whether the row is queued. The default reads nothing.
+    var readText: @MainActor (Int64) async throws -> Bool = { _ in false }
+    /// The last read request (tests await it).
+    private(set) var readRequest: Task<Void, Never>?
     /// Where Copy Image and Copy Text write (tests use a private one).
     var pasteboard: NSPasteboard = .general
 
@@ -43,7 +46,7 @@ final class SearchResultActions {
         announce("Copied")
     }
 
-    /// ⇧⌘C or the Copy Text badge, by the selection's text status (core `CopyTextOutcome`). A row still being read
+    /// ⇧⌘C, by the selection's text status (core `CopyTextOutcome`). A row still being read, or never read (read now),
     /// copies when its text arrives, unless the clipboard changed or the panel moved on (`resolveWaitingTextCopy`).
     /// Returns false when nothing is selected.
     @discardableResult
@@ -52,6 +55,17 @@ final class SearchResultActions {
         guard outcome != .notAvailable else { return false }
         perform(outcome)
         return true
+    }
+
+    /// A click on the Copy Text badge (or its VoiceOver action). "Read text again" re-reads the failed row ahead of
+    /// the queue and copies nothing; every other badge does what ⇧⌘C does.
+    func clickCopyTextBadge() {
+        switch model.clickCopyTextBadge(pasteboardChangeCount: pasteboard.changeCount) {
+        case .readAgain(let id):
+            read(id)  // the badge turns to "Reading text…" on the mark's refresh
+        case .copyText(let outcome):
+            perform(outcome)
+        }
     }
 
     /// After each refresh: a waiting Copy Text whose row has been read is performed or dropped (late-copy rule).
@@ -72,14 +86,29 @@ final class SearchResultActions {
             model.showNoText()
             announce(SearchWindowState.noTextMessage)
         case .failed:
-            // Ticket 07 makes the badge re-read the row; ⇧⌘C keeps showing why it has no text.
+            // ⇧⌘C shows why the row has no text; the badge ("Read text again") is what re-reads it.
             report(outcome.message ?? SearchWindowState.textFailedMessage)
         case .wait:
             break  // the badge shows "Reading text…"; the copy happens after the row's `.updated` refresh
-        case .readFirst:
-            beep()  // interim until ticket 07: a never-read row has no badge and ⇧⌘C beeps
+        case .readFirst(let id):
+            // Core recorded the wait; the copy happens after the read's refresh, under the late-copy rule.
+            announce(SearchWindowState.Announcement.readingText)
+            read(id)
         case .notAvailable:
             break
+        }
+    }
+
+    /// Asks the runner to read row `id` now. A request the index could not store says the text could not be read; the
+    /// error itself is not shown or logged.
+    private func read(_ id: Int64) {
+        let readText = readText
+        readRequest = Task { [weak self] in
+            do {
+                _ = try await readText(id)
+            } catch {
+                self?.report(SearchWindowState.textFailedMessage)
+            }
         }
     }
 

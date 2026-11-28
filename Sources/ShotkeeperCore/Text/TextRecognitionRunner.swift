@@ -27,6 +27,8 @@ public actor TextRecognitionRunner {
     private var runTask: Task<Void, Never>?
     private var stopped = false
     private var isDraining = false
+    /// Rows asked for by `readNow(id:)`, the latest request first; each is read before the newest-first queue.
+    private var requested: [Int64] = []
 
     public init(index: ScreenshotIndex, recognizer: any TextRecognizer) {
         self.index = index
@@ -56,14 +58,41 @@ public actor TextRecognitionRunner {
         runTask = nil
     }
 
-    /// Reads `pending` rows, newest first, until none is left, `stop()` is called or a write throws. Returns at once
+    /// Copy Text on a never-read row, or "Read text again" on a failed one (ticket 07, spec "Existing rows on
+    /// request"): marks row `id` `pending` (`ScreenshotIndex.requestText`) and reads it next, before the rows already
+    /// queued. A read in progress is not interrupted (one at a time); the requested row comes right after it. When
+    /// several rows are requested, the latest request is read first. Returns whether the row is `pending` now (false
+    /// for a row that is not analysed, already read, or has no text).
+    ///
+    /// The mark publishes `.updated`, which wakes a started runner; the change feed also refreshes an open search.
+    @discardableResult
+    public func readNow(id: Int64) throws -> Bool {
+        requested.removeAll { $0 == id }
+        requested.insert(id, at: 0) // before the write, so a pass woken by its change already reads this row first
+        guard try index.requestText(id: id) else {
+            requested.removeAll { $0 == id }
+            return false
+        }
+        return true
+    }
+
+    /// The next row to read: the latest requested row still `pending`, else the newest `pending` row.
+    private func nextRow() throws -> IndexedScreenshot? {
+        while let id = requested.first {
+            if let row = try index.pendingTextRow(id: id) { return row }
+            requested.removeFirst() // read, or no longer queued
+        }
+        return try index.newestPendingTextRow()
+    }
+
+    /// Reads `pending` rows, requested rows first (`readNow(id:)`), then newest first, until none is left, `stop()` is called or a write throws. Returns at once
     /// when a pass is already running (that pass looks for the next row after each one, so it also reads rows queued
     /// meanwhile). A refused write (hash or path changed) goes on: the next row is that one again, re-read.
     public func drain() async {
         guard !isDraining else { return }
         isDraining = true
         defer { isDraining = false }
-        while !stopped, let row = try? index.newestPendingTextRow() {
+        while !stopped, let row = try? nextRow() {
             let result: TextRecognitionResult
             if !FileManager.default.fileExists(atPath: row.path) {
                 result = .failed(reason: Self.fileMissingReason)
