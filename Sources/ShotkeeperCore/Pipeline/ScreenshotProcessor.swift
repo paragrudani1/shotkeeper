@@ -309,11 +309,9 @@ public final class ScreenshotProcessor: Sendable {
             throw error
         }
         _ = try? index.updatePath(from: url.path, to: finalURL.path)
-        if var row = try? index.lookup(byPath: finalURL.path) {
-            row.title = stem
-            row.note = [row.note, "renamed by the user"].compactMap { $0 }.joined(separator: "; ")
-            _ = try? index.save(row)
-        }
+        // One targeted write, not lookup + save: a save would write back text columns read before a text read or a
+        // Stop of "Read Text in Existing Screenshots…" that happened meanwhile.
+        _ = try? index.recordManualRename(path: finalURL.path, title: stem)
         return ManualRenameResult(finalURL: finalURL, undoRecordID: record.id)
     }
 

@@ -88,8 +88,11 @@ final class SearchResultActions {
         case .failed:
             // ⇧⌘C shows why the row has no text; the badge ("Read text again") is what re-reads it.
             report(outcome.message ?? SearchWindowState.textFailedMessage)
-        case .wait:
-            break  // the badge shows "Reading text…"; the copy happens after the row's `.updated` refresh
+        case .wait(let id):
+            // Queued, maybe behind hundreds of rows from "Read Text in Existing Screenshots…": read it now, ahead of
+            // them (story 36). That also takes it out of such a run, so Stop leaves it queued. The badge shows
+            // "Reading text…"; the copy happens after the read's `.updated` refresh.
+            prioritize(id)
         case .readFirst(let id):
             // Core recorded the wait; the copy happens after the read's refresh, under the late-copy rule.
             announce(SearchWindowState.Announcement.readingText)
@@ -113,6 +116,20 @@ final class SearchResultActions {
                 self?.report(SearchWindowState.textFailedMessage)
             }
         }
+    }
+
+    /// Moves an already queued row `id` to the front (`readText`). Its copy keeps waiting whatever the answer: the
+    /// row is still queued, or was read meanwhile (the refresh copies). A run's Stop that puts the row back drops the
+    /// copy through `readsCancelled(_:)`.
+    private func prioritize(_ id: Int64) {
+        let readText = readText
+        readRequest = Task { _ = try? await readText(id) }
+    }
+
+    /// Rows whose read will not happen any more: "Stop Reading Text" put them back (`ExistingTextReading.stop()`). A
+    /// Copy Text waiting for one of them is dropped, so it does not wait for ever. Other waiting copies are kept.
+    func readsCancelled(_ ids: [Int64]) {
+        for id in ids { model.cancelWaitingTextCopy(id: id) }
     }
 
     /// A file moved or deleted after it was indexed: say so instead of failing silently; the panel stays open.

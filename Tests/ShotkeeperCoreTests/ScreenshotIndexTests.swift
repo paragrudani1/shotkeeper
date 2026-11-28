@@ -234,7 +234,9 @@ final class ScreenshotIndexTests: XCTestCase {
             XCTAssertNil(row.recognizedText, path)
             XCTAssertNil(row.textRecognizedBy, path)
             XCTAssertNil(row.textError, path)
+            XCTAssertNil(row.textStatusBeforeRun, "\(path): not queued by a run")
         }
+        XCTAssertEqual(try index.queuedExistingTextIDs(), [])
         // The new triggers keep FTS in step after the migration too.
         try index.save(.testRow("/a.png") { $0.title = "Renamed"; $0.recognizedText = "Quarterly figures" })
         XCTAssertEqual(try index.search("acme"), [])
@@ -305,7 +307,9 @@ final class ScreenshotIndexTests: XCTestCase {
              "source_app_or_site", "content_type", "description", "tags", "key_text", "date_mentioned", "produced_by",
              "billed_input_tokens", "status", "last_error", "note"]),
         (2, ["restored_by_undo"]),
-        (3, ["recognized_text", "text_status", "text_recognized_by", "text_error"]),
+        // 2026-11-28: `text_status_before_run` added to 3 before it shipped (wave 1 ticket 08; wiki). Wave 2's (4, …)
+        // line goes after this one.
+        (3, ["recognized_text", "text_status", "text_recognized_by", "text_error", "text_status_before_run"]),
     ]
 
     /// The migrated table has exactly the declared columns, in order: a column without its migration (or the other
@@ -317,6 +321,33 @@ final class ScreenshotIndexTests: XCTestCase {
     }
 
     /// Every column survives save → read by its own name (a mixed-up read would swap two values).
+    /// A manual rename writes only the title and the note: text columns written meanwhile (a read, or a Stop of
+    /// "Read Text in Existing Screenshots…") are not overwritten with values read before.
+    func testManualRenameWritesOnlyTitleAndNote() async throws {
+        let index = try ScreenshotIndex.inMemory()
+        try index.save(.testRow("/a.png") { $0.title = "Old"; $0.note = "kept name: no title" })
+        try index.save(.testRow("/b.png") { $0.title = "Other" })
+        let changes = index.changes()
+        // Queued by a run, then the user's rename lands: the run column and text status stay as stored.
+        XCTAssertEqual(try index.queueExistingForText().count, 2)
+
+        XCTAssertTrue(try index.recordManualRename(path: "/a.png", title: "March invoice"))
+        XCTAssertTrue(try index.recordManualRename(path: "/b.png", title: "Globex"))
+        XCTAssertFalse(try index.recordManualRename(path: "/missing.png", title: "x"))
+
+        let a = try XCTUnwrap(index.lookup(byPath: "/a.png"))
+        XCTAssertEqual(a.title, "March invoice")
+        XCTAssertEqual(a.note, "kept name: no title; renamed by the user")
+        XCTAssertEqual(a.textStatus, .pending)
+        XCTAssertEqual(a.textStatusBeforeRun, .notRequested)
+        XCTAssertEqual(try index.lookup(byPath: "/b.png")?.note, "renamed by the user")
+        XCTAssertEqual(try index.search("march").map(\.path), ["/a.png"], "FTS follows the title")
+        var iterator = changes.makeAsyncIterator()
+        var seen: [IndexChange] = []
+        while seen.count < 4, let change = await iterator.next() { seen.append(change) }
+        XCTAssertEqual(seen.suffix(2).map(\.path), ["/a.png", "/b.png"], "each rename publishes `.updated`")
+    }
+
     func testEveryColumnRoundTrips() throws {
         let index = try ScreenshotIndex.inMemory()
         let row = IndexedScreenshot.testRow("/full.png") {
@@ -342,6 +373,7 @@ final class ScreenshotIndexTests: XCTestCase {
             $0.textStatus = .failed
             $0.textRecognizedBy = "vision-r3-accurate-h1/96-lc0"
             $0.textError = "file missing"
+            $0.textStatusBeforeRun = .failed
         }
         var expected = row
         expected.id = try index.save(row)
