@@ -77,6 +77,12 @@ final class SearchViewModel {
         if state.setText(text) { schedule(after: debounce) }
     }
 
+    /// "Search in Shotkeeper": cancels an open consent card and drops an open name edit before the text goes in
+    /// (`SearchWindowState.searchFromShortcut`); nil changes nothing. The search runs at once, as nobody is typing.
+    func searchFromShortcut(_ text: String?) {
+        if state.searchFromShortcut(text) { schedule(after: .zero) }
+    }
+
     func selectChip(_ chip: SearchChip) {
         if state.selectChip(chip) { schedule(after: .zero) }
     }

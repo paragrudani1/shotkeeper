@@ -95,6 +95,10 @@ jobs:
       - name: Info.plist check self-test (bash 3.2, real plutil)
         run: /bin/bash scripts/check-app-plist.sh --self-test
 
+      # Fake bundles (wave 3 final review). Here, not in linux-core: the swift container has no python3.
+      - name: App Intents metadata check self-test (bash 3.2)
+        run: /bin/bash scripts/check-app-intents.sh --self-test
+
       - name: Release script self-tests (bash 3.2, fakes)
         run: |
           /bin/bash scripts/import-signing-cert.sh --self-test
@@ -134,6 +138,11 @@ jobs:
             -project App/Shotkeeper.xcodeproj -scheme Shotkeeper -configuration Release \
             -destination 'platform=macOS' -derivedDataPath "$DERIVED_DATA" \
             CODE_SIGNING_ALLOWED=NO
+
+      # Shortcuts finds the actions only through the build-time Metadata.appintents; saved shortcuts store the intent,
+      # parameter and AppEnum identifiers it pins. The release build job runs the same script.
+      - name: Check App Intents metadata
+        run: /bin/bash scripts/check-app-intents.sh "$DERIVED_DATA/Build/Products/Release/Shotkeeper.app"
 
       - name: xcodebuild test (Debug)
         env:

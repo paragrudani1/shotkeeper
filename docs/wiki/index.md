@@ -19,12 +19,13 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
   index migration (3) for the text columns, FTS rebuild and filter indexes, a deviation from the spec's two;
   `ftsColumns` and weights; the conditional text write. Ticket 02's date filter: core `DateFilter`, picker state in
   core, Esc order, newest-taken order with a date, no-match buttons, the `screenshots_taken_at` query plan, one clock
-  and calendar for index and panel. Ticket 03's source filter: the `SourceKey` normalization rule (fold case,
-  diacritics and width, drop `www.` and a lone top-level domain, no alias table). Ticket 04's text runner and its
-  privacy rule: recognized text never leaves the Mac (never in a prompt, tags, logs or CLI output). Ticket 06's Copy
-  Text: the badge on the image (a departure from a button), ⇧⌘C, the late-copy rule, the panel refreshing on index
-  changes. Tickets 07 and 08: read on demand, "Read Text in Existing Screenshots…", column `text_status_before_run`
-  (migration 3 amended before release), Stop and Copy Text (2026-11-28).
+  and calendar for index and panel, real-Mac checks (2026-11-28). Ticket 03's source filter: the `SourceKey`
+  normalization rule (fold case, diacritics and width, drop `www.` and a lone top-level domain, no alias table).
+  Ticket 04's text runner and its privacy rule: recognized text never leaves the Mac (never in a prompt, tags, logs or
+  CLI output). Ticket 06's Copy Text: the badge on the image (a departure from a button), ⇧⌘C, the late-copy rule,
+  the panel refreshing on index changes, the interim never-read behaviour until 07 (2026-11-28). Tickets 07 and 08:
+  read on demand, "Read Text in Existing Screenshots…", column `text_status_before_run` (migration 3 amended before
+  release), Stop and Copy Text (2026-11-28).
 - [mac-checklist-wave1](mac-checklist-wave1.md): the consolidated real-Mac checklist for wave 1 (tickets 02–08), each
   item marked agent-checkable or needing Parag (2026-11-28).
 - 2026-11-28: story 50 of the wave 1 spec ("as a user on macOS 14") is superseded by decision D1 (minimum macOS 15);
@@ -39,6 +40,16 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
   snapshots checked, real-Mac checks in one list, not run (Parag: release 0.3.0, feedback instead) (2026-11-28); PR 48 final review:
   Pause refuses and drops Analyze Again, no menu Undo mid-sort, `place` reverts an unrecorded move, rule Off keeps
   subfolders, Sort Existing skips a watched folder inside the organized folder (2026-11-28).
+- [shortcuts-spotlight](shortcuts-spotlight.md): wave 3 (Shortcuts actions, Spotlight): Parag's D1 = macOS 15
+  and D2 = rely on macOS Spotlight (no Core Spotlight), `[IntentFile]` not `FileEntity`, the privacy rules (on the
+  Mac, no `UploadConsent`, counts and timings only in logs); ticket 02's core `FindScreenshotsRequest`, the
+  `limit + 20` missing-file rule, `AppIntents`/`CoreSpotlight` forbidden in core, the trashed-rows note; ticket 03's
+  Find Screenshots intent (files in place, error copy, intent-launch setup suppression, CI metadata check pinned to
+  `extract.actionsdata`, no placeholder/result-name API) (2026-11-28); ticket 04's Search in Shotkeeper (one show
+  path with ⌥⌘S, `ShortcutSearchText`, focus back through `FrontAppTracker`, Siri phrases) (2026-11-28); ticket 06
+  integration: main merged (PR 48), all 45 spec stories against the code, story 19's trashed test still owed, image
+  text in Spotlight not claimed until ticket 05, real-Mac checks in one list, not run (Parag: release 0.3.0, feedback
+  instead), `t3/probe-shortcuts` deletable after the merge (2026-11-28).
 - [ui-polish](ui-polish.md): UI polish PRs (spec `../specs/ui-polish-2026-11.md`): toast batching, restored-by-undo rule, status item menu, focus, deviations; PR 2 search window rules, Quick Look, batch view; PR 3 setup steps, consent and watch gate, computed Clairic cost, icon geometry (2026-11-21); the consent choke point `UploadConsent.decide` (2026-11-22); PR 4 Settings scene, shortcut recorder, filename style, contrast; app icon: one geometry source, SVG + asset catalog + Icon Composer `.icon` (shipped on every macOS, Parag's decision), glyph stays code-drawn (2026-11-22).
 
 - [prefactor-app](prefactor-app.md): app prefactor before the eight features: `AppCoordinator` parts (`FolderCapture`, `FileActions`), search-panel action set, search key table in core (`SearchKeyMap`), shared app test harness and row builder, snapshots per screen, `scripts/lint.sh` in CI (2026-11-28).

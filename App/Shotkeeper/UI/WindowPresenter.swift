@@ -27,6 +27,16 @@ final class WindowPresenter {
 
     func isShown(id: String) -> Bool { windows[id]?.isVisible == true }
 
+    /// Brings a shown (or minimized) window to the front, keeping its content. False when it is closed or was never
+    /// shown.
+    func bringToFront(id: String) -> Bool {
+        guard let window = windows[id], window.isVisible || window.isMiniaturized else { return false }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+        return true
+    }
+
     /// Closes and forgets the window, so the next `show` builds fresh content.
     func close(id: String) {
         windows[id]?.close()

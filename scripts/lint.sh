@@ -5,7 +5,9 @@
 #
 # Rules (Swift sources only; tests only where a rule says so; lines that are only a comment are ignored):
 #   core-imports  Sources/ShotkeeperCore imports only Foundation, FoundationNetworking, Dispatch, Darwin, Glibc,
-#                 SQLite3 and CSQLite: no AppKit, SwiftUI, ImageIO, Security, CoreServices (core builds on Linux).
+#                 SQLite3 and CSQLite: no AppKit, SwiftUI, ImageIO, Security, CoreServices (core builds on Linux),
+#                 and no AppIntents or CoreSpotlight (Shortcuts and Spotlight code lives in the app; spec
+#                 docs/specs/shortcuts-spotlight-2026-11.md, "Where code lives").
 #   file-op       FileManager removeItem/trashItem/moveItem/replaceItem, NSWorkspace recycle and POSIX
 #                 unlink/unlinkat/rmdir/rename/renameat/renamex_np and module-qualified remove (`Darwin.remove(`)
 #                 only in FileOrganizer, NoReplaceRename and UndoLog (CODING_STANDARDS #1). A line that deletes or
@@ -99,6 +101,8 @@ public import AppKit
 package import SwiftUI
 internal import CoreGraphics
 import Foundation; import Security
+import AppIntents
+@preconcurrency import CoreSpotlight
 func trash() { try? FileManager.default.trashItem(at: u, resultingItemURL: nil) }
 func send() async throws { _ = try await analyzer.analyze(p, context: c) }
 EOF
@@ -165,13 +169,13 @@ func hang3() async { var it = changes.makeAsyncIterator(); _ = await it.next() }
 func hang4() async { for  await _ in changes {} } // lint-allow: test-await-loop
 EOF
   output="$(LINT_ROOT="$tmp" "$0" 2>&1 || true)"
-  # core: 7 imports (AppKit, Security, SwiftUI.Color, public AppKit, package SwiftUI, internal CoreGraphics,
-  # `; import Security`) + trashItem + analyze = 9; app: removeItem + unlink + recycle + unlinkat + rmdir +
-  # 3 qualified remove + spaced removeItem + 4 bad file-op markers + 1 bad analyze marker = 14;
+  # core: 9 imports (AppKit, Security, SwiftUI.Color, public AppKit, package SwiftUI, internal CoreGraphics,
+  # `; import Security`, AppIntents, CoreSpotlight) + trashItem + analyze = 11; app: removeItem + unlink + recycle +
+  # unlinkat + rmdir + 3 qualified remove + spaced removeItem + 4 bad file-op markers + 1 bad analyze marker = 14;
   # deep-sign: 2 in scripts/sign.sh + 1 in the workflow + 1 in App/project.yml + 1 in the xcconfig = 5;
   # sparkle-import: 4 in App/Shotkeeper/Sparkle.swift + 1 in a test + 1 in the CLI = 6;
   # test-await-loop: for await + for try await + makeAsyncIterator + 1 marker without a reason = 4
-  expected=38
+  expected=40
   found="$(printf '%s\n' "$output" | grep -c '^  ' || true)"
   if [ "$found" != "$expected" ]; then
     echo "self-test: expected $expected violations, got $found:"; printf '%s\n' "$output"; exit 1
@@ -225,7 +229,7 @@ while IFS= read -r hit; do
     esac
   done
 done < <(code_matches "$import_regex" Sources/ShotkeeperCore)
-report core-imports "ShotkeeperCore must build on Linux: Foundation-only imports (AGENTS.md)" "${bad_imports%$'\n'}"
+report core-imports "ShotkeeperCore must build on Linux: Foundation-only imports, no AppIntents/CoreSpotlight (AGENTS.md)" "${bad_imports%$'\n'}"
 
 # file-op
 file_op_homes='^Sources/ShotkeeperCore/Files/(FileOrganizer|NoReplaceRename|UndoLog)\.swift:'
