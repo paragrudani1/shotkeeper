@@ -1,7 +1,7 @@
 # Wave 1: search filters and Copy Text (2026-11-28)
 
 Implementation notes and departures for the [wave 1 spec](../specs/search-filters-and-text-2026-11.md) (on
-`t3/roadmap-2026-11`, PR #12, until it merges) and the approved [design](../design/search-filters-and-text.md).
+`t3/roadmap-2026-11`, PR #12, until it merges; *superseded 2026-11-28: it merged as PR #12*) and the approved [design](../design/search-filters-and-text.md).
 Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration branch `t3/wave1-search`. API map:
 [../core-api.md](../core-api.md). The spec's requirements are not edited; deviations go here.
 
@@ -65,7 +65,7 @@ Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration bran
   highest line not yet placed when the two centres are less than half the smaller box height apart. Each row is
   read left to right, and every line stays on its own "\n" line. `NormalizedBox` uses Vision's convention
   (normalized, origin at the bottom left), so the app passes `boundingBox` through unchanged.
-- 2026-11-28 (`1d9f0e2`): **Vision constants are PROVISIONAL.** `VisionTextSettings.current` = Apple's defaults
+- 2026-11-28 (`1d9f0e2`): **Vision constants are PROVISIONAL.** *Superseded 2026-11-28 by "Vision constants measured" below.* `VisionTextSettings.current` = Apple's defaults
   (`.accurate`, `minimumTextHeight` 1/32, language correction on), so `text_recognized_by` =
   `vision-r3-accurate-h1/32-lc1`. Automatic language detection is on with `.accurate`. These are not chosen values:
   PR #18 must not merge until Parag's results are in `../research/vision-ocr-settings.md` and the constants are set
@@ -134,7 +134,7 @@ Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration bran
   ok; `TextRecognitionRunnerTests` 5 runs in a row green. Checked by hand: dropping `AND path = ?` fails both
   rename/Undo tests; `continue` instead of ending the pass on a thrown write fails the write-error test.
 - 2026-11-28 (ticket 04), open real-Mac checks for Parag: a new screenshot's words become searchable within seconds;
-  rename toast timing is unchanged; Vision works on macOS 14; memory stays bounded while reading.
+  rename toast timing is unchanged; Vision works on macOS 14 (*superseded 2026-11-28: the minimum is macOS 15, decision D1 in [architecture](architecture.md)*); memory stays bounded while reading.
 - 2026-11-28 (PR #18 review), one more real-Mac check: **a tall or scrolling capture**, its threshold and peak memory.
   1/32 is relative to the image height, so on a capture many screens tall the minimum text height is many times a
   normal line and body text may be skipped; and Vision reads the original at full resolution, so check peak memory.
@@ -601,3 +601,26 @@ Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration bran
 - "Read text again" on a file that is back in place succeeds, and the badge reads Copy Text without copying.
 - "Read text again" on a file that is still missing fails silently (Reading → Read text again); confirm this is
   acceptable.
+
+## Final review fixes (2026-11-28, branch `t3/w1-final`)
+
+- 2026-11-28: **spec story 5 is now met while the panel is open.** "Today" was only resolved again when a search ran,
+  so a panel left open over midnight kept showing the old day under a date filter. `SearchViewModel.refresh()` (panel
+  shown) now also waits until `CalendarDay.nextDayStart(after:calendar:)`, by the model's `now()` and
+  `time.calendar`, searches again, and waits for the next midnight; `windowHidden()` cancels the wait. The wait is
+  `Task.sleep` (an injected `sleep` in tests), whose continuous clock keeps counting while the Mac sleeps, so a Mac
+  that wakes after midnight searches at once. Known gap: a wall-clock or time-zone change while the panel is open is
+  not followed until the next search (typing, any filter, reopening). Tests: `testTheNextDayStartsAtLocalMidnight`
+  (core, DST day included) and `testAnOpenPanelSearchesAgainAtLocalMidnight` (app, injected clock and sleep).
+- 2026-11-28: **the "queued by a run" rule has one SQL copy**, `ScreenshotIndex.queuedByRunCondition`, used by
+  `requestText(id:)`, `unqueueExistingText()` and `queuedExistingTextIDs()`; `IndexedScreenshot.isQueuedByReadExisting`
+  is the same rule on a loaded row. Statuses are bound from `TextStatus` / `ProcessingStatus` raw values instead of
+  SQL literals. No behaviour change; every test passed unchanged.
+- 2026-11-28: **"Read the text in 180 screenshots." gets a full stop.** Design §5 writes the done message without one,
+  but every other menu message of the run ends with one ("… 2 could not be read.", "Stopped reading text. …"), so the
+  design table is inconsistent; the code follows the sentences around it.
+- 2026-11-28: the tooltips that name a search key ("(⌘D)", "(⌘S)", "(⇧⌘C)") are built from `SearchKeyMap`
+  (`shortcutHint(for:)`), so they can't drift from the key table.
+- 2026-11-28: the consolidated real-Mac checklist for wave 1 is [mac-checklist-wave1](mac-checklist-wave1.md).
+- 2026-11-28: README describes wave 1. It makes no claim that macOS Spotlight finds text inside screenshots: that
+  check is still pending.

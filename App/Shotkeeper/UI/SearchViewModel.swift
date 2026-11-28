@@ -30,6 +30,9 @@ final class SearchViewModel {
     @ObservationIgnored var resultsApplied: @MainActor () -> Void = {}
     @ObservationIgnored let debounce: Duration
     @ObservationIgnored let now: () -> Date
+    /// Waits until the next local day while the panel is open (`Task.sleep`, whose clock keeps counting while the Mac
+    /// sleeps). Injected by tests.
+    @ObservationIgnored let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored let time: TimeLabel
     @ObservationIgnored private var searchFunction: SearchFunction
     @ObservationIgnored private let sourcesFunction: SourcesFunction
@@ -39,9 +42,12 @@ final class SearchViewModel {
     @ObservationIgnored private var pendingHasNotStarted = false
     @ObservationIgnored private var sourceLoad: Task<Void, Never>?
     @ObservationIgnored private var pillTask: Task<Void, Never>?
+    /// Searches again when the local day changes, while the panel is open (spec story 5).
+    @ObservationIgnored private var newDayTask: Task<Void, Never>?
 
     init(debounce: Duration = .milliseconds(150), state: SearchWindowState = SearchWindowState(),
          now: @escaping () -> Date = Date.init, time: TimeLabel = TimeLabel(calendar: .autoupdatingCurrent),
+         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
          search: @escaping SearchFunction, sources: @escaping SourcesFunction = { [] }) {
         self.debounce = debounce
         var state = state
@@ -49,6 +55,7 @@ final class SearchViewModel {
         state.time = time
         self.state = state
         self.now = now
+        self.sleep = sleep
         self.time = time
         self.searchFunction = search
         self.sourcesFunction = sources
@@ -205,13 +212,14 @@ final class SearchViewModel {
         schedule(after: .zero)
     }
 
-    /// Runs the current query now (panel shown).
+    /// Runs the current query now (panel shown), and again each time the local day changes until the panel hides.
     func refresh() {
         schedule(after: .zero)
+        searchAgainAtTheNextDay()
     }
 
     /// A listed row changed in the index (the panel's change feed). Searches again after the debounce, so a burst of
-    /// changes (ticket 07 marks many rows pending at once) runs one search. When a search is already waiting (typing,
+    /// changes (ticket 08 marks many rows pending at once) runs one search. When a search is already waiting (typing,
     /// a chip, an earlier change), that search reads the index after this change, so nothing is scheduled: the typing
     /// debounce is neither cancelled nor pushed back, and the typed words are searched as they would have been.
     func refreshAfterIndexChange() {
@@ -222,6 +230,8 @@ final class SearchViewModel {
     func windowHidden() {
         // Leaving a batch view: search again now, so its rows are not what the next open shows first.
         if state.windowHidden() { schedule(after: .zero) }
+        newDayTask?.cancel()
+        newDayTask = nil
         pillTask?.cancel()
         pill = nil
     }
@@ -294,6 +304,22 @@ final class SearchViewModel {
     }
 
     // MARK: Private
+
+    /// Spec story 5: "today" is resolved when a search runs, so an open panel searches again at the start of the next
+    /// local day, by the model's clock and calendar (the ones the search and the date wording use). A clock or time zone
+    /// change while the panel is open is not followed; the next search (typing, any filter, reopening) catches up.
+    private func searchAgainAtTheNextDay() {
+        newDayTask?.cancel()
+        let current = now()
+        let wait = CalendarDay.nextDayStart(after: current, calendar: time.calendar).timeIntervalSince(current)
+        let sleep = self.sleep
+        newDayTask = Task { [weak self] in
+            do { try await sleep(.seconds(max(0, wait))) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.schedule(after: .zero)
+            self.searchAgainAtTheNextDay()
+        }
+    }
 
     private func schedule(after delay: Duration) {
         pending?.cancel()
