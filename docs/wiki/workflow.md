@@ -409,3 +409,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: **PR #31 merged** (`6805e4c`): Shotkeeper's minimum is macOS 15. Main was merged cleanly into
   `t3/wave1-search` (`7b6a1c4`), `t3/wave2` (`1f57f2f`) and `t3/auto-update` (`ccc6a65`); their push runs check the
   result.
+- 2026-11-28: **PR #32** (`SourceKey.fold` drops Cf format characters, keeps ZWJ/ZWNJ) opened against
+  `t3/wave1-search`. The display name can still carry an invisible mark; folder names are covered by #30's sanitiser
+  fix (same Cf rule). On Linux, Foundation's diacritic folding already strips U+200C; macOS is unchecked.
