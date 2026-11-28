@@ -673,3 +673,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   ed25519 signature. Nits: sign by certificate SHA-1, refuse a re-run when a stale draft exists, comment on the
   rehearsal's version pairing. Verified OK: secrets only in `env:`, actions pinned to checked SHAs, draft then publish,
   monotonic builds (0.2.0→200, 0.10.0→1000), plist keys, README claims. A fix agent started.
+- 2026-11-28: The merge agent merged `t3/wave2` into PR 42 (`a38be94`); only `docs/core-api.md` and the wave 2 wiki page
+  conflicted, and 752 Linux tests passed. Remaining rough edge: if Sort Existing moves a file and the user saves the name
+  before the search refresh arrives, the rename sees the old path and says the file is gone (nothing is lost). Follow-up
+  for ticket 08: resolve the path from the index by row id at save time. Lesson: the agent briefly reset a local branch
+  that another worktree had checked out, then restored it. Merge on a new local branch, never on a branch another
+  worktree holds.
