@@ -1,0 +1,362 @@
+name: Release
+
+# Pushing a tag vMAJOR.MINOR.PATCH builds, signs and publishes that release (auto-update spec, "Release flow (one new
+# workflow, two jobs)"; ticket 09; notes in docs/wiki/auto-update.md).
+# - build: no environment and no secrets. Everything that runs third-party tooling (SwiftPM, Homebrew's XcodeGen,
+#   Xcode, Sparkle's package) runs here. Output: one short-lived artifact with the unsigned app and the release plan.
+# - publish: environment `release` (tag rule v*, the three secrets, no required reviewer: Parag, 2026-11-28, wiki
+#   workflow.md). Only the runner's own security, codesign, ditto, plutil, openssl, curl and gh, this repository's
+#   scripts/, and Sparkle's generate_appcast from Sparkle's release zip, which this job downloads and checks against
+#   a pinned SHA-256 itself (scripts/fetch-sparkle-tools.sh). It runs no program the build job made: a compromised
+#   tool in build could have swapped one to steal the EdDSA key. What it takes from build is data: the app, which
+#   it signs (the signature then covers exactly what ships), and the plan, whose values it re-derives from the tag
+#   (PR 43 review, docs/wiki/auto-update.md 2026-11-28). It signs, makes the zip and the appcast, and publishes the
+#   GitHub Release only after both assets are uploaded; a failure before that leaves at most a draft, and the next
+#   run refuses to start until that draft is deleted.
+# Secrets reach only the publish steps that name them, through env:, never as an argument of a script, never echoed.
+# No `set -x` anywhere. Third-party actions are pinned to full commit SHAs ([G3] in docs/research/auto-update.md).
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# One release at a time; a running release is never cancelled.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build (no secrets)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      DERIVED_DATA: ${{ github.workspace }}/build/DerivedData
+      TAG: ${{ github.ref_name }}
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      build_number: ${{ steps.plan.outputs.build_number }}
+      archive_name: ${{ steps.plan.outputs.archive_name }}
+      title: ${{ steps.plan.outputs.title }}
+      notes_html_name: ${{ steps.plan.outputs.notes_html_name }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Select newest stable Xcode
+        run: /bin/bash scripts/select-xcode.sh
+
+      # The newest published release (drafts and pre-releases are not "latest"); "none" before the first one. The
+      # repository is public, so the read-only token works.
+      - name: Previous release
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ERR="$RUNNER_TEMP/gh-release-view.err"
+          if PREVIOUS="$(gh release view --json tagName --jq .tagName 2>"$ERR")"; then
+            :
+          elif grep -q "release not found" "$ERR"; then
+            PREVIOUS=none
+          else
+            cat "$ERR" >&2
+            exit 1
+          fi
+          echo "Previous release: $PREVIOUS"
+          echo "tag=$PREVIOUS" >> "$GITHUB_OUTPUT"
+
+      # Core ReleasePlan (ticket 01): version, build number MAJOR*10000+MINOR*100+PATCH, zip name, notes from
+      # CHANGELOG.md. Any error stops the release here, before anything is built.
+      - name: Release plan
+        id: plan
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.tag }}
+        run: |
+          set -euo pipefail
+          swift build --configuration release --product shotkeeper-cli
+          CLI="$(swift build --configuration release --show-bin-path)/shotkeeper-cli"
+          mkdir -p "$RUNNER_TEMP/release"
+          "$CLI" release-plan --tag "$TAG" --previous "$PREVIOUS" --changelog CHANGELOG.md \
+            --out "$RUNNER_TEMP/release/plan" > "$RUNNER_TEMP/release/plan.env"
+          cat "$RUNNER_TEMP/release/plan.env"
+          PLANNED_TAG="$(sed -n 's/^tag=//p' "$RUNNER_TEMP/release/plan.env")"
+          if [ "$PLANNED_TAG" != "$TAG" ]; then
+            echo "::error::The plan is for $PLANNED_TAG, not $TAG"
+            exit 1
+          fi
+          NOTES_HTML="$(sed -n 's/^notes_html_file=//p' "$RUNNER_TEMP/release/plan.env")"
+          {
+            cat "$RUNNER_TEMP/release/plan.env"
+            echo "notes_html_name=$(basename "$NOTES_HTML")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec App/project.yml
+
+      # No xcodebuild test here: CI ran the tests on this commit. Signing happens in publish.
+      - name: xcodebuild build (Release, unsigned, planned versions)
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          BUILD_NUMBER: ${{ steps.plan.outputs.build_number }}
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project App/Shotkeeper.xcodeproj -scheme Shotkeeper -configuration Release \
+            -destination 'platform=macOS' -derivedDataPath "$DERIVED_DATA" \
+            CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
+
+      - name: Check the update keys in Info.plist
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          BUILD_NUMBER: ${{ steps.plan.outputs.build_number }}
+        run: |
+          set -euo pipefail
+          APP="$DERIVED_DATA/Build/Products/Release/Shotkeeper.app"
+          echo "Sparkle.framework version: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
+            "$APP/Contents/Frameworks/Sparkle.framework/Resources/Info.plist")"
+          /bin/bash scripts/check-app-plist.sh --require-public-key --version "$VERSION" --build "$BUILD_NUMBER" "$APP"
+
+      # ditto keeps the framework symlinks, which upload-artifact alone drops. No Sparkle tools: publish fetches and
+      # checks its own copy (header).
+      - name: Package the build artifact
+        run: |
+          set -euo pipefail
+          APP="$DERIVED_DATA/Build/Products/Release/Shotkeeper.app"
+          OUT="$RUNNER_TEMP/release/artifact"
+          mkdir -p "$OUT/plan"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/Shotkeeper.app.zip"
+          cp "$RUNNER_TEMP/release/plan/"* "$OUT/plan/"
+          ls -lR "$OUT"
+
+      - name: Upload the build artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-build
+          path: ${{ runner.temp }}/release/artifact
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: publish (release environment)
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.build.outputs.version }}
+      BUILD_NUMBER: ${{ needs.build.outputs.build_number }}
+      ARCHIVE: ${{ needs.build.outputs.archive_name }}
+      TITLE: ${{ needs.build.outputs.title }}
+      NOTES_HTML: ${{ needs.build.outputs.notes_html_name }}
+      # Parag's "Shotkeeper Release" certificate (checklist P1, docs/wiki/auto-update.md "Tickets 02-05"). The app's
+      # Designated Requirement pins it, so a different certificate would break every installed copy's permissions.
+      # codesign signs with it by this SHA-1, not by name (scripts/sign-app.sh).
+      RELEASE_CERT_SHA1: 6F33B4F003EFC5CCBDD3946EB8FC437683A44B5B
+    steps:
+      # Only this repository's own scripts at the tag; no build tooling.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      # `gh release create --draft` happily makes a second draft for a tag that already has one, so a re-run after a
+      # failed publish would leave two. Drafts are listed only to a token with push access (GitHub REST "List
+      # releases": "Only users with push access will receive listings for draft releases"), which is why this runs
+      # here and not in build. Nothing is signed or uploaded before it.
+      - name: Refuse if a release or draft for this tag exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          FOUND="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | [.tag_name, (if .draft then "draft" else "published" end), .html_url] | @tsv' \
+            | awk -F '\t' -v t="$TAG" '$1 == t')"
+          if [ -z "$FOUND" ]; then
+            echo "No release or draft for $TAG yet"
+            exit 0
+          fi
+          printf '%s\n' "$FOUND"
+          if printf '%s\n' "$FOUND" | awk -F '\t' '$2 == "published" { found = 1 } END { exit !found }'; then
+            echo "::error::$TAG is already published. Fix a problem with a follow-up release, never by deleting this one."
+          else
+            echo "::error::A draft release for $TAG already exists (left by a failed run). Delete that draft on the Releases page (or: gh release delete $TAG, which keeps the tag), then re-run this workflow."
+          fi
+          exit 1
+
+      # The plan's values come from the build job, which ran third-party tools. They become file paths and asset
+      # names below (a notes name like ../../release.keychain-db would put that file in the public appcast), so
+      # they must be exactly what the tag gives: core ReleasePlan's rules, re-derived here.
+      - name: Check the build's plan against the tag
+        run: |
+          set -euo pipefail
+          V="${TAG#v}"
+          if [ "v$V" != "$TAG" ] || ! printf '%s\n' "$V" | grep -Eqx '(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)'; then
+            echo "::error::$TAG is not a vMAJOR.MINOR.PATCH tag"
+            exit 1
+          fi
+          MAJOR="${V%%.*}"; REST="${V#*.}"; MINOR="${REST%%.*}"; PATCH="${REST#*.}"
+          WANT_BUILD=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          if [ "$VERSION" != "$V" ] || [ "$BUILD_NUMBER" != "$WANT_BUILD" ] || [ "$ARCHIVE" != "Shotkeeper-$V.zip" ] \
+              || [ "$NOTES_HTML" != "Shotkeeper-$V.html" ] || [ "$TITLE" != "Shotkeeper $V" ]; then
+            echo "::error::The build job's plan does not match $TAG"
+            printf 'version=%s build_number=%s archive_name=%s notes_html_name=%s title=%s\n' \
+              "$VERSION" "$BUILD_NUMBER" "$ARCHIVE" "$NOTES_HTML" "$TITLE"
+            exit 1
+          fi
+          echo "Plan matches $TAG: $V, build $WANT_BUILD"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-build
+          path: ${{ runner.temp }}/release/in
+
+      - name: Unpack the build
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/release"
+          mkdir -p "$W/app" "$W/out"
+          ditto -x -k "$W/in/Shotkeeper.app.zip" "$W/app"
+          ls -l "$W/in/plan"
+          test -f "$W/in/plan/notes.md"
+          test -f "$W/in/plan/$NOTES_HTML"
+          /bin/bash scripts/check-app-plist.sh --require-public-key --version "$VERSION" --build "$BUILD_NUMBER" \
+            "$W/app/Shotkeeper.app"
+
+      # Sparkle 2.10.1's own release zip, checked against the SHA-256 that Sparkle's Package.swift pins for it (the
+      # citation is in the script), and the app's embedded Sparkle must be that version. The EdDSA key only ever
+      # reaches this copy of generate_appcast.
+      - name: Fetch Sparkle's tools and check them against the pinned SHA-256
+        run: /bin/bash scripts/fetch-sparkle-tools.sh "$RUNNER_TEMP/release/sparkle" "$RUNNER_TEMP/release/app/Shotkeeper.app"
+
+      # Before Parag's certificate is used: the same keychain and signing steps with a throwaway "Shotkeeper Release"
+      # identity, signed by its SHA-1 like the real one, on a copy (wiki auto-update.md, ticket 09 notes). CI's
+      # macos-app runs this on every push too.
+      - name: Rehearse signing with a throwaway identity
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/release"
+          KC="$W/rehearsal.keychain-db"
+          /bin/bash scripts/import-signing-cert.sh --throwaway "$KC"
+          # import-signing-cert.sh checked that the keychain holds exactly one "Shotkeeper Release" identity.
+          SHA1="$(security find-identity -p codesigning "$KC" | grep -Eo '[0-9A-F]{40} "Shotkeeper Release"' \
+            | sort -u | cut -d' ' -f1)"
+          ditto "$W/app/Shotkeeper.app" "$W/rehearsal/Shotkeeper.app"
+          /bin/bash scripts/sign-app.sh --keychain "$KC" "$SHA1" "$W/rehearsal/Shotkeeper.app"
+          security delete-keychain "$KC"
+          rm -rf "$W/rehearsal"
+
+      # [G1] keychain steps (in scripts/import-signing-cert.sh, which makes and masks the keychain password). The
+      # decoded .p12 lives only in $RUNNER_TEMP and the script removes it right after the import. The .p12 and the
+      # keychain go in a folder of their own ($RUNNER_TEMP/keys, which must not exist yet), never inside $W, where the
+      # build job's zip was unpacked.
+      - name: Import the release certificate into a temporary keychain
+        env:
+          SIGNING_CERT_P12_BASE64: ${{ secrets.SIGNING_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.SIGNING_CERT_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          K="$RUNNER_TEMP/keys"
+          umask 077
+          mkdir "$K"
+          printf '%s' "$SIGNING_CERT_P12_BASE64" | base64 -D -o "$K/release.p12"
+          /bin/bash scripts/import-signing-cert.sh "$K/release.keychain-db" "$K/release.p12"
+          if ! security find-identity -p codesigning "$K/release.keychain-db" | grep -q "$RELEASE_CERT_SHA1"; then
+            echo "::error::The imported identity is not the Shotkeeper Release certificate $RELEASE_CERT_SHA1"
+            exit 1
+          fi
+
+      # Inside-out, Hardened Runtime on for Sparkle's helpers and off for the app, verify, DR must be
+      # `certificate leaf` without `cdhash` (scripts/sign-app.sh; spec release flow job 2 steps 2-3).
+      - name: Sign the app inside-out and verify
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/release"
+          /bin/bash scripts/sign-app.sh --keychain "$RUNNER_TEMP/keys/release.keychain-db" "$RELEASE_CERT_SHA1" "$W/app/Shotkeeper.app"
+
+      - name: Zip the signed app and verify the zip
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/release"
+          ditto -c -k --sequesterRsrc --keepParent "$W/app/Shotkeeper.app" "$W/out/$ARCHIVE"
+          ditto -x -k "$W/out/$ARCHIVE" "$W/zip-check"
+          codesign --verify --deep --strict --verbose=2 "$W/zip-check/Shotkeeper.app"
+          rm -rf "$W/zip-check"
+          ls -l "$W/out"
+
+      # The key reaches generate_appcast (the verified copy above) on stdin (scripts/make-appcast.sh), which fails on
+      # generate_appcast's key-mismatch warning and on an item without a well-formed ed25519 signature.
+      - name: Make the appcast
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/release"
+          /bin/bash scripts/make-appcast.sh --version "$VERSION" --build "$BUILD_NUMBER" \
+            "$W/sparkle/bin/generate_appcast" "$W/out/$ARCHIVE" "$W/in/plan/$NOTES_HTML" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/" "$W/out/appcast.xml"
+
+      # Draft first (users never see a draft, [G5]), check both assets, then publish as Latest.
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/release"
+          gh release create "$TAG" --verify-tag --draft --title "$TITLE" --notes-file "$W/in/plan/notes.md" \
+            "$W/out/$ARCHIVE" "$W/out/appcast.xml"
+          ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[] | "\(.name) \(.size) \(.state)"')"
+          echo "$ASSETS"
+          for f in "$ARCHIVE" appcast.xml; do
+            SIZE="$(wc -c < "$W/out/$f" | tr -d ' ')"
+            if [ "$SIZE" -eq 0 ] || ! printf '%s\n' "$ASSETS" | grep -Fxq "$f $SIZE uploaded"; then
+              echo "::error::The draft does not list $f with $SIZE bytes; it stays a draft"
+              exit 1
+            fi
+          done
+          gh release edit "$TAG" --draft=false --latest
+          echo "Published $TITLE"
+
+      # The URL the app checks (SUFeedURL in the signed app) must now serve exactly this appcast. The release is
+      # public already, so a mismatch is fixed by a follow-up release, never by deleting this one.
+      - name: Check the published feed
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/release"
+          FEED="$(plutil -extract SUFeedURL raw -o - "$W/app/Shotkeeper.app/Contents/Info.plist")"
+          echo "Feed: $FEED"
+          for attempt in 1 2 3 4 5 6; do
+            if curl -fsSL "$FEED" -o "$W/fetched-appcast.xml" && cmp -s "$W/fetched-appcast.xml" "$W/out/appcast.xml"; then
+              echo "The feed serves the new appcast (attempt $attempt)"
+              exit 0
+            fi
+            echo "Attempt $attempt: the feed does not serve the new appcast yet"
+            sleep 10
+          done
+          echo "::error::$FEED does not serve the appcast just published. Do not delete the release; fix it with a follow-up release."
+          exit 1
+
+      - name: Remove the keychains and temporary files
+        if: always()
+        run: |
+          W="$RUNNER_TEMP/release"
+          for kc in "$W/rehearsal.keychain-db" "$RUNNER_TEMP/keys/release.keychain-db"; do
+            if [ -e "$kc" ]; then security delete-keychain "$kc" || true; fi
+          done
+          rm -rf "$W" "$RUNNER_TEMP/keys"

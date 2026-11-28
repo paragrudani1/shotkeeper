@@ -4,10 +4,15 @@
 # CI job uses the same signing script" and release flow job 2 steps 2-3; ticket 06).
 #
 #   scripts/sign-app.sh - path/to/Shotkeeper.app
-#   scripts/sign-app.sh [--keychain <file>] "Shotkeeper Release" path/to/Shotkeeper.app
+#   scripts/sign-app.sh [--keychain <file>] <certificate SHA-1> path/to/Shotkeeper.app
 #   scripts/sign-app.sh --self-test     # fake codesign everywhere; on macOS also a real throwaway bundle
 #
-# Identity: only `-` (ad-hoc) or `Shotkeeper Release` (Parag's certificate, checklist P1.4) is accepted.
+# Identity: only `-` (ad-hoc) or the SHA-1 of a certificate (40 hex digits) is accepted. codesign(1), "-s,
+# --sign identity": "If identity consists of exactly forty hexadecimal digits, it is instead interpreted as the SHA-1
+# hash of the certificate part of the desired identity." The release job passes the pinned SHA-1 of Parag's
+# "Shotkeeper Release" certificate (checklist P1; RELEASE_CERT_SHA1 in release.yml), so no other certificate with the
+# same name can be picked; the rehearsals pass their throwaway certificate's SHA-1 (PR 43 review, wiki
+# auto-update.md 2026-11-28). The DR-shape check below applies to every non-ad-hoc identity.
 # `--keychain` (real identity only): codesign looks for the identity only in that keychain file (codesign(1),
 # "--keychain filename"). The release job creates and unlocks that keychain before calling this script; this script
 # never sees a password.
@@ -39,19 +44,18 @@
 # macOS's bash 3.2 and BSD tools.
 set -euo pipefail
 
-REAL_IDENTITY="Shotkeeper Release"
 SPARKLE="Contents/Frameworks/Sparkle.framework"
 SPARKLE_B="$SPARKLE/Versions/B"
 
 usage() {
-  echo "usage: scripts/sign-app.sh [--keychain <file>] <- | Shotkeeper Release> <path/to/App.app>" >&2
+  echo "usage: scripts/sign-app.sh [--keychain <file>] <- | certificate SHA-1> <path/to/App.app>" >&2
   echo "       scripts/sign-app.sh --self-test" >&2
   exit 2
 }
 
 # codesign's signing call; `-f -s <identity>` as in [S5], with `--keychain` after it when given.
-# codesign's own errors (e.g. no identity found) may name the identity in the log. That is fine: "Shotkeeper Release"
-# is public (it is in this script); the certificate and the keychain password are the secrets.
+# codesign's own errors (e.g. no identity found) may name the identity in the log. That is fine: a certificate's
+# SHA-1 is public (it is in release.yml); the private key and the keychain password are the secrets.
 sign() {
   if [ -n "$KEYCHAIN" ]; then
     codesign -f -s "$IDENTITY" --keychain "$KEYCHAIN" "$@"
@@ -82,7 +86,7 @@ check_runtime() {
 }
 
 run_self_test() {
-  local tmp self out status expected
+  local tmp self out status expected sha1="6F33B4F003EFC5CCBDD3946EB8FC437683A44B5B"
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" EXIT
@@ -200,20 +204,20 @@ APP" ] || fail "bundle without XPC services: wrong signing order"
   done
 
   # 6. Real identity with a keychain: same order, `--keychain` after the identity, DR shape enforced, nothing echoed.
-  run_fake --keychain "$tmp/release.keychain-db" "$REAL_IDENTITY" "$tmp/full.app"
+  run_fake --keychain "$tmp/release.keychain-db" "$sha1" "$tmp/full.app"
   [ "$status" = 1 ] || fail "real identity with a cdhash DR: expected exit 1, got $status"
   FAKE_DR='# designated => identifier "dev.shotkeeper.Shotkeeper" and certificate leaf = H"ab12"' \
-    run_fake --keychain "$tmp/release.keychain-db" "$REAL_IDENTITY" "$tmp/full.app"
+    run_fake --keychain "$tmp/release.keychain-db" "$sha1" "$tmp/full.app"
   [ "$status" = 0 ] || fail "real identity with a certificate-leaf DR failed"
-  [ "$(head -1 "$tmp/calls")" = "-f -s $REAL_IDENTITY --keychain TMP/release.keychain-db -o runtime APP/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Installer.xpc" ] \
+  [ "$(head -1 "$tmp/calls")" = "-f -s $sha1 --keychain TMP/release.keychain-db -o runtime APP/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices/Installer.xpc" ] \
     || fail "real identity: --keychain not passed after the identity"
   [ "$(grep -c -e '--keychain' "$tmp/calls")" = 6 ] || fail "real identity: --keychain missing from a signing call"
   # (codesign itself prints the app path, which is not secret; the identity and keychain path must never appear.)
-  case "$out" in *"$REAL_IDENTITY"*|*release.keychain-db*) fail "the identity or the keychain path was echoed" ;; esac
+  case "$out" in *"$sha1"*|*release.keychain-db*) fail "the identity or the keychain path was echoed" ;; esac
   case "$out" in *"DR shape: ok"*) ;; *) fail "real identity: DR shape check did not run" ;; esac
   check_no_deep
   FAKE_DR='# designated => identifier "x" and certificate leaf = H"ab" or cdhash H"00"' \
-    run_fake "$REAL_IDENTITY" "$tmp/full.app"
+    run_fake "$sha1" "$tmp/full.app"
   [ "$status" = 1 ] || fail "real identity with a DR naming a cdhash: expected exit 1"
 
   # 7. Hardened Runtime checks: a helper without it, or an app with it, fails.
@@ -227,7 +231,12 @@ APP" ] || fail "bundle without XPC services: wrong signing order"
   [ "$status" != 0 ] || fail "a failed verification was accepted"
 
   # 9. Usage errors exit 2 without echoing the input.
-  for args in "Somebody Else|$tmp/full.app" "|$tmp/full.app" "-" "--keychain|$tmp/release.keychain-db|-|$tmp/full.app" \
+  # (The certificate's name is refused too: two certificates may share a name, never a SHA-1. So are 39 or 41 hex
+  # digits and a non-hex digit.)
+  for args in "Somebody Else|$tmp/full.app" "Shotkeeper Release|$tmp/full.app" "|$tmp/full.app" "-" \
+      "6F33B4F003EFC5CCBDD3946EB8FC437683A44B5|$tmp/full.app" "6F33B4F003EFC5CCBDD3946EB8FC437683A44B5B0|$tmp/full.app" \
+      "6F33B4F003EFC5CCBDD3946EB8FC437683A44B5G|$tmp/full.app" \
+      "--keychain|$tmp/release.keychain-db|-|$tmp/full.app" \
       "--keychain" "--unknown|-|$tmp/full.app" "-|$tmp/full.app|extra"; do
     set -f; old_ifs="$IFS"; IFS='|'
     # shellcheck disable=SC2086
@@ -235,12 +244,12 @@ APP" ] || fail "bundle without XPC services: wrong signing order"
     IFS="$old_ifs"; set +f
     run_fake "$@"
     [ "$status" = 2 ] || fail "usage error ($*): expected exit 2, got $status"
-    case "$out" in *"Somebody Else"*|*"$tmp"*) fail "a usage error echoed its input" ;; esac
+    case "$out" in *"Somebody Else"*|*"Shotkeeper Release"*|*6F33B4F003EFC5CC*|*"$tmp"*) fail "a usage error echoed its input" ;; esac
   done
   # A missing app or keychain file fails (exit 1) without echoing the path.
   run_fake - "$tmp/missing.app"
   [ "$status" = 1 ] || fail "missing app: expected exit 1, got $status"
-  run_fake --keychain "$tmp/missing.keychain-db" "$REAL_IDENTITY" "$tmp/full.app"
+  run_fake --keychain "$tmp/missing.keychain-db" "$sha1" "$tmp/full.app"
   [ "$status" = 1 ] || fail "missing keychain: expected exit 1, got $status"
   case "$out" in *"$tmp"*) fail "a missing path was echoed" ;; esac
   echo "sign-app self-test (fake codesign): ok"
@@ -321,10 +330,10 @@ fi
 [ "$#" -eq 2 ] || usage
 IDENTITY="$1"
 APP="$2"
-case "$IDENTITY" in
-  -|"$REAL_IDENTITY") ;;
-  *) echo "sign-app: unknown identity (expected - or the release certificate's name)" >&2; exit 2 ;;
-esac
+if [ "$IDENTITY" != "-" ] && ! [[ "$IDENTITY" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+  echo "sign-app: unknown identity (expected - or a certificate's SHA-1, 40 hex digits)" >&2
+  exit 2
+fi
 if [ "$IDENTITY" = "-" ] && [ -n "$KEYCHAIN" ]; then
   echo "sign-app: --keychain applies only to the real identity, not ad-hoc" >&2
   exit 2
@@ -337,7 +346,7 @@ if [ ! -d "$APP/Contents/MacOS" ]; then
   echo "sign-app: the app path is not an app bundle" >&2
   exit 1
 fi
-if [ "$IDENTITY" = "-" ]; then echo "identity: ad-hoc"; else echo "identity: release certificate"; fi
+if [ "$IDENTITY" = "-" ]; then echo "identity: ad-hoc"; else echo "identity: a certificate, by SHA-1"; fi
 
 # Plan the Sparkle items first, so an unexpected layout fails before anything is signed.
 signed_helpers=""

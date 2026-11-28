@@ -10,7 +10,8 @@ import Sparkle
 /// Checks are manual only (Parag, 2026-11-28; docs/wiki/workflow.md): App/project.yml sets `SUEnableAutomaticChecks`,
 /// `SUAutomaticallyUpdate` and `SUAllowsAutomaticUpdates` to false, and nothing here starts a background check.
 /// Sparkle 2.10.1 refuses to start without `SUPublicEDKey` while `SUVerifyUpdateBeforeExtraction` is true
-/// (`SPUUpdater.m` `checkIfConfiguredProperlyAndRequireFeedURL:`); the key arrives with ticket 08.
+/// (`SPUUpdater.m` `checkIfConfiguredProperlyAndRequireFeedURL:`). App/project.yml has Parag's key since ticket 08, and
+/// `scripts/check-app-plist.sh --require-public-key` fails CI and the release build without a well-formed one.
 @MainActor
 @Observable
 final class UpdateChecks {

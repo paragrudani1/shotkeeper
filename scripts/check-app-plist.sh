@@ -9,7 +9,12 @@
 # Checks (Sparkle "Customizing Sparkle", https://sparkle-project.org/documentation/customization/ ):
 #   SUEnableAutomaticChecks  a boolean, false: no automatic checks, and no "check automatically?" question (Sparkle
 #                            asks it on the second launch only while the key is unset).
-#   SUFeedURL                present and a non-empty string.
+#   SUAutomaticallyUpdate    a boolean, false: no silent download and install (the default, set explicitly).
+#   SUAllowsAutomaticUpdates a boolean, false: hides the "Automatically download and install updates" choice
+#                            (Sparkle 2.10.1 SPUUpdaterSettings.m:301-317, SUUpdateAlert.m:385).
+#   SUVerifyUpdateBeforeExtraction  a boolean, true: the EdDSA signature is checked before the archive is unpacked.
+#   SUFeedURL                a string that starts with https:// (HTTPS feed: Sparkle docs,
+#                            https://sparkle-project.org/documentation/ ; docs/research/auto-update.md §3).
 #   --version / --build      CFBundleShortVersionString / CFBundleVersion equal the given values.
 #   SUPublicEDKey            when present, the base64 of a 32-byte ed25519 public key: 43 base64 characters and one
 #                            "=". Sparkle 2.10.1 decodes it and marks any other length invalid (Sparkle/SUSignatures.m,
@@ -66,7 +71,8 @@ EOF
       echo '<plist version="1.0">'
       echo '<dict>'
       for pair in "CFBundleShortVersionString=<string>0.1.0</string>" "CFBundleVersion=<string>1</string>" \
-                  "SUEnableAutomaticChecks=<false/>" \
+                  "SUEnableAutomaticChecks=<false/>" "SUAutomaticallyUpdate=<false/>" \
+                  "SUAllowsAutomaticUpdates=<false/>" "SUVerifyUpdateBeforeExtraction=<true/>" \
                   "SUFeedURL=<string>https://example.com/releases/latest/download/appcast.xml</string>" "$@"; do
         key="${pair%%=*}"
         value="${pair#*=}"
@@ -93,6 +99,15 @@ EOF
   make_app checks-string "SUEnableAutomaticChecks=<string>false</string>"
   make_app no-feed "SUFeedURL=-"
   make_app empty-feed "SUFeedURL=<string></string>"
+  make_app http-feed "SUFeedURL=<string>http://example.com/releases/latest/download/appcast.xml</string>"
+  make_app auto-update-on "SUAutomaticallyUpdate=<true/>"
+  make_app auto-update-unset "SUAutomaticallyUpdate=-"
+  make_app allows-on "SUAllowsAutomaticUpdates=<true/>"
+  make_app allows-unset "SUAllowsAutomaticUpdates=-"
+  make_app allows-string "SUAllowsAutomaticUpdates=<string>false</string>"
+  make_app verify-off "SUVerifyUpdateBeforeExtraction=<false/>"
+  make_app verify-unset "SUVerifyUpdateBeforeExtraction=-"
+  make_app verify-string "SUVerifyUpdateBeforeExtraction=<string>true</string>"
   make_app with-key "SUPublicEDKey=<string>pfIShU4dEXqPd5ObYNfDBiQWcXozk7estwzTnF9BamQ=</string>"
   make_app empty-key "SUPublicEDKey=<string></string>"
   # Malformed keys: 31 bytes, 33 bytes, no padding, a non-base64 character, a space inside, and the base64 of 64
@@ -145,13 +160,26 @@ EOF
     expect 1 "SUEnableAutomaticChecks must be a boolean" "$tmp/checks-string.app"
     expect 1 "SUFeedURL is missing or empty" "$tmp/no-feed.app"
     expect 1 "SUFeedURL is missing or empty" "$tmp/empty-feed.app"
+    expect 1 "SUFeedURL must start with https://: http://example.com/" "$tmp/http-feed.app"
+    expect 0 "SUAutomaticallyUpdate: false" "$tmp/good.app"
+    expect 0 "SUAllowsAutomaticUpdates: false" "$tmp/good.app"
+    expect 0 "SUVerifyUpdateBeforeExtraction: true" "$tmp/good.app"
+    expect 1 "SUAutomaticallyUpdate must be false" "$tmp/auto-update-on.app"
+    expect 1 "SUAutomaticallyUpdate is missing" "$tmp/auto-update-unset.app"
+    expect 1 "SUAllowsAutomaticUpdates must be false" "$tmp/allows-on.app"
+    expect 1 "SUAllowsAutomaticUpdates is missing" "$tmp/allows-unset.app"
+    expect 1 "SUAllowsAutomaticUpdates must be a boolean false" "$tmp/allows-string.app"
+    expect 1 "SUVerifyUpdateBeforeExtraction must be true" "$tmp/verify-off.app"
+    expect 1 "SUVerifyUpdateBeforeExtraction is missing" "$tmp/verify-unset.app"
+    expect 1 "SUVerifyUpdateBeforeExtraction must be a boolean true" "$tmp/verify-string.app"
     expect 1 "CFBundleShortVersionString is 0.1.0, expected 0.2.0" --version 0.2.0 "$tmp/good.app"
     expect 1 "CFBundleVersion is 1, expected 20000" --build 20000 "$tmp/good.app"
     expect 1 "CFBundleShortVersionString is missing, expected 0.1.0" --version 0.1.0 "$tmp/no-version.app"
     # Every failing check is reported, not only the first.
     expect 1 "SUFeedURL is missing or empty" --build 2 "$tmp/no-feed.app"
     case "$out" in *"CFBundleVersion is 1, expected 2"*) ;; *) fail "all failures are listed" ;; esac
-    # SUPublicEDKey: not checked by default (until ticket 08), required with --require-public-key.
+    # SUPublicEDKey: optional by default (the self-test's plain apps have none); required with --require-public-key,
+    # which CI's macos-app and the release build job pass since ticket 08.
     expect 0 "" "$tmp/good.app"
     case "$out" in *SUPublicEDKey*) fail "the public key is not checked without --require-public-key" ;; esac
     expect 1 "SUPublicEDKey is missing or empty" --require-public-key "$tmp/good.app"
@@ -209,24 +237,37 @@ problem() {
 # The key's value as text (booleans as true/false); empty and exit 1 when the key is missing.
 raw() { plutil -extract "$1" raw -o - "$PLIST" 2>/dev/null; }
 
-# SUEnableAutomaticChecks must be the boolean false: the xml1 form tells a boolean from the string "false".
-if ! xml="$(plutil -extract SUEnableAutomaticChecks xml1 -o - "$PLIST" 2>/dev/null)"; then
-  problem "SUEnableAutomaticChecks is missing (Sparkle would ask to check automatically on the second launch)"
-elif printf '%s\n' "$xml" | grep -q '<false/>'; then
-  echo "SUEnableAutomaticChecks: false"
-elif printf '%s\n' "$xml" | grep -q '<true/>'; then
-  problem "SUEnableAutomaticChecks must be false (update checks are manual only)"
-else
-  problem "SUEnableAutomaticChecks must be a boolean false"
-fi
-
-# Present and non-empty strings.
-require_string() {
-  local value
-  value="$(raw "$1" || true)"
-  if [ -z "$value" ]; then problem "$1 is missing or empty"; else echo "$1: $value"; fi
+# require_bool <key> <true|false> <why it must be so> [<why it must be set>]: the xml1 form tells a boolean from the
+# string "false".
+require_bool() {
+  local key="$1" want="$2" why="$3" missing="${4:-}" xml other
+  if [ "$want" = true ]; then other=false; else other=true; fi
+  if ! xml="$(plutil -extract "$key" xml1 -o - "$PLIST" 2>/dev/null)"; then
+    problem "$key is missing${missing:+ ($missing)}"
+  elif printf '%s\n' "$xml" | grep -q "<$want/>"; then
+    echo "$key: $want"
+  elif printf '%s\n' "$xml" | grep -q "<$other/>"; then
+    problem "$key must be $want ($why)"
+  else
+    problem "$key must be a boolean $want"
+  fi
 }
-require_string SUFeedURL
+require_bool SUEnableAutomaticChecks false "update checks are manual only" \
+  "Sparkle would ask to check automatically on the second launch"
+require_bool SUAutomaticallyUpdate false "nothing is installed without the click"
+require_bool SUAllowsAutomaticUpdates false "the user must not be offered automatic installs"
+require_bool SUVerifyUpdateBeforeExtraction true "the signature is checked before the archive is unpacked"
+
+# SUFeedURL: a non-empty https:// URL.
+feed="$(raw SUFeedURL || true)"
+if [ -z "$feed" ]; then
+  problem "SUFeedURL is missing or empty"
+else
+  case "$feed" in
+    https://*) echo "SUFeedURL: $feed" ;;
+    *) problem "SUFeedURL must start with https://: $feed" ;;
+  esac
+fi
 
 # SUPublicEDKey: required only with --require-public-key, but checked whenever it is there. 32 bytes in base64 are
 # 43 characters plus one "=" (see the header).
