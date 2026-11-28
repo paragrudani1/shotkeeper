@@ -660,3 +660,5 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   creates a draft first, then publishes. Found in Sparkle's source: `generate_appcast` only warns on a key mismatch and
   writes an unsigned item (`Appcast.swift:199-210`), so `make-appcast.sh` fails on that. `macos-app` now rehearses the
   whole release on every push with throwaway keys. A high-effort review started.
+- 2026-11-28: PR 41 (wave 2 ticket 05, Sort Existing) merged into `t3/wave2` as `752c5ec` via merge-if-green at
+  `f0b593c`, both checks green.
