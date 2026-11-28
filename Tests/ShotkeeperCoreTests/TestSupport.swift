@@ -135,6 +135,54 @@ func awaitOrFail<T: Sendable>(within seconds: Double = 60, _ waitingFor: String,
     return value
 }
 
+private enum CollectOutcome<Element: Sendable>: Sendable {
+    case collected([Element])
+    case timedOut
+    case timerCancelled
+}
+
+/// Reads `stream` until `done` returns true for everything read so far (checked after each element) or the stream
+/// finishes, and returns everything read. If that takes more than `seconds` of wall time, records a failure naming
+/// `waitingFor` and returns nil. The read is then cancelled, which finishes an `AsyncStream`. Cancelling the calling
+/// task also ends the read, and returns what was read until then.
+///
+/// The only place in `Tests/` that iterates an async sequence (`scripts/lint.sh`, rule `test-await-loop`): on
+/// 2026-11-28 (PR 45) a bare `for await` over the index change feed waited for a change that no longer came, and hung
+/// the run instead of failing. Like `awaitOrFail`, the limit is a backstop that a passing test never gets near.
+@discardableResult
+func collectOrFail<Element: Sendable>(_ stream: AsyncStream<Element>, within seconds: Double = 60,
+                                      _ waitingFor: String, file: StaticString = #filePath, line: UInt = #line,
+                                      until done: @escaping @Sendable ([Element]) -> Bool = { _ in false }) async -> [Element]? {
+    let outcome = await withTaskGroup(of: CollectOutcome<Element>.self) { group -> CollectOutcome<Element> in
+        group.addTask {
+            var seen: [Element] = []
+            for await element in stream {
+                seen.append(element)
+                if done(seen) { break }
+            }
+            return .collected(seen)
+        }
+        group.addTask {
+            do { try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) } catch { return .timerCancelled }
+            return .timedOut
+        }
+        var result = CollectOutcome<Element>.timerCancelled
+        for await next in group {
+            if case .timerCancelled = next { continue } // the caller was cancelled: take what the read returns
+            result = next
+            break
+        }
+        group.cancelAll()
+        return result
+    }
+    switch outcome {
+    case .collected(let seen): return seen
+    case .timedOut, .timerCancelled:
+        XCTFail("still waiting after \(Int(seconds)) s: \(waitingFor)", file: file, line: line)
+        return nil
+    }
+}
+
 /// A handler stand-in that holds each call until the test releases it, so a test knows exactly which job is running
 /// instead of guessing after some number of yields. Calls are released oldest first.
 actor CallGate {

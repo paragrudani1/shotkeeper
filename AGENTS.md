@@ -13,7 +13,7 @@ macOS menu-bar app that renames, tags and indexes new screenshots using a model 
 - `docs/specs/` — approved product specs (verbatim from Parag; never edit the requirements).
 
 ## Commands (Linux box)
-- Test core: `scripts/test-linux.sh` (Docker, no network). Build only: `scripts/test-linux.sh build`.
+- Test core: `scripts/test-linux.sh` (Docker, no network; fails after `SHOTKEEPER_TEST_TIMEOUT` s, default 300, naming the hung test; full log in `$SCRATCH/test.log`). Build only: `scripts/test-linux.sh build`.
 - Concurrent callers: set `SCRATCH=.build/linux-<you>`.
 - GitHub: the repo is public since 2026-11-22, so plain `gh` and the T3 PR tools can read it. Push, merge and run commands use `/root/local-dev/shotkeeper-llm/bin/gh-shotkeeper`, which since 2026-11-28 is plain `gh` (the machine's login) with `GH_REPO` set; `git push` uses the global `gh auth git-credential` helper (no repo-local helper).
 - macOS app code compiles only in CI (`.github/workflows/ci.yml`); read failures with `gh-shotkeeper run view <id> --log-failed`.

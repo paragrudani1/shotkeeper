@@ -126,26 +126,11 @@ final class ReadExistingTextTests: XCTestCase {
         XCTAssertNil(after)
     }
 
-    /// Updates until one matches `done` (included), or what came within 5 s.
-    private func collect(_ updates: AsyncStream<ReadExistingTextProgress>,
+    /// Updates until one matches `done` (included). Fails the test, and returns [], if none does.
+    private func collect(_ updates: AsyncStream<ReadExistingTextProgress>, file: StaticString = #filePath, line: UInt = #line,
                          until done: @escaping @Sendable (ReadExistingTextProgress) -> Bool) async -> [ReadExistingTextProgress] {
-        await withTaskGroup(of: [ReadExistingTextProgress]?.self) { group in
-            group.addTask {
-                var seen: [ReadExistingTextProgress] = []
-                for await update in updates {
-                    seen.append(update)
-                    if done(update) { break }
-                }
-                return seen
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first ?? []
-        }
+        await collectOrFail(updates, "a progress update that matches", file: file, line: line,
+                            until: { done($0[$0.count - 1]) }) ?? []
     }
 
     // MARK: Quit and relaunch (story 41)
@@ -285,8 +270,7 @@ final class ReadExistingTextTests: XCTestCase {
         XCTAssertNil(after.textStatusBeforeRun)
         XCTAssertEqual(after.textError, failed.textError, "the reason stays until the read writes over it")
         XCTAssertEqual(try index.queuedExistingTextIDs(), [])
-        var iterator = changes.makeAsyncIterator()
-        let change = await iterator.next()
+        let change = await collectOrFail(changes, "the change from requestText", until: { $0.count == 1 })?.first
         XCTAssertEqual(change, IndexChange(.updated, id: failed.id, path: failed.path), "the run hears it")
         XCTAssertTrue(try index.requestText(id: failed.id), "asked again: still pending")
         XCTAssertEqual(try index.unqueueExistingText(), [])
