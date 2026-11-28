@@ -89,7 +89,9 @@ struct MenuViewState {
             recents: coordinator.recentItems,
             now: now,
             undoTitle: MenuText.undoItem(action: coordinator.undoAction),
-            canUndo: coordinator.undoAction != nil,
+            // Not while a sort runs: Undo would take back the files moved so far while the run goes on. The run's
+            // one Undo All comes after it (spec "one Undo All"; design §4 shows only Stop Sorting meanwhile).
+            canUndo: coordinator.undoAction != nil && coordinator.fileActions.sorting.progress == nil,
             isPaused: coordinator.isPaused,
             searchShortcut: coordinator.activeSearchShortcut?.display,
             version: version,

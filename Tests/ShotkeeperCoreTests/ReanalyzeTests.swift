@@ -300,6 +300,40 @@ final class ReanalyzeTests: XCTestCase {
         XCTAssertTrue(updated.note?.hasSuffix("; analyzed again") == true, updated.note ?? "")
     }
 
+    /// Analyze Again places through `place`, so a re-analysis's move with no undo record is put back too (PR 48 final
+    /// review): the file keeps its name and place, the row its title, and its description and tags are updated.
+    func testWhenTheUndoRecordCannotBeWrittenTheRenameIsPutBack() async throws {
+        let row = try await indexedScreenshot()
+        let blocker = try dir.file("not-a-folder")
+        undoLog = UndoLog(fileURL: blocker.appendingPathComponent("undo.jsonl"))
+        let current = URL(fileURLWithPath: row.path).standardizedFileURL
+        let report = try await processor(StubAnalyzer(newAnalysis())).reanalyzeWithReport(rowID: row.id)
+        XCTAssertEqual(report.outcome, .updated(finalURL: current, renamed: false, moved: false,
+                                                titleKept: .renameFailed, suggestedTitle: nil))
+        XCTAssertNil(report.undoRecordID)
+        XCTAssertEqual(read(current), "png bytes")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: desktop("Acme Invoice For November.png").path))
+        let updated = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertEqual(updated.path, current.path)
+        XCTAssertEqual(updated.title, "Invoice From Acme")
+        XCTAssertEqual(updated.description, "A November invoice")
+        XCTAssertTrue(updated.note?.hasPrefix("kept name: undo record not written (") == true, updated.note ?? "")
+    }
+
+    /// With the subfolder rule Off, a file a sort put in a subfolder stays there (renamed in place): the spec's "Out of
+    /// Scope" moves nothing out of subfolders when sorting is turned off, other than Undo (PR 48 final review).
+    func testWithTheSubfolderRuleOffASortedFileStaysInItsSubfolder() async throws {
+        let organized = dir.url.appendingPathComponent("Organized")
+        settings.mutate { $0.organizedFolder = organized; $0.moveEnabled = true; $0.subfolderRule = .byType }
+        let row = try await indexedScreenshot()  // into Receipts
+        settings.mutate { $0.subfolderRule = .off }
+        let outcome = try await processor(StubAnalyzer(newAnalysis())).reanalyze(rowID: row.id)
+        let expected = organized.appendingPathComponent("Receipts/Acme Invoice For November.png").standardizedFileURL
+        XCTAssertEqual(outcome, .updated(finalURL: expected, renamed: true, moved: false, titleKept: nil,
+                                         suggestedTitle: nil))
+        XCTAssertEqual(read(expected), "png bytes")
+    }
+
     /// Keyed on the row id: a file renamed by hand while the job waited (the index followed it) is still found.
     func testTheRowIsFoundAtItsCurrentPath() async throws {
         let row = try await indexedScreenshot()

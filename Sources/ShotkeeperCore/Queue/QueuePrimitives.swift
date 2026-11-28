@@ -80,6 +80,11 @@ public enum QueueJob: Hashable, Sendable {
         return self
     }
 
+    var isReanalyze: Bool {
+        if case .reanalyze = self { return true }
+        return false
+    }
+
     /// The file of a `.process` job; nil for `.reanalyze`.
     var fileURL: URL? {
         if case .process(let url) = self { return url }
@@ -95,6 +100,26 @@ public enum QueueJobState: Equatable, Sendable {
     case running
     /// The queue is held; the job waits for it. An attempt already sent when the user paused stays `.running`.
     case held(QueueHold)
+}
+
+/// Why a job left the queue without its handler finishing it (`QueueJobUpdate.ended`).
+public enum QueueJobEnd: Equatable, Sendable {
+    /// A `.reanalyze` job was waiting when the user paused, or was added while paused: Analyze Again refuses while
+    /// Shotkeeper is paused (wave 2 story 50), so it is dropped, never sent after the Pause ends. `until` is the
+    /// Pause's end; nil = until resumed.
+    case droppedByPause(until: Date?)
+}
+
+/// One change of `ProcessingQueue.jobStates`, plus the jobs that left the queue in this change without their handler
+/// finishing them, and why. Ended jobs are reported once, in the update where they leave `states`.
+public struct QueueJobUpdate: Equatable, Sendable {
+    public var states: [QueueJob: QueueJobState]
+    public var ended: [QueueJob: QueueJobEnd]
+
+    public init(states: [QueueJob: QueueJobState], ended: [QueueJob: QueueJobEnd] = [:]) {
+        self.states = states
+        self.ended = ended
+    }
 }
 
 /// Why the queue is held (the same reasons `QueueStatus` shows in the menu).

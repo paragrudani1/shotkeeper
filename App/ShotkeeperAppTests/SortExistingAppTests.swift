@@ -73,6 +73,27 @@ final class SortExistingAppTests: TempDirectoryTestCase {
         XCTAssertEqual(toasts.count, 2)
     }
 
+    /// The menu's Undo is off while a sort runs (PR 48 final review): it would take back the files moved so far while
+    /// the run goes on. The run's one Undo All comes after it.
+    func testTheMenusUndoIsOffWhileASortRuns() async throws {
+        let (coordinator, organized) = try coordinatorWithTwoReceipts()
+        let sorting = coordinator.fileActions.sorting
+        await sorting.count(settings: coordinator.settings, folderName: "Screenshots")
+        await sorting.start(try XCTUnwrap(sorting.question).plan)
+        XCTAssertTrue(MenuViewState.make(from: coordinator).canUndo, "after the run: Undo Sort")
+
+        sorting.phase = .sorting(SortProgress(total: 5, done: 2))  // a run in progress
+        let running = MenuViewState.make(from: coordinator)
+        XCTAssertFalse(running.canUndo)
+        XCTAssertFalse(running.rows.contains(.undo), "⌘Z does nothing either")
+        coordinator.fileActions.undoLast()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: organized.appendingPathComponent("Receipts/Invoice.png").path),
+                      "nothing undone")
+
+        sorting.phase = .idle
+        XCTAssertTrue(MenuViewState.make(from: coordinator).canUndo)
+    }
+
     func testTheMenuShowsTheRunAndStopSorting() {
         var state = MenuViewState(status: MenuStatusSummary(dot: .green, headline: "", detail: ""), now: Date(),
                                   undoTitle: "Undo", canUndo: false, isPaused: false, searchShortcut: "⌥⌘S", version: "1")

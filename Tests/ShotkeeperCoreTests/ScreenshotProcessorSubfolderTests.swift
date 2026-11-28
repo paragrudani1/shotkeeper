@@ -193,6 +193,42 @@ final class ScreenshotProcessorSubfolderTests: XCTestCase {
         XCTAssertEqual(try undoLog.records(), [])
     }
 
+    /// Every move has an undo record or is reverted (PR 48 final review): with no undo record, the file goes back to
+    /// where it was, as `rename` and Sort Existing do, and the row says why.
+    func testWhenTheUndoRecordCannotBeWrittenTheFileIsMovedBack() async throws {
+        let source = try screenshot()
+        let blocker = try dir.file("not-a-folder")  // the log's folder is a file, so no record can be written
+        undoLog = UndoLog(fileURL: blocker.appendingPathComponent("undo.jsonl"))
+        let report = try await processor(StubAnalyzer(shot(.receipt, source: "Mail"))).processWithReport(source)
+        XCTAssertEqual(report.outcome, .processed(finalURL: source, renamed: false, moved: false))
+        XCTAssertNil(report.undoRecordID)
+        XCTAssertEqual(report.sortedInto, [])
+        XCTAssertEqual(read(source), "png bytes", "back where it was")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path("Receipts/Invoice From Acme.png").path))
+        let row = try XCTUnwrap(index.lookup(byPath: source.path))
+        XCTAssertEqual(row.status, .done)
+        XCTAssertTrue(row.note?.hasPrefix("kept name: undo record not written (") == true, row.note ?? "")
+    }
+
+    /// If the file can't be put back either, it stays where it went and the row follows it (never a row without a
+    /// file), with the note.
+    func testWhenTheFileCannotBePutBackEitherTheRowFollowsIt() async throws {
+        let source = try screenshot()
+        let blocker = try dir.file("not-a-folder")
+        undoLog = UndoLog(fileURL: blocker.appendingPathComponent("undo.jsonl"))
+        let renames = Locked(0)
+        let firstOnly = FileOrganizer(renameNoReplace: { from, to in
+            renames.mutate { $0 += 1; return $0 } == 1 ? NoReplaceRename.rename(from, to) : EACCES
+        })
+        let report = try await processor(StubAnalyzer(shot(.receipt, source: "Mail")), organizer: firstOnly)
+            .processWithReport(source)
+        let moved = path("Receipts/Invoice From Acme.png")
+        XCTAssertEqual(report.outcome, .processed(finalURL: moved, renamed: true, moved: true))
+        XCTAssertEqual(read(moved), "png bytes")
+        let row = try XCTUnwrap(index.lookup(byPath: moved.path))
+        XCTAssertTrue(row.note?.hasPrefix("undo record not written (") == true, row.note ?? "")
+    }
+
     func testAClashInASubfolderGetsANumberAndReplacesNothing() async throws {
         try dir.file("Invoice From Acme.png", contents: "older", in: "Organized/Receipts")
         let source = try screenshot()

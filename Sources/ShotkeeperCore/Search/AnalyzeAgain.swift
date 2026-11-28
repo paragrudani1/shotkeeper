@@ -18,6 +18,9 @@ public enum AnalyzeAgainAvailability: Equatable, Sendable {
     case endpointUnidentified
     /// The index never opened: nothing to analyze again.
     case noIndex(reason: String)
+    /// Shotkeeper is paused (wave 2 story 50: refuse while paused, with a message saying so). `until` is the Pause's
+    /// end; nil = until resumed. A press shows "Not analyzed: Shotkeeper is paused…" and nothing is queued or sent.
+    case paused(until: Date?)
 
     /// From the selected backend and its readiness (`BackendGate.readiness`): ready means set up AND allowed (or
     /// local), which is when a `UserUploadRequest` may be issued (`UserUploadRequests.request(forSelectedIn:madeIn:)`).
@@ -25,11 +28,24 @@ public enum AnalyzeAgainAvailability: Equatable, Sendable {
     /// `generation` (`UserUploadRequests.generation` now), so an Allow after any backend, endpoint or grant change
     /// grants nothing (`SearchWindowState.allowConsent(current:)`).
     ///
+    /// Paused comes first, whatever the backend: the queue is paused (`queueStatus`, either Pause in the menu), or
+    /// the settings' pause window covers `now` (it is set at the click, before the queue hears of it). A job already
+    /// waiting when the Pause starts is dropped by the queue (`QueueJobEnd.droppedByPause`).
+    ///
     /// A custom endpoint whose URL was typed but has no identity (no http(s) scheme or no host, e.g.
     /// "gpu-box.lan:8080") is `.endpointUnidentified` (design §5.3, "Not available, unidentified endpoint"). The gate
     /// checks the URL first, so such settings read `.notConfigured("Custom endpoint URL is not set")`, never
     /// `.needsConsent` (review of PR #47); an empty URL keeps the gate's reason ("needs a model").
-    public init(settings: AppSettings, readiness: BackendReadiness, generation: Int) {
+    public init(settings: AppSettings, readiness: BackendReadiness, generation: Int, queueStatus: QueueStatus = .idle,
+                now: Date = Date()) {
+        if case .paused(let until) = queueStatus {
+            self = .paused(until: until)
+            return
+        }
+        if settings.excludeRules.isPaused(at: now) {
+            self = .paused(until: settings.excludeRules.pausedUntil)
+            return
+        }
         if readiness != .ready, Self.hasIncompleteEndpoint(settings) {
             self = .endpointUnidentified
             return
@@ -100,7 +116,8 @@ public enum AnalyzeAgainConsentAllow: Equatable, Sendable {
     /// grant and enqueue row `rowID`. The row already shows "Waiting to analyze…"; announce `announcement`.
     case grant(rowID: Int64, request: ConsentRequest, announcement: String)
     /// The backend, endpoint, grants or readiness changed while the card was open: nothing is granted or sent, and
-    /// the row says "The destination changed. Analyze again.". Announce `announcement`.
+    /// the row says "The destination changed. Analyze again.". Paused meanwhile: the row says Shotkeeper is paused
+    /// instead (story 50). Announce `announcement`.
     case dropped(rowID: Int64, announcement: String)
 }
 
@@ -243,6 +260,25 @@ public struct AnalyzeAgainTracker: Equatable, Sendable {
         finishedNotGone.insert(rowID)
     }
 
+    /// A queue update with the jobs the queue ended itself (`ProcessingQueue.jobUpdates()`). Returns how each row's
+    /// job ended when it left the queue without a result from the handler: dropped by a Pause (`.refused(.paused)`,
+    /// story 50: nothing was sent, and nothing will be after the Pause), or failed.
+    public mutating func update(_ update: QueueJobUpdate) -> [Int64: AnalyzeAgainResult] {
+        var results: [Int64: AnalyzeAgainResult] = [:]
+        for (job, end) in update.ended {
+            guard case .reanalyze(let rowID) = job, jobs[rowID] != nil else { continue }
+            jobs[rowID] = nil
+            notSeenYet.remove(rowID)
+            lastProblem[rowID] = nil  // a failed attempt before the Pause: the Pause is why it ended
+            switch end {
+            case .droppedByPause(let until):
+                results[rowID] = .finished(ReanalysisReport(outcome: .refused(.paused(until: until ?? .distantFuture))))
+            }
+        }
+        for (rowID, problem) in self.update(update.states) { results[rowID] = .failed(problem) }
+        return results
+    }
+
     /// A queue update (`ProcessingQueue.jobStateUpdates()`). Returns the rows whose job left the queue without a
     /// result, with why they failed.
     public mutating func update(_ states: [QueueJob: QueueJobState]) -> [Int64: UserFacingProblem] {
@@ -282,7 +318,7 @@ extension SearchStatusLine {
                                     detail: sentenceEnd(reason),
                                     button: SearchStatusLineButton(title: "Fix Settings…", action: .fixSettings))
         case .held(.paused(let until)):
-            // Not in design §5.3 (a queue pause holds the job; Pause's exclusion window refuses it instead).
+            // Not in design §5.3, and not expected: a Pause drops Analyze Again jobs (`QueueJobEnd.droppedByPause`).
             let detail = until.map { "Shotkeeper is paused until \(time.timeOrDateTime($0, now: now))." }
                 ?? "Shotkeeper is paused."
             return SearchStatusLine(symbol: "pause.circle", tone: .warning, lead: "Waiting to analyze:", detail: detail)
@@ -311,13 +347,23 @@ extension SearchStatusLine {
     }
 
     /// Why Analyze Again is not available, nil when it is (or asks first).
-    public static func analyzeAgainUnavailable(_ availability: AnalyzeAgainAvailability) -> SearchStatusLine? {
+    public static func analyzeAgainUnavailable(_ availability: AnalyzeAgainAvailability, time: TimeLabel = TimeLabel(),
+                                               now: Date = Date()) -> SearchStatusLine? {
         switch availability {
         case .available, .asksFirst: return nil
         case .unavailable(let reason): return analyzeAgainNeedsAModel(reason)
         case .endpointUnidentified: return analyzeAgainEndpointUnidentified
         case .noIndex(let reason): return analyzeAgainNoIndex(reason)
+        case .paused(let until): return analyzeAgainPaused(until: until, time: time, now: now)
         }
+    }
+
+    /// Shotkeeper is paused: design §5.3's "Refused, paused" line, "Not analyzed: Shotkeeper is paused until 3:42 PM.
+    /// Resume from the menu bar first." ("is paused." with no end time). The same line as core's refusal.
+    public static func analyzeAgainPaused(until: Date?, time: TimeLabel, now: Date) -> SearchStatusLine {
+        let refusal = ReanalysisRefusal.paused(until: until ?? .distantFuture)
+        return SearchStatusLine(symbol: refusal.symbol, tone: .warning, lead: "Not analyzed:",
+                                detail: refusal.reason(time: time, now: now))
     }
 
     /// The request was dropped before it ran: the backend, endpoint or grants changed while the consent card was
@@ -505,6 +551,11 @@ extension SearchWindowState {
         case .unavailable, .endpointUnidentified, .noIndex:
             let line = SearchStatusLine.analyzeAgainUnavailable(analyzeAgainAvailability)
             return AnalyzeAgainButton(isEnabled: true, looksDisabled: true, help: line?.text ?? "", accessibilityHint: nil)
+        case .paused:
+            // Design §5.3, "Refused, paused": ✦ stays enabled; a press shows the paused line.
+            let line = SearchStatusLine.analyzeAgainUnavailable(analyzeAgainAvailability, time: time, now: now)
+            return AnalyzeAgainButton(isEnabled: true, looksDisabled: false, help: line?.text ?? "",
+                                      accessibilityHint: line?.text)
         }
         let yours = selected.titleSource == .user
         let help = destination == .thisMac ? "Analyze this screenshot again on this Mac (\(key))"
@@ -525,8 +576,9 @@ extension SearchWindowState {
         guard let selected else { return .noSelection }
         if analyzeAgainJobs[selected.id] != nil || consentCard != nil { return .alreadyQueued }
         switch analyzeAgainAvailability {
-        case .unavailable, .endpointUnidentified, .noIndex:
-            guard let line = SearchStatusLine.analyzeAgainUnavailable(analyzeAgainAvailability) else { return .noSelection }
+        case .unavailable, .endpointUnidentified, .noIndex, .paused:
+            guard let line = SearchStatusLine.analyzeAgainUnavailable(analyzeAgainAvailability, time: time, now: now)
+            else { return .noSelection }
             statusLines[selected.id] = line
             return .unavailable(announcement: line.text)
         case .asksFirst(let consent):
@@ -560,9 +612,15 @@ extension SearchWindowState {
     /// press (same `ConsentRequest`, same generation, still not allowed) does the app grant; any change in between
     /// (backend, endpoint, OpenRouter model, grants, even X → Y → X, or the backend no longer set up) grants nothing
     /// and the row says "The destination changed. Analyze again." The card closes either way.
+    /// Paused meanwhile: nothing is granted or sent either, and the row says Shotkeeper is paused (story 50).
     public mutating func allowConsent(current: AnalyzeAgainAvailability) -> AnalyzeAgainConsentAllow {
         guard let card = consentCard else { return .none }
         consentCard = nil
+        if case .paused = current, let line = SearchStatusLine.analyzeAgainUnavailable(current, time: time, now: now) {
+            analyzeAgainJobs[card.rowID] = nil
+            statusLines[card.rowID] = line
+            return .dropped(rowID: card.rowID, announcement: line.text)
+        }
         guard current == .asksFirst(card.consent) else {
             return .dropped(rowID: card.rowID, announcement: analyzeAgainDropped(rowID: card.rowID))
         }

@@ -41,7 +41,7 @@ let queue = ProcessingQueue(
 // Analyze Again:    requests.request(forSelectedIn: settingsAtClick, madeIn: requests.generation)  // nil: not allowed
 //                   queue.enqueue(.reanalyze(rowID: id), atFront: true, userRequest: thatRequest)
 for await status in await queue.statusUpdates() { menuBar.show(status) }
-for await states in await queue.jobStateUpdates() { failed = tracker.update(states); search.setAnalyzeAgainJobs(tracker.jobs) }
+for await update in await queue.jobUpdates() { ended = tracker.update(update); search.setAnalyzeAgainJobs(tracker.jobs) }
 ```
 For the toast, the handler calls `processor.processWithReport(url)` and feeds a `ScreenshotEvent` to a `ToastBatcher`
 on the main actor; on a thrown error it sends `.failed(originalURL:problem:)` when `UserFacingError.shouldNotify(error)`,
@@ -181,8 +181,11 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
 - **Queue/**
   - `ProcessingQueue` (actor): `enqueue(_:atFront:userRequest:) -> Bool` (discardable; false when the same job is
     running, so the call was ignored), `pause(until:)`, `resume()`, `setRequestsPerMinute(_:)`,
-    `statusUpdates()`, `status`, `jobStateUpdates()`, `jobStates`, `waitUntilIdle()`, `succeededCount`, `failedCount`,
-    `lastFailure` (`.process` jobs only).
+    `statusUpdates()`, `status`, `jobStateUpdates()`, `jobStates`, `jobUpdates()` (`QueueJobUpdate`: the states plus
+    the jobs the queue ended itself, `QueueJobEnd`), `waitUntilIdle()`, `succeededCount`, `failedCount`,
+    `lastFailure` (`.process` jobs only). A Pause holds `.process` jobs but drops `.reanalyze` jobs
+    (`.droppedByPause(until:)`, wave 2 story 50): waiting ones at once, one asked for while paused at once (`enqueue`
+    returns true), a running one before its next attempt (an attempt being sent finishes) (2026-11-28, PR 48 review).
   - `QueueJob`: `.process(URL)` or `.reanalyze(rowID:)`. A job equal to one queued or running (same kind and key) is
     ignored; `.process(a)` and `.reanalyze` of the row at `a` are different jobs. `atFront: true` places it after
     earlier front jobs and before every other waiting job; it never pre-empts a running job and still takes a
@@ -207,7 +210,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       `SourceFacet.displayName`, else the screenshot's own spelling); `place(_:stem:into:notes:)` makes the subfolder
       one level at a time (never through a link, never outside the organized folder), organizes, and writes the undo
       record. A subfolder it can't make or use → the organized folder itself, note "subfolder not created (…)" /
-      "subfolder not used (…)"; if that fails too, the file keeps its name and place.
+      "subfolder not used (…)"; if that fails too, the file keeps its name and place. An undo record it can't write
+      moves the file back (`Placement.failed`, note "kept name: undo record not written (…)"); only when that fails
+      too does the file stay where it went, noted "undo record not written (…)" (2026-11-28, PR 48 review).
     - `rename(_:to:asSuggestedTitle:) -> ManualRenameResult` (toast and search window "Edit name"): `FilenameSanitizer` +
       original extension + `FileOrganizer` collisions ("Name 2.png"), undo record, index path and title, marked
       `titleSource = .user`. `asSuggestedTitle: true` (default false) is "Use This Name": the title becomes the given
@@ -240,14 +245,17 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       one `.analyze(`), `destination(for:settings:)` (the move rule with the subfolder rule), `place` (organize +
       undo record; `Placement.failed` when the file kept its name and place) and `writeFinderMetadata`. So Analyze
       Again sorts into today's type or source folder, and a file already in the right subfolder stays (no undo record).
+      With the subfolder rule Off, Analyze Again leaves a file that is inside the organized folder in its folder
+      (`reanalysisDestination`: renamed in place, never moved out of a subfolder).
     - `undo(ids:) -> UndoBatchResult` (Undo / Undo All; newest first, keeps going, one log read; every restored file
       gets its index update, a log write problem is `logProblem`), `lastUndoable()`.
       `lastUndoAction() -> UndoAction?` and `undoLastAction()` (`ScreenshotProcessor+Sort.swift`): the menu's Undo, the
       newest record or, when it has a `batch`, every undoable record of that sort run.
-    - Sort Existing (`ScreenshotProcessor+Sort.swift`): `sortPlan(settings:) -> SortPlan` (`moves` with row id, path
-      and rule folder; `inPlace`; `missing`; empty for rule Off or moving off) over `done`, not restored rows inside
-      the organized folder, from stored type and source; `sort(_:progress:) async -> SortReport` (`movedPaths`,
-      `undoRecordIDs`, `skipped`, `failures` with readable reasons, `stopped`, `left`, `rowsNotUpdated`): names kept, one undo record per
+    - Sort Existing (`ScreenshotProcessor+Sort.swift`): `sortPlan(settings:watchedFolder:) -> SortPlan` (`moves` with
+      row id, path and rule folder; `inPlace`; `missing`; empty for rule Off or moving off) over `done`, not restored
+      rows inside the organized folder, from stored type and source; rows inside a watched folder that lies inside the
+      organized folder are not candidates; `sort(_:progress:) async -> SortReport` (`movedPaths`,
+      `undoRecordIDs`, `skipped`, `failures` with readable reasons and where the file is, `stopped`, `left`): names kept, one undo record per
       move in one batch, `updatePath`; a file not at its planned path (or restored meanwhile) is skipped; an undo record
       that can't be written moves the file back and fails it; cancelling the task stops between files. Never analyzes.
     - Undo flags the file in the index (`restoredByUndo`); `process` then returns `.skipped(.restoredByUndo)` for it forever,
@@ -326,7 +334,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `.fixSettings`, `.undo(recordID)`). Row indicator: `activity(for:) -> SearchRowActivity?` (`.renaming`,
     `.waitingToAnalyze(held:)`, `.analyzing`), `rowAccessibilityLabel(_:now:)`.
   - Analyze Again (wave 2 tickets 08–09, `Search/AnalyzeAgain.swift`):
-    `AnalyzeAgainAvailability(settings:readiness:generation:)` (UI only: `.available(AnalyzeAgainDestination)`,
+    `AnalyzeAgainAvailability(settings:readiness:generation:queueStatus:now:)` (UI only: `.paused(until:)` first, from
+    the queue's status or the settings' pause window (a press shows "Not analyzed: Shotkeeper is paused…"; Allow on an
+    open card grants nothing), `.available(AnalyzeAgainDestination)`,
     `.asksFirst(AnalyzeAgainConsent)` (set up, not allowed: Settings' `ConsentRequest` and the
     `UserUploadRequests.generation` at the press), `.unavailable(reason:)` (not set up), `.endpointUnidentified`,
     `.noIndex(reason:)`) in `SearchWindowState.analyzeAgainAvailability`; `analyzeAgainButton` (enabled,
@@ -350,7 +360,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     not-saved line's Undo: `undoFromStatusLine(_:) -> AnalyzeAgainUndo?`, `finishUndoFromStatusLine(_:restoredTo:)` /
     `(_:failed:)`.
     `AnalyzeAgainTracker` (the coordinator's): `enqueued`, `notEnqueued` (the queue ignored it), `attemptFailed`, `finished`, `update(_ states:) -> [rowID:
-    problem]` (a job that left the queue without a result failed with its last attempt's problem). Folder line: `organizedFolder`,
+    problem]` (a job that left the queue without a result failed with its last attempt's problem), `update(_:
+    QueueJobUpdate) -> [rowID: AnalyzeAgainResult]` (also a job a Pause dropped: `.refused(.paused)`, not a failure). Folder line: `organizedFolder`,
     `SearchResultItem.metadata(time:organizedFolder:)` (`SearchMetadataRow.help`, `accessibilityLabel`).
     `SearchKeyMap`: ⌘E (`.editName`), ⇧⌘E (`.analyzeAgain`, ticket 08).
   - `SearchKeyMap` (added 2026-11-28): the search window's key table. `bindings` (`SearchKeyBinding`: a `SearchKeyTrigger`

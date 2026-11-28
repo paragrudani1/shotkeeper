@@ -63,7 +63,9 @@ extension ScreenshotProcessor {
 
     /// Renames and/or moves `url` through `FileOrganizer` (no-replace) and appends the undo record right after the
     /// move. Into the subfolder when there is one; when it can't be made or used, into the organized folder itself
-    /// (noted "subfolder not created (…)"); when that fails too, the file keeps its name and place (noted).
+    /// (noted "subfolder not created (…)"); when that fails too, the file keeps its name and place (noted). When the
+    /// undo record can't be written, the file is moved back and that counts as failed ("kept name: undo record not
+    /// written (…)"): every move has an undo record or is reverted.
     func place(_ url: URL, stem: String?, into destination: Destination?, notes: inout [String]) -> Placement {
         var placement = Placement(url: url)
         var folders: [(url: URL, subfolder: [String])] = []
@@ -88,9 +90,23 @@ extension ScreenshotProcessor {
             placement.sortedInto = []
             return placement
         }
-        placement.url = finalURL
-        do { placement.undoRecordID = try undoLog.append(from: url, to: finalURL, at: now()).id }
-        catch { notes.append("undo record not written (\(error))") }
+        do {
+            placement.undoRecordID = try undoLog.append(from: url, to: finalURL, at: now()).id
+            placement.url = finalURL
+        } catch {
+            // Never leave a move that cannot be undone (CODING_STANDARDS #1, as `rename` and `sortOne` do): put the
+            // file back (no-replace) and report it as not renamed or moved. Only if that fails too does the file stay
+            // where it went, with the note, so the row follows it.
+            do {
+                try organizer.move(finalURL, to: url)
+                notes.append("kept name: undo record not written (\(error))")
+                placement.sortedInto = []
+                placement.failed = true
+            } catch {
+                notes.append("undo record not written (\(error))")
+                placement.url = finalURL
+            }
+        }
         return placement
     }
 
@@ -130,6 +146,13 @@ extension ScreenshotProcessor {
             }
         }
         return folder
+    }
+
+    /// `path` is inside `folder`, at any depth (a path, standardized, compared with a trailing "/").
+    static func isInside(_ path: String, folder: URL) -> Bool {
+        let root = folder.standardizedFileURL.path
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        return URL(fileURLWithPath: path).standardizedFileURL.path.hasPrefix(prefix)
     }
 
     static func folder(_ root: URL, _ components: [String]) -> URL {

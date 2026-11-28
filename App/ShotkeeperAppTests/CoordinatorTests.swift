@@ -341,6 +341,24 @@ final class AppCoordinatorTests: TempDirectoryTestCase {
         XCTAssertNil(coordinator.settings.excludeRules.pausedUntil)
     }
 
+    /// Story 50 (PR 48 final review): a press while paused is refused (the settings' window counts at once, before
+    /// the queue's status arrives), and a job the queue dropped because of a Pause ends as "paused", not as a failure.
+    func testAnalyzeAgainIsRefusedWhilePausedAndAJobDroppedByAPauseSaysSo() {
+        let coordinator = makeCoordinator()
+        let now = Date()
+        coordinator.pause(minutes: 10, now: now)
+        XCTAssertEqual(coordinator.analyzeAgainAvailability, .paused(until: now.addingTimeInterval(600)))
+        coordinator.resume()
+
+        var results: [Int64: AnalyzeAgainResult] = [:]
+        coordinator.onAnalyzeAgainResult = { rowID, result in results[rowID] = result }
+        coordinator.analyzeAgainEnqueued(7)
+        coordinator.analyzeAgainJobsUpdated(QueueJobUpdate(states: [:],
+                                                           ended: [.reanalyze(rowID: 7): .droppedByPause(until: nil)]))
+        XCTAssertEqual(results, [7: .finished(ReanalysisReport(outcome: .refused(.paused(until: .distantFuture))))])
+        XCTAssertEqual(coordinator.analyzeAgain.jobs, [:])
+    }
+
     func testUndoWithNothingToUndoReportsInsteadOfThrowing() {
         let coordinator = makeCoordinator()
         coordinator.fileActions.undoLast()

@@ -185,6 +185,95 @@ final class SearchAnalyzeAgainTests: XCTestCase {
         XCTAssertTrue(state.analyzeAgainJobs.isEmpty)
     }
 
+    // MARK: Paused (story 50; PR 48 final review)
+
+    /// Paused comes first, from the queue (either Pause in the menu) or from the settings' pause window (set at the
+    /// click, before the queue hears of it), whatever the backend's state.
+    func testAvailabilityIsPausedWhileShotkeeperIsPaused() {
+        var settings = AppSettings()
+        settings.backend = .clairic
+        let until = now.addingTimeInterval(540)
+        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .ready, generation: 0,
+                                                queueStatus: .paused(until: until), now: now),
+                       .paused(until: until))
+        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .needsConsent, generation: 0,
+                                                queueStatus: .paused(until: nil), now: now),
+                       .paused(until: nil), "Pause until resumed; never asks first while paused")
+        settings.excludeRules.pause(for: 600, from: now.addingTimeInterval(-60))
+        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .ready, generation: 0, now: now),
+                       .paused(until: until), "the window, before the queue's status arrives")
+        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .ready, generation: 0,
+                                                now: now.addingTimeInterval(600)),
+                       .available(.cloudflare), "the window is over")
+    }
+
+    func testAPressWhilePausedRefusesWithTheDesignsLineAndQueuesNothing() throws {
+        let until = now.addingTimeInterval(3600)
+        var state = loaded(availability: .paused(until: until))
+        let button = try XCTUnwrap(state.analyzeAgainButton)
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertFalse(button.looksDisabled, "design §5.3: ✦ stays enabled; a press explains")
+
+        let expected = "Not analyzed: Shotkeeper is paused until \(time.timeOrDateTime(until, now: now)). "
+            + "Resume from the menu bar first."
+        XCTAssertEqual(state.pressAnalyzeAgain(), .unavailable(announcement: expected))
+        XCTAssertEqual(state.statusLine?.text, expected)
+        XCTAssertEqual(state.statusLine?.symbol, "pause.circle")
+        XCTAssertEqual(state.statusLine?.tone, .warning)
+        XCTAssertTrue(state.analyzeAgainJobs.isEmpty, "nothing queued or sent")
+        XCTAssertNil(state.consentCard)
+
+        state = loaded(availability: .paused(until: nil))
+        XCTAssertEqual(state.pressAnalyzeAgain(),
+                       .unavailable(announcement: "Not analyzed: Shotkeeper is paused. Resume from the menu bar first."))
+    }
+
+    /// Allow on a card opened before the Pause: nothing is granted or queued, and the row says it is paused.
+    func testAllowWhilePausedGrantsNothingAndSaysPaused() throws {
+        var settings = AppSettings()
+        settings.backend = .clairic
+        settings.uploadGrants = []
+        let consent = AnalyzeAgainConsent(request: try XCTUnwrap(BackendGate.consentRequest(for: settings)), generation: 0)
+        var state = loaded(availability: .asksFirst(consent))
+        guard case .askConsent = state.pressAnalyzeAgain() else { return XCTFail("the card opens") }
+
+        let line = "Not analyzed: Shotkeeper is paused. Resume from the menu bar first."
+        XCTAssertEqual(state.allowConsent(current: .paused(until: nil)), .dropped(rowID: 2, announcement: line))
+        XCTAssertNil(state.consentCard)
+        XCTAssertTrue(state.analyzeAgainJobs.isEmpty)
+        XCTAssertEqual(state.statusLine?.text, line)
+    }
+
+    /// A job the queue dropped because of a Pause ends as "Not analyzed: Shotkeeper is paused…", not as a failure,
+    /// even when an attempt before the Pause had failed.
+    func testTheTrackerReportsAJobDroppedByAPauseAsRefusedPaused() {
+        let until = now.addingTimeInterval(600)
+        var tracker = AnalyzeAgainTracker()
+        tracker.enqueued(2)
+        tracker.enqueued(3)
+        _ = tracker.update(QueueJobUpdate(states: [.reanalyze(rowID: 2): .queued, .reanalyze(rowID: 3): .running]))
+        tracker.attemptFailed(3, UserFacingProblem(message: "the server is busy"))
+
+        let ended = tracker.update(QueueJobUpdate(states: [:], ended: [.reanalyze(rowID: 2): .droppedByPause(until: until),
+                                                                      .reanalyze(rowID: 3): .droppedByPause(until: nil)]))
+        XCTAssertEqual(ended, [2: .finished(ReanalysisReport(outcome: .refused(.paused(until: until)))),
+                               3: .finished(ReanalysisReport(outcome: .refused(.paused(until: .distantFuture))))])
+        XCTAssertEqual(tracker.jobs, [:])
+
+        // Asked for while paused: dropped in the queue's first update, before it ever listed the job.
+        tracker.enqueued(4)
+        XCTAssertEqual(tracker.update(QueueJobUpdate(states: [:], ended: [.reanalyze(rowID: 4): .droppedByPause(until: nil)])),
+                       [4: .finished(ReanalysisReport(outcome: .refused(.paused(until: .distantFuture))))])
+        // A job that leaves without a result or a reason still failed.
+        tracker.enqueued(5)
+        _ = tracker.update(QueueJobUpdate(states: [.reanalyze(rowID: 5): .running]))
+        XCTAssertEqual(tracker.update(QueueJobUpdate(states: [:])), [5: .failed(AnalyzeAgainTracker.unfinished)])
+
+        var state = loaded()
+        _ = state.finishAnalyzeAgain(rowID: 2, ended[3]!)
+        XCTAssertEqual(state.statusLine?.text, "Not analyzed: Shotkeeper is paused. Resume from the menu bar first.")
+    }
+
     /// The app could not issue a request after all (the destination changed between the availability and the click):
     /// the row stops waiting and says why.
     func testARequestThatCouldNotBeIssuedLeavesTheRowUnqueued() {

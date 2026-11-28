@@ -144,6 +144,7 @@ final class AppCoordinator {
         bytesSink.value = { [weak self] bytes in self?.recordDownloadBytes(bytes) }
         capture.host = self
         fileActions.host = self
+        fileActions.sorting.watchedFolder = { [weak self] in self?.capture.folderToWatch }
         existingText.host = self
 
         openStorage()
@@ -517,15 +518,17 @@ final class AppCoordinator {
             }
         }
         jobStatesTask = Task { [weak self] in
-            for await states in await queue.jobStateUpdates() {
+            for await update in await queue.jobUpdates() {
                 guard !Task.isCancelled else { break }
-                self?.analyzeAgainStatesChanged(states)
+                self?.analyzeAgainJobsUpdated(update)
             }
         }
     }
 
     // MARK: Menu actions
 
+    /// Pause for N minutes. Analyze Again jobs still waiting are dropped by the queue, and a press while paused is
+    /// refused (`analyzeAgainAvailability`): story 50, nothing is sent after the Pause ends without a new press.
     func pause(minutes: Int, now: Date = Date()) {
         let until = now.addingTimeInterval(TimeInterval(minutes) * 60)
         // Skip (not just hold) screenshots captured in the window: that is what "pause" promises for privacy.
@@ -533,7 +536,8 @@ final class AppCoordinator {
         if let queue { Task { await queue.pause(until: until) } }
     }
 
-    /// Holds the queue until `resume()`; screenshots taken meanwhile are processed afterwards.
+    /// Holds the queue until `resume()`; screenshots taken meanwhile are processed afterwards. Analyze Again jobs are
+    /// dropped, as for a timed Pause.
     func pauseIndefinitely() {
         if let queue { Task { await queue.pause(until: nil) } }
     }
@@ -803,10 +807,13 @@ enum AnalyzeAgainSignal: Sendable {
 }
 
 extension AppCoordinator {
-    /// Whether the search panel may offer Analyze Again now (UI only; `UploadConsent.decide` decides).
+    /// Whether the search panel may offer Analyze Again now (UI only; `UploadConsent.decide` decides). Paused (either
+    /// Pause in the menu) refuses at the press (story 50); core decides from the queue's status and the settings'
+    /// pause window.
     var analyzeAgainAvailability: AnalyzeAgainAvailability {
         guard index != nil else { return .noIndex(reason: FileActions.indexNotOpen.message) }
-        return AnalyzeAgainAvailability(settings: settings, readiness: readiness, generation: userUploadRequests.generation)
+        return AnalyzeAgainAvailability(settings: settings, readiness: readiness, generation: userUploadRequests.generation,
+                                        queueStatus: queueStatus)
     }
 
     /// Internal so tests can deliver a handler signal without a model.
@@ -830,9 +837,11 @@ extension AppCoordinator {
         }
     }
 
-    private func analyzeAgainStatesChanged(_ states: [QueueJob: QueueJobState]) {
-        let failed = analyzeAgain.update(states)
+    /// A queue update. A job that left without a result was dropped by a Pause ("Not analyzed: Shotkeeper is
+    /// paused…", nothing sent) or failed. Internal so tests can deliver an update without a queue.
+    func analyzeAgainJobsUpdated(_ update: QueueJobUpdate) {
+        let ended = analyzeAgain.update(update)
         onAnalyzeAgainJobs?(analyzeAgain.jobs)
-        for (rowID, problem) in failed { onAnalyzeAgainResult?(rowID, .failed(problem)) }
+        for (rowID, result) in ended { onAnalyzeAgainResult?(rowID, result) }
     }
 }

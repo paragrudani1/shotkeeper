@@ -187,6 +187,51 @@ final class SortExistingTests: XCTestCase {
         XCTAssertNotNil(try index.lookup(byPath: source.path), "the row still points at the file")
     }
 
+    /// When the file can't be put back either, the failure names where it is now (PR 48 final review), and the row
+    /// follows it there.
+    func testWhenTheFileCannotBePutBackTheFailureNamesWhereItIs() async throws {
+        let source = try indexed("Invoice.png", type: .receipt)
+        let blocker = try dir.file("not-a-folder")
+        let brokenLog = UndoLog(fileURL: blocker.appendingPathComponent("undo.jsonl"))
+        let renames = Locked(0)
+        let firstOnly = FileOrganizer(renameNoReplace: { from, to in
+            renames.mutate { $0 += 1; return $0 } == 1 ? NoReplaceRename.rename(from, to) : EACCES
+        })
+        let settings = self.settings
+        let now = self.now
+        let p = ScreenshotProcessor(analyzer: NeverCalledAnalyzer(), imagePreparer: PassthroughImagePreparer(),
+                                    index: index, organizer: firstOnly, undoLog: brokenLog, settings: { settings },
+                                    now: { now })
+
+        let report = await p.sort(try p.sortPlan(settings: settings))
+
+        XCTAssertEqual(report.failures, [SortReport.Failure(path: path("Receipts/Invoice.png"),
+                                                            reason: "the undo record could not be written")])
+        XCTAssertEqual(read(URL(fileURLWithPath: path("Receipts/Invoice.png"))), "bytes of Invoice.png")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertNotNil(try index.lookup(byPath: path("Receipts/Invoice.png")), "the row follows the file")
+    }
+
+    /// A watched folder inside the organized folder holds the watched folder's files (processed there, e.g. while
+    /// moving was off), not sorted ones: they are not sorted (spec "Out of Scope"; PR 48 final review). When the
+    /// watched folder is the organized folder itself, its files count as the organized folder's.
+    func testFilesInAWatchedFolderInsideTheOrganizedFolderAreNotSorted() throws {
+        try indexed("Inbox/Screenshot 1.png", type: .receipt)
+        try indexed("Inbox/Old/Screenshot 2.png", type: .receipt)
+        try indexed("Invoice.png", type: .receipt)
+        let p = processor()
+        let watched = organized.appendingPathComponent("Inbox", isDirectory: true)
+
+        let plan = try p.sortPlan(settings: settings, watchedFolder: watched)
+        XCTAssertEqual(plan.moves.map(\.from.path), [path("Invoice.png")])
+        XCTAssertEqual(plan.inPlace + plan.missing, 0, "not counted either")
+
+        XCTAssertEqual(try p.sortPlan(settings: settings).moves.count, 3, "without a watched folder")
+        XCTAssertEqual(try p.sortPlan(settings: settings, watchedFolder: organized).moves.count, 3)
+        XCTAssertEqual(try p.sortPlan(settings: settings, watchedFolder: dir.url.appendingPathComponent("Desktop"))
+            .moves.count, 3, "a watched folder elsewhere changes nothing")
+    }
+
     func testAFolderThatCannotBeMadeFailsThatFileOnlyAndNamesTheReason() async throws {
         try dir.file("Receipts", contents: "a file, not a folder", in: "Organized")
         let receipt = try indexed("Invoice.png", type: .receipt)

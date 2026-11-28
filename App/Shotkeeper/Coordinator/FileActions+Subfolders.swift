@@ -41,6 +41,9 @@ final class SortExistingRun {
     static let spinnerDelay: Duration = .milliseconds(300)
 
     @ObservationIgnored var processor: ScreenshotProcessor?
+    /// The folder Shotkeeper watches (or would watch): files in it are not sorted when it lies inside the organized
+    /// folder (`ScreenshotProcessor.sortPlan(settings:watchedFolder:)`). Set by the coordinator.
+    @ObservationIgnored var watchedFolder: @MainActor () -> URL? = { nil }
     @ObservationIgnored weak var host: (any FileActionsHost)?
     @ObservationIgnored private var task: Task<SortReport, Never>?
 
@@ -56,8 +59,9 @@ final class SortExistingRun {
             guard !Task.isCancelled, let self, self.phase == .counting else { return }
             self.showsSpinner = true
         }
+        let watched = watchedFolder()
         let result = await Task.detached { () -> Result<SortPlan, any Error> in
-            Result { try processor.sortPlan(settings: settings) }
+            Result { try processor.sortPlan(settings: settings, watchedFolder: watched) }
         }.value
         spinner.cancel()
         showsSpinner = false

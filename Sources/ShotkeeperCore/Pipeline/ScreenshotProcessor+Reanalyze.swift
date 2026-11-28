@@ -241,7 +241,8 @@ extension ScreenshotProcessor {
         var finalURL = url
         var undoRecordID = step.undoRecordID
         if !row.restoredByUndo {
-            let placed = place(url, stem: stem, into: destination(for: analysis, settings: settings), notes: &notes)
+            let placed = place(url, stem: stem, into: reanalysisDestination(for: url, analysis: analysis, settings: settings),
+                               notes: &notes)
             finalURL = placed.url
             if let id = placed.undoRecordID { undoRecordID = id }
             if placed.failed && stem != nil {
@@ -276,6 +277,16 @@ extension ScreenshotProcessor {
                                                   titleKept: titleKept, suggestedTitle: suggestedTitle),
                                 // An Undo of this run's move during the write step put the file back: nothing to undo.
                                 undoRecordID: renamed || moved ? undoRecordID : nil)
+    }
+
+    /// Step 8's move rule: the pipeline's (`destination(for:settings:)`), except that with the subfolder rule Off a file
+    /// already inside the organized folder stays in its folder (nil: renamed in place). The spec's step 8 would move a
+    /// sorted file back to the organized folder's root, but "Out of Scope" says nothing moves files out of subfolders
+    /// when sorting is turned off other than Undo; the safer reading wins (wiki, PR 48 final review).
+    func reanalysisDestination(for url: URL, analysis: ScreenshotAnalysis, settings: AppSettings) -> Destination? {
+        guard let target = destination(for: analysis, settings: settings) else { return nil }
+        if settings.subfolderRule == .off, Self.isInside(url.path, folder: target.organizedFolder) { return nil }
+        return target
     }
 
     /// The last conflict's report: what this run did to the file. `finalURL` is where the last attempt left it. Moved

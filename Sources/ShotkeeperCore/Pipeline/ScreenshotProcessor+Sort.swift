@@ -45,7 +45,11 @@ extension ScreenshotProcessor {
     /// any depth below). A row whose file is not at its path is **missing**; one already in its rule folder is **in
     /// place**; the rest move. The rule folder comes from the stored `content_type` and `source_app_or_site` through
     /// the same router as new screenshots (`destination(contentType:source:settings:)`).
-    public func sortPlan(settings: AppSettings) throws -> SortPlan {
+    /// - Parameter watchedFolder: the folder Shotkeeper watches. When it lies inside the organized folder, files in it
+    ///   are the watched folder's, not sorted ones (left where they were processed, e.g. while moving was off), and
+    ///   are not candidates (spec "Out of Scope": sorting screenshots in the watched folder). When it IS the organized
+    ///   folder, every file there counts as the organized folder's: the two can't be told apart.
+    public func sortPlan(settings: AppSettings, watchedFolder: URL? = nil) throws -> SortPlan {
         let rule = settings.subfolderRule
         guard rule != .off, settings.moveEnabled, let root = settings.organizedFolder?.standardizedFileURL else {
             return SortPlan(organizedFolder: nil, rule: rule)
@@ -59,10 +63,12 @@ extension ScreenshotProcessor {
             listings[folder.path] = names
             return names
         }
-        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        let watched = watchedFolder?.standardizedFileURL
+        let skipsWatched = watched.map { Self.isInside($0.path, folder: root) } ?? false
         let fm = FileManager.default
         for row in try index.entries(withStatus: .done, limit: Int.max)
-        where !row.restoredByUndo && row.path.hasPrefix(prefix) {
+        where !row.restoredByUndo && Self.isInside(row.path, folder: root)
+            && !(skipsWatched && watched.map { Self.isInside(row.path, folder: $0) } == true) {
             let url = URL(fileURLWithPath: row.path).standardizedFileURL
             guard fm.fileExists(atPath: url.path) else {
                 plan.missing += 1
@@ -97,7 +103,7 @@ public struct SortProgress: Equatable, Sendable {
 /// What a sort run did (spec: "moved, skipped and failed counts and the undo record ids").
 public struct SortReport: Equatable, Sendable {
     public struct Failure: Equatable, Sendable {
-        /// Where the file is (it stayed there).
+        /// Where the file is: it stayed there, or, when it could not be moved back, where it went.
         public var path: String
         /// Readable reason without a path ("“Receipts” is a file, not a folder").
         public var reason: String
@@ -119,9 +125,6 @@ public struct SortReport: Equatable, Sendable {
     public var stopped = false
     /// Files not tried because of Stop; they stay where they are.
     public var left = 0
-    /// Moved files whose index row could not be pointed at the new path (`index.updatePath` threw or found no row).
-    /// They are in `movedPaths` with their undo record; search may show them at the old path until the next scan.
-    public var rowsNotUpdated = 0
 
     public var moved: Int { movedPaths.count }
 
@@ -168,7 +171,9 @@ extension ScreenshotProcessor {
             report.skipped += 1
             return
         }
-        func fail(_ reason: String) { report.failures.append(.init(path: source.path, reason: reason)) }
+        func fail(_ reason: String, at path: String? = nil) {
+            report.failures.append(.init(path: path ?? source.path, reason: reason))
+        }
 
         let finalURL: URL
         do {
@@ -189,10 +194,13 @@ extension ScreenshotProcessor {
             // Never leave a move that cannot be undone: put the file back (no-replace).
             do { try organizer.move(finalURL, to: source) } catch {
                 _ = try? index.updatePath(from: source.path, to: finalURL.path)  // could not: the row follows the file
+                return fail(Self.undoRecordNotWritten, at: finalURL.path)
             }
             return fail(Self.undoRecordNotWritten)
         }
-        if (try? index.updatePath(from: source.path, to: finalURL.path)) != true { report.rowsNotUpdated += 1 }
+        // The row was checked just before the move; if it changed since (an Analyze Again saving it), that run's
+        // conditional write follows the file. Nothing for the user to act on, so not reported.
+        _ = try? index.updatePath(from: source.path, to: finalURL.path)
         report.movedPaths.append(finalURL.path)
         report.undoRecordIDs.append(record.id)
     }
