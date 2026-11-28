@@ -19,11 +19,12 @@ public struct VisionTextSettings: Equatable, Sendable {
         case pixelFloor(Int)
 
         /// The value for `minimumTextHeight` for an image `pixelHeight` pixels tall: 1/n, or n / `pixelHeight` for a
-        /// pixel floor (the whole image when the height is unknown or smaller than the floor).
-        public func relativeHeight(pixelHeight: Int) -> Double {
+        /// pixel floor (the whole image when the height is unknown or smaller than the floor). `pixelHeight` is
+        /// evaluated only for a pixel floor, so a fraction never reads the image header.
+        public func relativeHeight(pixelHeight: @autoclosure () -> Int) -> Double {
             switch self {
             case .fraction(let n): return 1 / Double(n)
-            case .pixelFloor(let pixels): return min(1, Double(pixels) / Double(max(pixelHeight, 1)))
+            case .pixelFloor(let pixels): return min(1, Double(pixels) / Double(max(pixelHeight(), 1)))
             }
         }
 

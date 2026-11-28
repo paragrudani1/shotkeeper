@@ -104,7 +104,7 @@ public struct IndexedScreenshot: Equatable, Sendable {
 }
 
 /// What one text recognition of a row found; written by
-/// `ScreenshotIndex.setRecognizedText(_:recognizedBy:id:ifContentHash:)`.
+/// `ScreenshotIndex.setRecognizedText(_:recognizedBy:id:ifContentHash:ifPath:)`.
 public enum TextRecognitionResult: Equatable, Sendable {
     /// The joined lines → `.done`.
     case text(String)
@@ -314,9 +314,12 @@ public final class ScreenshotIndex: @unchecked Sendable {
     }
 
     /// The conditional text write (spec "Text recognition: when it runs"): sets the text columns of row `id` only if
-    /// its `content_hash` still equals `contentHash` (the one read before recognizing) and its `textStatus` is still
-    /// `.pending`. Returns whether it applied; publishes `.updated` only then. A stale hash means the file changed
-    /// during the read and the processor saved the row again, so the late result is dropped (story 45).
+    /// its `content_hash` still equals `contentHash` (the one read before recognizing), its `path` still equals `path`
+    /// (the file that was read) and its `textStatus` is still `.pending`. Returns whether it applied; publishes
+    /// `.updated` only then. A stale hash means the file changed during the read and the processor saved the row
+    /// again, so the late result is dropped (story 45). A changed path means the file was renamed or moved back by
+    /// Undo during the read: a "file missing" or Vision error from the old path must not stick, so the row stays
+    /// `pending` and is read again at its new path.
     ///
     /// Sets `textStatus` from `result` (`.done`, `.noText`, `.failed`), `recognizedText` (nil unless `.text`),
     /// `textError` (nil unless `.failed`) and `textRecognizedBy`; nothing else, so the analysis and `status` stay.
@@ -324,7 +327,7 @@ public final class ScreenshotIndex: @unchecked Sendable {
     /// nothing here logs it.
     @discardableResult
     public func setRecognizedText(_ result: TextRecognitionResult, recognizedBy: String, id: Int64,
-                                  ifContentHash contentHash: String) throws -> Bool {
+                                  ifContentHash contentHash: String, ifPath path: String) throws -> Bool {
         let (status, text, error): (TextStatus, String?, String?) = switch result {
         case .text(let text): (.done, text, nil)
         case .noText: (.noText, nil, nil)
@@ -334,9 +337,9 @@ public final class ScreenshotIndex: @unchecked Sendable {
             var changes: [IndexChange] = []
             try db.query("""
                 UPDATE screenshots SET text_status = ?, recognized_text = ?, text_error = ?, text_recognized_by = ?
-                WHERE id = ? AND content_hash = ? AND text_status = ? RETURNING path
+                WHERE id = ? AND content_hash = ? AND path = ? AND text_status = ? RETURNING path
                 """, [.text(status.rawValue), .optional(text), .optional(error), .text(recognizedBy), .int(id),
-                      .text(contentHash), .text(TextStatus.pending.rawValue)]) {
+                      .text(contentHash), .text(path), .text(TextStatus.pending.rawValue)]) {
                 changes.append(IndexChange(.updated, id: id, path: $0.text(0) ?? ""))
             }
             publish(changes)

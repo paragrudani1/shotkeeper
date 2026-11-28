@@ -24,9 +24,15 @@ final class VisionTextSettingsTests: XCTestCase {
             .automaticallyDetectsLanguage)
     }
 
-    func testAFractionIsTheSameForEveryImage() {
+    func testAFractionIsTheSameForEveryImageAndNeverAsksForTheHeight() {
         XCTAssertEqual(VisionTextSettings.MinimumTextHeight.fraction(32).relativeHeight(pixelHeight: 2880), 0.03125)
         XCTAssertEqual(VisionTextSettings.MinimumTextHeight.fraction(32).relativeHeight(pixelHeight: 100), 0.03125)
+        var asked = 0
+        func height() -> Int { asked += 1; return 2880 }
+        XCTAssertEqual(VisionTextSettings.MinimumTextHeight.fraction(32).relativeHeight(pixelHeight: height()), 0.03125)
+        XCTAssertEqual(asked, 0, "the app reads the image header only for a pixel floor")
+        _ = VisionTextSettings.MinimumTextHeight.pixelFloor(10).relativeHeight(pixelHeight: height())
+        XCTAssertEqual(asked, 1)
     }
 
     func testAPixelFloorIsConvertedPerImage() {

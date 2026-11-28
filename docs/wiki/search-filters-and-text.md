@@ -87,6 +87,36 @@ Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration bran
 - 2026-11-28 (`1d9f0e2`): Pause does not stop reading, by construction: the runner takes no settings (spec decision
   8). Rows restored by Undo are read like any other, and the runner renames nothing
   (`testARowRestoredByUndoIsReadLikeAnyOtherAndStaysWhereItIs`).
+- 2026-11-28 (PR #18 review, fix 2): **the text write also checks the path.** `setRecognizedText` gained `ifPath:`
+  and applies only while the row's `path` still equals the path that was read. Before, a rename or Undo during a read
+  made Vision fail (or the runner see "file missing") at the old path, and the write still applied because the hash
+  and `pending` were unchanged: the row stayed `failed` for good and Copy Text said the file was missing. Now that
+  write is refused, the row stays `pending`, and the runner's next pass reads it at its new path
+  (`testRenamedDuringTheReadIsReadAgainAtItsNewPathAndDone`,
+  `testMovedBackByUndoDuringTheReadIsReadAgainAtItsOriginalPathAndDone`). The row must have been moved in the index
+  too (the organizer and Undo do both); a file moved by hand behind the index's back still fails "file missing".
+- 2026-11-28 (PR #18 review, fix 2): **a write that throws ends the pass.** The runner used `try?` on the write, so a
+  write that keeps throwing (disk full, read-only index) re-read the same `pending` row in a tight loop. Now a thrown
+  write ends `drain()`; the row stays `pending` and is read again on the next change-feed event or launch
+  (`testAWriteThatThrowsEndsThePassInsteadOfReadingTheRowAgainAndAgain`: the recognizer is called once). A refused
+  write (hash or path changed) is not an error and still goes on to read the row again.
+- 2026-11-28 (PR #18 review, fix 2): **cut text stays within 100,000 characters, marker included** (supersedes the
+  truncation line above). When text is cut, the kept whole lines leave room for "\n" and the 47-character marker, so
+  stored text is at most `RecognizedText.maximumLength`; a first line too long on its own keeps its first 99,952
+  characters (`testCutTextWithItsMarkerFillsTheCapExactly`,
+  `testASingleLineLongerThanTheCapKeepsWhatFitsBeforeTheMarker`). Text of exactly 100,000 characters is kept whole.
+- 2026-11-28 (PR #18 review, fix 2): `MinimumTextHeight.relativeHeight(pixelHeight:)` takes an autoclosure, so the
+  app reads the image header (`VisionTextRecognizer.pixelHeight(of:)`) only for a pixel floor, never for today's 1/32.
+- 2026-11-28 (PR #18 review): **risk, not built: a crash loop on one image.** If an image crashes Vision (the whole
+  app, not a thrown error), its row stays `pending` and, being the newest, is read first at every launch, so the app
+  crashes again at every launch. Proposed follow-up: before a read, store a "reading" marker with an attempt count on
+  the row; at launch a row still marked "reading" with, say, 2 attempts is set `failed` ("could not read the text
+  (crashed)") instead of read again. Not done in ticket 04.
+- 2026-11-28 (PR #18 review), **for wave 2's re-analysis:** the processor builds a fresh `IndexedScreenshot` and
+  saves it before `analyze` (`try index.save(entry)` with `status: .pending`), and `recordFailure` saves that fresh
+  entry too. Both clear `recognized_text`, `text_status`, `text_recognized_by` and `text_error`. Re-analysing a row
+  that already has text therefore drops its text while the analysis runs, and for good if the analysis fails
+  (`text_status` NULL, so it is never read again). Wave 2 must keep the text columns (or set `pending`) on those saves.
 
 ### Verification
 - 2026-11-28 (`c1c79ce`): `SCRATCH=.build/linux-w1-01 scripts/test-linux.sh` green, 420 tests (412 before). Checked
@@ -100,8 +130,14 @@ Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration bran
   `scripts/lint.sh` ok. Every slice was written red first. Checked by hand: removing the runner's `!stopped` guard
   fails `testStopEndsReadingAfterTheCurrentRow`. The app's `VisionTextRecognizerTests` (Vision on a generated image)
   runs only in `macos-app` CI.
+- 2026-11-28 (PR #18 fix 2): `SCRATCH=.build/linux-w1-04f2 scripts/test-linux.sh` green, 559 tests; `scripts/lint.sh`
+  ok; `TextRecognitionRunnerTests` 5 runs in a row green. Checked by hand: dropping `AND path = ?` fails both
+  rename/Undo tests; `continue` instead of ending the pass on a thrown write fails the write-error test.
 - 2026-11-28 (ticket 04), open real-Mac checks for Parag: a new screenshot's words become searchable within seconds;
   rename toast timing is unchanged; Vision works on macOS 14; memory stays bounded while reading.
+- 2026-11-28 (PR #18 review), one more real-Mac check: **a tall or scrolling capture**, its threshold and peak memory.
+  1/32 is relative to the image height, so on a capture many screens tall the minimum text height is many times a
+  normal line and body text may be skipped; and Vision reads the original at full resolution, so check peak memory.
 
 ## Ticket 02: date filter (2026-11-28, PR #16, branch `t3/w1-02-date-filter`)
 

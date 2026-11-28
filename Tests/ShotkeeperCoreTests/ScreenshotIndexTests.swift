@@ -612,7 +612,7 @@ final class ScreenshotIndexTests: XCTestCase {
         let changes = index.changes()
 
         XCTAssertTrue(try index.setRecognizedText(.text("Order 7781\nShipped to Globex"), recognizedBy: "vision-test",
-                                                  id: id, ifContentHash: "hash-/a.png"))
+                                                  id: id, ifContentHash: "hash-/a.png", ifPath: "/a.png"))
         let row = try XCTUnwrap(index.lookup(byPath: "/a.png"))
         XCTAssertEqual(row.recognizedText, "Order 7781\nShipped to Globex")
         XCTAssertEqual(row.textStatus, .done)
@@ -632,9 +632,9 @@ final class ScreenshotIndexTests: XCTestCase {
         let index = try ScreenshotIndex.inMemory()
         let none = try index.save(pendingTextRow("/none.png"))
         let failed = try index.save(pendingTextRow("/failed.png"))
-        XCTAssertTrue(try index.setRecognizedText(.noText, recognizedBy: "vision-test", id: none, ifContentHash: "hash-/none.png"))
+        XCTAssertTrue(try index.setRecognizedText(.noText, recognizedBy: "vision-test", id: none, ifContentHash: "hash-/none.png", ifPath: "/none.png"))
         XCTAssertTrue(try index.setRecognizedText(.failed(reason: "file missing"), recognizedBy: "vision-test",
-                                                  id: failed, ifContentHash: "hash-/failed.png"))
+                                                  id: failed, ifContentHash: "hash-/failed.png", ifPath: "/failed.png"))
 
         let noneRow = try XCTUnwrap(index.lookup(byPath: "/none.png"))
         XCTAssertEqual(noneRow.textStatus, .noText)
@@ -648,9 +648,10 @@ final class ScreenshotIndexTests: XCTestCase {
         XCTAssertEqual(failedRow.status, .done, "a failed read never touches the analysis status")
     }
 
-    /// Spec story 45: the file changed during the read (the processor saved the row again with a new hash), or the
-    /// row is no longer pending: the late result is dropped, the row is unchanged and nothing is published.
-    func testSettingTextIsRefusedForAStaleHashANonPendingStatusOrAMissingRow() async throws {
+    /// Spec story 45: the file changed during the read (the processor saved the row again with a new hash), the row's
+    /// path changed (rename or Undo during the read), or the row is no longer pending: the late result is dropped, the
+    /// row is unchanged and nothing is published.
+    func testSettingTextIsRefusedForAStaleHashOrPathANonPendingStatusOrAMissingRow() async throws {
         var index: ScreenshotIndex! = try ScreenshotIndex.inMemory()
         let pending = try index.save(pendingTextRow("/pending.png"))
         let notRequested = try index.save(.testRow("/old.png") { $0.contentHash = "hash-old" })
@@ -663,11 +664,19 @@ final class ScreenshotIndexTests: XCTestCase {
         let before = try ["/pending.png", "/old.png", "/done.png", "/failed.png"].map { try index.lookup(byPath: $0) }
         let changes = index.changes()
 
-        XCTAssertFalse(try index.setRecognizedText(.text("Late"), recognizedBy: "v2", id: pending, ifContentHash: "stale"))
-        XCTAssertFalse(try index.setRecognizedText(.text("Late"), recognizedBy: "v2", id: notRequested, ifContentHash: "hash-old"))
-        XCTAssertFalse(try index.setRecognizedText(.noText, recognizedBy: "v2", id: done, ifContentHash: "hash-done"))
-        XCTAssertFalse(try index.setRecognizedText(.text("Late"), recognizedBy: "v2", id: failed, ifContentHash: "hash-failed"))
-        XCTAssertFalse(try index.setRecognizedText(.text("Late"), recognizedBy: "v2", id: 9_999, ifContentHash: "hash-/pending.png"))
+        XCTAssertFalse(try index.setRecognizedText(.text("Late"), recognizedBy: "v2", id: pending, ifContentHash: "stale",
+                                                   ifPath: "/pending.png"))
+        // Renamed (or moved back by Undo) during the read: the result is for the old path, so it is refused.
+        XCTAssertFalse(try index.setRecognizedText(.failed(reason: "file missing"), recognizedBy: "v2", id: pending,
+                                                   ifContentHash: "hash-/pending.png", ifPath: "/before-rename.png"))
+        XCTAssertFalse(try index.setRecognizedText(.text("Late"), recognizedBy: "v2", id: notRequested,
+                                                   ifContentHash: "hash-old", ifPath: "/old.png"))
+        XCTAssertFalse(try index.setRecognizedText(.noText, recognizedBy: "v2", id: done, ifContentHash: "hash-done",
+                                                   ifPath: "/done.png"))
+        XCTAssertFalse(try index.setRecognizedText(.text("Late"), recognizedBy: "v2", id: failed,
+                                                   ifContentHash: "hash-failed", ifPath: "/failed.png"))
+        XCTAssertFalse(try index.setRecognizedText(.text("Late"), recognizedBy: "v2", id: 9_999,
+                                                   ifContentHash: "hash-/pending.png", ifPath: "/pending.png"))
 
         let after = try ["/pending.png", "/old.png", "/done.png", "/failed.png"].map { try index.lookup(byPath: $0) }
         XCTAssertEqual(after, before)
@@ -698,7 +707,8 @@ final class ScreenshotIndexTests: XCTestCase {
         try index.save(row("/new.png", captured: 10, processed: 11, text: .pending))
         XCTAssertEqual(try index.newestPendingTextRow()?.path, "/new.png")
         let new = try XCTUnwrap(index.lookup(byPath: "/new.png"))
-        XCTAssertTrue(try index.setRecognizedText(.noText, recognizedBy: "v", id: new.id, ifContentHash: new.contentHash))
+        XCTAssertTrue(try index.setRecognizedText(.noText, recognizedBy: "v", id: new.id, ifContentHash: new.contentHash,
+                                                  ifPath: new.path))
         XCTAssertEqual(try index.newestPendingTextRow()?.path, "/no-capture-time.png", "a read row leaves the queue")
     }
 

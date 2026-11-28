@@ -76,9 +76,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     / `.removed`), `id` (stable across path changes) and `path` (after the change; for `.removed`, the path it had).
     `save` → inserted or updated (also for an identical row); `updatePath` → updated, plus removed for a stale row it replaced; `markRestoredByUndo`
     → updated; `setRecognizedText` → updated, only when it applied. For Spotlight, search refresh and clean-up.
-  - Recognized text (wave 1): `setRecognizedText(_ result: TextRecognitionResult, recognizedBy:id:ifContentHash:) -> Bool`
-    is the conditional write: it applies only while the row's `content_hash` equals `ifContentHash` and its
-    `textStatus` is `.pending`, and sets `.text(s)` → `.done`, `.noText` → `.noText` (text nil), `.failed(reason:)` →
+  - Recognized text (wave 1): `setRecognizedText(_ result: TextRecognitionResult, recognizedBy:id:ifContentHash:ifPath:)
+    -> Bool` is the conditional write: it applies only while the row's `content_hash` equals `ifContentHash`, its
+    `path` equals `ifPath` (the file that was read) and its `textStatus` is `.pending`, and sets `.text(s)` → `.done`, `.noText` → `.noText` (text nil), `.failed(reason:)` →
     `.failed` (reason in `textError`, never recognized text), plus `textRecognizedBy`. Nothing else in the row changes.
     `newestPendingTextRow()`: the runner's next row (newest `COALESCE(captured_at, processed_at)`, then id).
     Search matches recognized text too (AND over all FTS columns) at the lowest weight: `ScreenshotIndex.ftsColumns`
@@ -113,14 +113,15 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     (index `changes()`), one at a time, newest first, at utility priority; `stop()` (quit) starts no new row.
     `drain()` reads until none is left. Missing file → `.failed` "file missing" (`fileMissingReason`); a recognizer
     error → `.failed` "could not read the text (<domain> <code>)", never its description. Writes go through
-    `setRecognizedText`, so a row whose content changed during the read is read again. Takes no settings (Pause
-    does not stop it).
+    `setRecognizedText`, so a row whose content changed, or that was renamed or moved back by Undo, during the read is
+    read again (at its new path). A write that throws ends the pass; the row stays `pending` until the next change or
+    launch. Takes no settings (Pause does not stop it).
   - `RecognizedText.result(from:) -> TextRecognitionResult`: reading order (top to bottom; lines whose vertical
     centres are less than half the smaller height apart are one row, read left to right), whitespace-only lines
-    dropped, joined with "\n", nothing left → `.noText`. Cap `maximumLength` (100,000 characters): whole lines that
-    fit, then `truncationMarker` as the last line.
+    dropped, joined with "\n", nothing left → `.noText`. Cap `maximumLength` (100,000 characters, marker
+    included): whole lines that fit with room for the marker, then `truncationMarker` as the last line.
   - `VisionTextSettings`: `level`, `minimumTextHeight` (`.fraction(n)` or `.pixelFloor(px)`,
-    `relativeHeight(pixelHeight:)`), `usesLanguageCorrection`, `automaticallyDetectsLanguage` (accurate only),
+    `relativeHeight(pixelHeight:)`, an autoclosure evaluated only for a pixel floor), `usesLanguageCorrection`, `automaticallyDetectsLanguage` (accurate only),
     `recognizedBy` (e.g. `vision-r3-accurate-h1/96-lc0`). `current` is the measured `.accurate`, 1/32, language
     correction off (`vision-r3-accurate-h1/32-lc0`; `docs/research/vision-ocr-settings.md`).
 - **Queue/**

@@ -42,6 +42,7 @@ struct VisionTextRecognizer: TextRecognizer {
             let request = VNRecognizeTextRequest()
             request.revision = VNRecognizeTextRequestRevision3
             request.recognitionLevel = settings.level == .accurate ? .accurate : .fast
+            // `pixelHeight(of:)` runs only for a pixel floor (an autoclosure); a fraction needs no image header.
             request.minimumTextHeight = Float(settings.minimumTextHeight.relativeHeight(pixelHeight: pixelHeight(of: url)))
             request.usesLanguageCorrection = settings.usesLanguageCorrection
             request.automaticallyDetectsLanguage = settings.automaticallyDetectsLanguage

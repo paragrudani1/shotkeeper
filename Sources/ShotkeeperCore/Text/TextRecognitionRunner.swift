@@ -5,8 +5,13 @@ import Foundation
 /// `ScreenshotProcessor` marks a row `pending` when its analysis succeeds; this runner then reads the original file at
 /// the row's current path with the `TextRecognizer` and stores the text through the index's conditional write
 /// (`ScreenshotIndex.setRecognizedText`). If the file changed during the read, the processor has saved the row again
-/// as `pending` with a new hash, so the write is refused and the row is read again (story 45). The analysis and
-/// `status` of the row are never touched, nothing is renamed, nothing is uploaded.
+/// as `pending` with a new hash, so the write is refused and the row is read again (story 45). If the file was renamed
+/// or moved back by Undo during the read, the row's path changed, so the write (often "file missing") is refused too
+/// and the row is read again at its new path. The analysis and `status` of the row are never touched, nothing is
+/// renamed, nothing is uploaded.
+///
+/// A write that throws (disk full, read-only index) ends the pass: the row stays `pending` and is read again on the
+/// next change-feed event or launch, instead of being re-read in a tight loop.
 ///
 /// It takes no settings: Pause controls what is analysed and uploaded, not reading (spec decision 8), and rows
 /// restored by Undo are read like any other.
@@ -51,8 +56,9 @@ public actor TextRecognitionRunner {
         runTask = nil
     }
 
-    /// Reads `pending` rows, newest first, until none is left or `stop()` is called. Returns at once when a pass is
-    /// already running (that pass looks for the next row after each one, so it also reads rows queued meanwhile).
+    /// Reads `pending` rows, newest first, until none is left, `stop()` is called or a write throws. Returns at once
+    /// when a pass is already running (that pass looks for the next row after each one, so it also reads rows queued
+    /// meanwhile). A refused write (hash or path changed) goes on: the next row is that one again, re-read.
     public func drain() async {
         guard !isDraining else { return }
         isDraining = true
@@ -68,8 +74,12 @@ public actor TextRecognitionRunner {
                     result = .failed(reason: Self.failureReason(error))
                 }
             }
-            _ = try? index.setRecognizedText(result, recognizedBy: recognizer.recognizedBy, id: row.id,
-                                             ifContentHash: row.contentHash)
+            do {
+                try index.setRecognizedText(result, recognizedBy: recognizer.recognizedBy, id: row.id,
+                                            ifContentHash: row.contentHash, ifPath: row.path)
+            } catch {
+                return // the row stays pending; the next change-feed event or launch tries again
+            }
         }
     }
 

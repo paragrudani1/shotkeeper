@@ -110,19 +110,38 @@ final class TextRecognitionRunnerTests: XCTestCase {
         }
     }
 
-    func testTextLongerThan100000CharactersIsCutAtALineAndMarked() async throws {
+    func testTextLongerThan100000CharactersIsCutAtALineAndMarkedWithinTheCap() async throws {
         let row = try pendingRow("huge.png")
-        // 100 lines of 999 characters + 99 line breaks = 99,999 characters fit; the 101st line would not.
+        // 100 lines of 999 characters + 99 line breaks = 99,999 characters would fit without the marker, but the cut
+        // text keeps room for "\n" + the 47-character marker: 99 lines (98,999 characters) are kept.
         let lines = longLines(150)
         let recognizer = StubTextRecognizer([.success(lines)])
 
         await runner(recognizer).drain()
 
         let stored = try XCTUnwrap(index.lookup(byPath: row.path)?.recognizedText)
+        XCTAssertLessThanOrEqual(stored.count, 100_000)
         var storedLines = stored.components(separatedBy: "\n")
         XCTAssertEqual(storedLines.popLast(), "[Text cut here: longer than 100,000 characters]")
-        XCTAssertEqual(storedLines, lines.prefix(100).map(\.text))
+        XCTAssertEqual(storedLines, lines.prefix(99).map(\.text))
         XCTAssertEqual(try index.lookup(byPath: row.path)?.textStatus, .done)
+    }
+
+    func testCutTextWithItsMarkerFillsTheCapExactly() async throws {
+        let row = try pendingRow("fill.png")
+        // 99 lines of 999 + 98 line breaks = 98,999; a line break and a 952-character line make 99,952, leaving exactly
+        // "\n" + the 47-character marker. The last line of 1,000 does not fit.
+        var lines = longLines(99)
+        lines.append(line(String(repeating: "w", count: 952), top: 0.998, height: 0.0005))
+        lines.append(line(String(repeating: "v", count: 1000), top: 0.999, height: 0.0005))
+        let recognizer = StubTextRecognizer([.success(lines)])
+
+        await runner(recognizer).drain()
+
+        let stored = try XCTUnwrap(index.lookup(byPath: row.path)?.recognizedText)
+        XCTAssertEqual(stored.count, 100_000)
+        XCTAssertEqual(stored.components(separatedBy: "\n"),
+                       lines.prefix(100).map(\.text) + ["[Text cut here: longer than 100,000 characters]"])
     }
 
     func testTextOfExactly100000CharactersIsKeptWhole() async throws {
@@ -139,14 +158,16 @@ final class TextRecognitionRunnerTests: XCTestCase {
         XCTAssertEqual(stored.components(separatedBy: "\n"), lines.map(\.text))
     }
 
-    func testASingleLineLongerThanTheCapKeepsItsFirst100000Characters() async throws {
+    func testASingleLineLongerThanTheCapKeepsWhatFitsBeforeTheMarker() async throws {
         let row = try pendingRow("one-line.png")
         let recognizer = StubTextRecognizer([.success([line(String(repeating: "z", count: 100_500))])])
 
         await runner(recognizer).drain()
 
         let stored = try XCTUnwrap(index.lookup(byPath: row.path)?.recognizedText)
-        XCTAssertEqual(stored, String(repeating: "z", count: 100_000) + "\n[Text cut here: longer than 100,000 characters]")
+        // 99,952 + "\n" + 47 = 100,000.
+        XCTAssertEqual(stored, String(repeating: "z", count: 99_952) + "\n[Text cut here: longer than 100,000 characters]")
+        XCTAssertEqual(stored.count, 100_000)
     }
 
     // MARK: Failures
@@ -281,6 +302,73 @@ final class TextRecognitionRunnerTests: XCTestCase {
         XCTAssertEqual(after.textStatus, .done)
         XCTAssertEqual(after.contentHash, "h-new")
         XCTAssertEqual(recognizer.reads.get.map(\.path), [row.path, row.path])
+    }
+
+    /// A "file missing" or Vision error caused by a rename during the read, as Vision reports it.
+    private static let fileGoneError = NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError)
+
+    func testRenamedDuringTheReadIsReadAgainAtItsNewPathAndDone() async throws {
+        let row = try pendingRow("Screenshot 1.png")
+        let renamed = dir.url.appendingPathComponent("Invoice From Acme.png").path
+        let index = self.index!
+        let recognizer = StubTextRecognizer([.failure(Self.fileGoneError), .success([line("Invoice")])])
+        // The organizer renames the file (and the row's path) before Vision opens it, so this read fails.
+        recognizer.onRead.set { url in
+            guard recognizer.reads.get.count == 1 else { return }
+            try FileManager.default.moveItem(atPath: url.path, toPath: renamed)
+            try index.updatePath(from: url.path, to: renamed)
+        }
+
+        await runner(recognizer).drain()
+
+        let after = try XCTUnwrap(index.lookup(byPath: renamed))
+        XCTAssertEqual(after.textStatus, .done, "not failed: the error was for the old path")
+        XCTAssertEqual(after.recognizedText, "Invoice")
+        XCTAssertNil(after.textError)
+        XCTAssertEqual(recognizer.reads.get.map(\.path), [row.path, renamed])
+    }
+
+    func testMovedBackByUndoDuringTheReadIsReadAgainAtItsOriginalPathAndDone() async throws {
+        let original = dir.url.appendingPathComponent("Screenshot 2026-01-13 at 10.22.11.png").path
+        let row = try pendingRow("Meeting Notes.png")
+        let index = self.index!
+        let recognizer = StubTextRecognizer([.failure(Self.fileGoneError), .success([line("Meeting notes")])])
+        // Undo moves the file back to its original name during the read.
+        recognizer.onRead.set { url in
+            guard recognizer.reads.get.count == 1 else { return }
+            try FileManager.default.moveItem(atPath: url.path, toPath: original)
+            try index.updatePath(from: url.path, to: original)
+            try index.markRestoredByUndo(path: original)
+        }
+
+        await runner(recognizer).drain()
+
+        let after = try XCTUnwrap(index.lookup(byPath: original))
+        XCTAssertEqual(after.textStatus, .done, "not failed: the error was for the renamed path")
+        XCTAssertEqual(after.recognizedText, "Meeting notes")
+        XCTAssertNil(after.textError)
+        XCTAssertTrue(after.restoredByUndo)
+        XCTAssertEqual(recognizer.reads.get.map(\.path), [row.path, original])
+    }
+
+    func testAWriteThatThrowsEndsThePassInsteadOfReadingTheRowAgainAndAgain() async throws {
+        let url = dir.url.appendingPathComponent("index.sqlite")
+        index = try ScreenshotIndex(fileURL: url)
+        let row = try pendingRow("a.png")
+        // Every text write fails, as on a full disk or a read-only index.
+        try SQLiteDatabase(path: url.path).execute("""
+            CREATE TRIGGER fail_text BEFORE UPDATE OF text_status ON screenshots BEGIN SELECT RAISE(ABORT, 'disk full'); END
+            """)
+        let recognizer = StubTextRecognizer([.success([line("text")])])
+        let runner = runner(recognizer)
+
+        await runner.start()
+
+        try await eventually("the row to be read") { recognizer.reads.get.count >= 1 }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        await runner.stop()
+        XCTAssertEqual(recognizer.reads.get.map(\.path), [row.path], "read once, then waits for the next change")
+        XCTAssertEqual(try index.lookup(byPath: row.path)?.textStatus, .pending, "read again at the next change or launch")
     }
 
     // MARK: Running: launch, change feed, quit

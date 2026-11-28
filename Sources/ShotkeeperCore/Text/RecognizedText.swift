@@ -2,31 +2,34 @@ import Foundation
 
 /// The pure rules that turn recognized lines into the text a row stores (spec "Text recognition: where it runs").
 public enum RecognizedText {
-    /// Safety cap on the stored text, in characters, so one row cannot bloat the index (spec decision 10).
+    /// Safety cap on the stored text, in characters, so one row cannot bloat the index (spec decision 10). Cut text
+    /// stays within it too: the marker and its line break count against the cap.
     public static let maximumLength = 100_000
     /// The last line of text that was cut at `maximumLength`. The index has no "truncated" column, so the mark is in
     /// the text itself, where search, Copy Text and the user all see it.
     public static let truncationMarker = "[Text cut here: longer than 100,000 characters]"
+    /// Room left for the recognized lines when the text is cut: `maximumLength` minus "\n" and `truncationMarker`.
+    static let lengthBeforeMarker = maximumLength - 1 - truncationMarker.count
 
     /// The text to store for `lines`: in reading order (`readingOrder(_:)`), whitespace-only lines dropped, the rest
-    /// joined with "\n". Nothing left → `.noText`. Longer than `maximumLength`: only the whole lines that fit are kept
-    /// (the first `maximumLength` characters when not even the first line fits), then `truncationMarker` on its own line.
+    /// joined with "\n". Nothing left → `.noText`. At most `maximumLength` characters: longer text keeps only the whole
+    /// lines that fit in `lengthBeforeMarker` (the first `lengthBeforeMarker` characters when not even the first line
+    /// fits), then `truncationMarker` on its own line, so the stored text is never longer than `maximumLength`.
     public static func result(from lines: [RecognizedLine]) -> TextRecognitionResult {
         let kept = readingOrder(lines).map(\.text).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !kept.isEmpty else { return .noText }
-        var text = ""
-        var length = 0 // text.count, kept as we go (String.count walks the whole string)
-        for line in kept {
-            let separator = text.isEmpty ? "" : "\n"
-            let added = separator.count + line.count
-            guard length + added <= maximumLength else {
-                if text.isEmpty { text = String(line.prefix(maximumLength)) }
-                return .text(text + "\n" + truncationMarker)
+        var length = 0 // the lines so far joined with "\n", counted as we go (String.count walks the whole string)
+        var fitsBeforeMarker = 0 // how many lines fit with room left for the marker
+        for (count, line) in kept.enumerated() {
+            length += (count == 0 ? 0 : 1) + line.count
+            guard length <= maximumLength else {
+                let head = fitsBeforeMarker == 0 ? String(kept[0].prefix(lengthBeforeMarker))
+                    : kept.prefix(fitsBeforeMarker).joined(separator: "\n")
+                return .text(head + "\n" + truncationMarker)
             }
-            text += separator + line
-            length += added
+            if length <= lengthBeforeMarker { fitsBeforeMarker = count + 1 }
         }
-        return .text(text)
+        return .text(kept.joined(separator: "\n"))
     }
 
     /// Top to bottom, then left to right. Lines on the same baseline form one row: a line joins the row started by

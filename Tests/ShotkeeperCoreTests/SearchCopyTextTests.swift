@@ -108,7 +108,7 @@ final class SearchCopyTextTests: XCTestCase {
     private func read(_ name: String, as result: TextRecognitionResult, in state: inout SearchWindowState) throws {
         let row = try XCTUnwrap(index.search(ScreenshotQuery(), limit: 100).rows.first { $0.title == name })
         XCTAssertTrue(try index.setRecognizedText(result, recognizedBy: "vision-r3-accurate-h1/96-lc0", id: row.id,
-                                                  ifContentHash: row.contentHash))
+                                                  ifContentHash: row.contentHash, ifPath: row.path))
         XCTAssertTrue(state.apply(try index.search(state.query), for: state.query))
     }
 
