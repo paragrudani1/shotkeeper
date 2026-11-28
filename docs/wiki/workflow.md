@@ -636,3 +636,11 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   toast after each rename". **Chief of staff decided (Parag does no manual decisions on small UX points):** a sort the
   user started always shows its result toast, the same as the approved Analyze Again departure. The review treats this
   as a should-fix.
+- 2026-11-28: **PR #40 merged: wave 1 is on main** (`24d058f`). **PR #29 merged into `t3/auto-update`** (`09e2182`;
+  auto-update 07 and 08). Main → `t3/wave2` (`6a60f33`, index conflict combined, 692 Linux tests). Main →
+  `t3/auto-update` conflicts in the menu files ("Check for Updates…" against wave 1's read-text rows); an agent is
+  resolving it and then building tickets 09 (release workflow) and 10 (README, CHANGELOG 0.2.0).
+- 2026-11-28: **PR #41 review (Sort Existing): fix first**, no blockers. Should-fix: the always-show toasts, the batch
+  undo flush failure misreporting, an Analyze Again vs sort race that can make a second, file-less row (the PR #27 bug
+  by a new path), and a "Name 2" clash flipping the Moved-back wording. A fix agent started. **PR #42** (wave 2 07,
+  Edit name): `macos-app` fails to compile its app tests (MainActor isolation in `setUp`); a fix agent started.
