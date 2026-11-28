@@ -31,6 +31,13 @@ enum MenuSnapshots {
             UISnapshot("menu-check-for-updates-disabled") {
                 Fixtures.menu(.idle, recents: false, canCheckForUpdates: false, highlighted: .checkForUpdates)
             },
+            // Wave 1 ticket 08: a "Read Text in Existing Screenshots…" run (status line + Stop), and its last message
+            // with the item back for the 2 that could not be read.
+            UISnapshot("menu-reading-text") { Fixtures.menu(.idle, readingTextLeft: 142) },
+            UISnapshot("menu-read-text-done") {
+                Fixtures.menu(.idle, message: MenuText.readExistingTextResult(
+                    ReadExistingTextProgress(phase: .finished, left: 0, read: 178, failed: 2)), readExistingText: true)
+            },
             // Menu bar glyph (template): normal and pulse frame, at menu bar size and enlarged.
             UISnapshot("menubar-glyph") { Fixtures.glyphs() },
         ]
@@ -60,12 +67,14 @@ extension Fixtures {
 
     static func menu(_ status: QueueStatus, recents: Bool = true, count: Int = 214, failure: String? = nil,
                      message: String? = nil, download: Double? = nil, setup: Bool = false, canUndo: Bool = true,
-                     canCheckForUpdates: Bool = true, highlighted: MenuRowID? = nil) -> some View {
+                     canCheckForUpdates: Bool = true, highlighted: MenuRowID? = nil, readExistingText: Bool = false,
+                     readingTextLeft: Int? = nil) -> some View {
         let isPaused: Bool = { if case .paused = status { return true } else { return false } }()
         let isError: Bool = { if case .error = status { return true } else { return false } }()
         let state = MenuViewState(
             status: MenuText.status(queue: status, watchedFolderName: "Desktop", indexedCount: count, failure: failure,
-                                    notWatchingReason: setup ? BackendGate.statusReason(for: .notConfigured("Cloudflare account ID is not set")) : nil, now: now, time: time),
+                                    notWatchingReason: setup ? BackendGate.statusReason(for: .notConfigured("Cloudflare account ID is not set")) : nil,
+                                    readingTextLeft: readingTextLeft, now: now, time: time),
             message: message,
             showsFixSettings: isError,
             showsFinishSetup: setup,
@@ -79,6 +88,8 @@ extension Fixtures {
             isPaused: isPaused,
             searchShortcut: "⌥⌘S",
             version: "0.1.0",
+            showsReadExistingText: readExistingText,
+            readingTextLeft: readingTextLeft,
             canCheckForUpdates: canCheckForUpdates)
         let highlight = MenuHighlight()
         highlight.row = highlighted

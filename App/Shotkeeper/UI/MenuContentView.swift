@@ -28,6 +28,12 @@ struct MenuViewState {
     var showsPauseResume = true
     /// "Process Existing Screenshots…" only once a backend is usable (it refuses before setup).
     var showsProcessExisting = true
+    /// "Read Text in Existing Screenshots…": only when some screenshot needs reading (design §5). Not tied to setup:
+    /// reading is local.
+    var showsReadExistingText = false
+    /// Rows left in a "Read Text in Existing Screenshots…" run; nil when none runs. While set, "Stop Reading Text"
+    /// replaces the item and the status line reads "Reading text: N left".
+    var readingTextLeft: Int?
     /// "Check for Updates…" is enabled (Sparkle's `canCheckForUpdates`): false until the updater started and while a
     /// check or an install runs. The row is always shown, also before setup.
     var canCheckForUpdates = false
@@ -41,6 +47,11 @@ struct MenuViewState {
         if canUndo { rows.append(.undo) }
         if showsPauseResume { rows.append(isPaused ? .resume : .pause) }
         if showsProcessExisting { rows.append(.processExisting) }
+        if readingTextLeft != nil {
+            rows.append(.stopReadingText)
+        } else if showsReadExistingText {
+            rows.append(.readExistingText)
+        }
         rows += [.search, .settings, .about]
         if canCheckForUpdates { rows.append(.checkForUpdates) }
         rows.append(.quit)
@@ -62,7 +73,8 @@ struct MenuViewState {
                                     watchedFolderName: coordinator.capture.watchedFolder?.lastPathComponent,
                                     indexedCount: coordinator.indexedCount, failure: coordinator.failureText,
                                     notWatchingReason: coordinator.notWatchingReason,
-                                    skippingForConsent: coordinator.isSkippingForConsent, now: now),
+                                    skippingForConsent: coordinator.isSkippingForConsent,
+                                    readingTextLeft: coordinator.existingText.progress?.left, now: now),
             message: coordinator.lastMessage,
             showsFixSettings: isError,
             // Also after consent while no backend is usable yet (step 3 skipped): setup is where that is fixed.
@@ -78,6 +90,8 @@ struct MenuViewState {
             version: version,
             showsPauseResume: coordinator.capture.isWatching || coordinator.isPaused,
             showsProcessExisting: coordinator.readiness == .ready,
+            showsReadExistingText: coordinator.existingText.countToRead > 0,
+            readingTextLeft: coordinator.existingText.progress?.left,
             canCheckForUpdates: coordinator.updates.canCheckForUpdates)
     }
 
@@ -87,8 +101,8 @@ struct MenuViewState {
 }
 
 enum MenuRowID: Hashable {
-    case fixSettings, finishSetup, recent(Int64), undo, pause, resume, processExisting, search, settings, about,
-         checkForUpdates, quit
+    case fixSettings, finishSetup, recent(Int64), undo, pause, resume, processExisting, readExistingText, stopReadingText
+    case search, settings, about, checkForUpdates, quit
 }
 
 /// What the rows do. `reveal` is true for ⌥-click / ⌥-Return on a recent row.
@@ -161,6 +175,11 @@ struct MenuContentView: View {
                 }
             }
             if state.showsProcessExisting { row(.processExisting, "Process Existing Screenshots…") }
+            if state.readingTextLeft != nil {
+                row(.stopReadingText, MenuText.stopReadingTextItem)
+            } else if state.showsReadExistingText {
+                row(.readExistingText, MenuText.readExistingTextItem)
+            }
             MenuDivider()
             row(.search, "Search…", shortcut: state.searchShortcut)
             row(.settings, "Settings…", shortcut: "⌘,")

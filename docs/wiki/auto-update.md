@@ -191,6 +191,12 @@ Recorded in [workflow](workflow.md) ("Auto-update spec", 2026-11-28); copied her
   Shotkeeper-unsigned". This looks like a timing race in that step, not this change. It was reported, not worked
   around (AGENTS.md); the next run is on the merged head.
 
+- 2026-11-28 (main merged into `t3/auto-update`, wave 1 PR #40): the menu keeps both feature sets. Order: … Process
+  Existing Screenshots…, then "Read Text in Existing Screenshots…" or "Stop Reading Text" (wave 1 design §5), divider,
+  Search…, Settings…, divider, About, **Check for Updates…**, Quit. `MenuViewState.canCheckForUpdates` is declared after
+  wave 1's `readingTextLeft`, so the memberwise init takes it last. `testReadTextRows` also checks both together.
+  Wave 1's `menu-reading-text` and `menu-read-text-done` snapshots now show the Check for Updates… row too.
+
 ## Tickets 02–05: Parag's P1–P4 done (2026-11-28)
 
 Done by the Mac agent on Parag's MacBook Air, with Parag's authorisation (see [workflow](workflow.md), 2026-11-28,
