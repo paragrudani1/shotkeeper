@@ -193,6 +193,42 @@ final class ScreenshotProcessorSubfolderTests: XCTestCase {
         XCTAssertEqual(try undoLog.records(), [])
     }
 
+    /// Every move has an undo record or is reverted (PR 48 final review): with no undo record, the file goes back to
+    /// where it was, as `rename` and Sort Existing do, and the row says why.
+    func testWhenTheUndoRecordCannotBeWrittenTheFileIsMovedBack() async throws {
+        let source = try screenshot()
+        let blocker = try dir.file("not-a-folder")  // the log's folder is a file, so no record can be written
+        undoLog = UndoLog(fileURL: blocker.appendingPathComponent("undo.jsonl"))
+        let report = try await processor(StubAnalyzer(shot(.receipt, source: "Mail"))).processWithReport(source)
+        XCTAssertEqual(report.outcome, .processed(finalURL: source, renamed: false, moved: false))
+        XCTAssertNil(report.undoRecordID)
+        XCTAssertEqual(report.sortedInto, [])
+        XCTAssertEqual(read(source), "png bytes", "back where it was")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path("Receipts/Invoice From Acme.png").path))
+        let row = try XCTUnwrap(index.lookup(byPath: source.path))
+        XCTAssertEqual(row.status, .done)
+        XCTAssertTrue(row.note?.hasPrefix("kept name: undo record not written (") == true, row.note ?? "")
+    }
+
+    /// If the file can't be put back either, it stays where it went and the row follows it (never a row without a
+    /// file), with the note.
+    func testWhenTheFileCannotBePutBackEitherTheRowFollowsIt() async throws {
+        let source = try screenshot()
+        let blocker = try dir.file("not-a-folder")
+        undoLog = UndoLog(fileURL: blocker.appendingPathComponent("undo.jsonl"))
+        let renames = Locked(0)
+        let firstOnly = FileOrganizer(renameNoReplace: { from, to in
+            renames.mutate { $0 += 1; return $0 } == 1 ? NoReplaceRename.rename(from, to) : EACCES
+        })
+        let report = try await processor(StubAnalyzer(shot(.receipt, source: "Mail")), organizer: firstOnly)
+            .processWithReport(source)
+        let moved = path("Receipts/Invoice From Acme.png")
+        XCTAssertEqual(report.outcome, .processed(finalURL: moved, renamed: true, moved: true))
+        XCTAssertEqual(read(moved), "png bytes")
+        let row = try XCTUnwrap(index.lookup(byPath: moved.path))
+        XCTAssertTrue(row.note?.hasPrefix("undo record not written (") == true, row.note ?? "")
+    }
+
     func testAClashInASubfolderGetsANumberAndReplacesNothing() async throws {
         try dir.file("Invoice From Acme.png", contents: "older", in: "Organized/Receipts")
         let source = try screenshot()
@@ -223,10 +259,118 @@ final class ScreenshotProcessorSubfolderTests: XCTestCase {
         _ = try await processor(StubAnalyzer(shot(.receipt, source: "Mail"))).process(source)
         index = nil
 
-        let received = await collectOrFail(changes, "the change feed to finish once the index is released") ?? []
+        // Releasing the index finishes the feed, so the read returns everything it published.
+        let received = await collectOrFail(changes, "the change feed to finish") ?? []
         let id = try XCTUnwrap(received.first?.id)
         XCTAssertEqual(received, [IndexChange(.inserted, id: id, path: source.path),
                                   IndexChange(.updated, id: id, path: path("Receipts/Invoice From Acme.png").path),
                                   IndexChange(.updated, id: id, path: path("Receipts/Invoice From Acme.png").path)])
+    }
+
+    // MARK: Edit name from the search window (wave 2 ticket 07)
+
+    /// Spec "Rename by hand": the rename stays in the current folder (`into: nil`), so a sorted file stays in its
+    /// subfolder. The menu's "Undo: <new title>" undoes it with the rename record.
+    func testARenameByHandKeepsASortedFileInItsSubfolder() async throws {
+        settings.mutate { $0.subfolderRule = .byTypeThenSource }
+        let source = try screenshot()
+        let processor = processor(StubAnalyzer(shot(.chat, source: "Slack")))
+        guard case .processed(let sorted, _, _) = try await processor.process(source) else { return XCTFail() }
+        XCTAssertEqual(sorted, path("Chats/Slack/Invoice From Acme.png"))
+
+        let result = try processor.rename(sorted, to: "Launch plan thread")
+        let expected = path("Chats/Slack/Launch plan thread.png")
+        XCTAssertEqual(result.finalURL, expected)
+        XCTAssertNil(result.takenStem, "the name was free")
+        XCTAssertEqual(read(expected), "png bytes")
+        XCTAssertEqual(try index.lookup(byPath: expected.path)?.titleSource, .user)
+        XCTAssertEqual(MenuText.undoItem(for: processor.lastUndoable()), "Undo: Launch plan thread")
+
+        let undone = try processor.undoLast()
+        XCTAssertEqual(undone.from, sorted.path)
+        XCTAssertEqual(read(sorted), "png bytes", "back to the model's name, still in the subfolder")
+    }
+
+    /// A name already taken in the subfolder gives "Name 2", and the result says which name was taken, so the search
+    /// window can say so (design §5.2, "Name clash").
+    func testARenameByHandOntoATakenNameReportsTheTakenName() async throws {
+        let source = try screenshot()
+        let processor = processor(StubAnalyzer(shot(.receipt, source: "Mail")))
+        guard case .processed(let sorted, _, _) = try await processor.process(source) else { return XCTFail() }
+        try dir.file("Acme invoice.png", contents: "older", in: "Organized/Receipts")
+
+        let result = try processor.rename(sorted, to: "Acme invoice")
+        XCTAssertEqual(result.finalURL, path("Receipts/Acme invoice 2.png"))
+        XCTAssertEqual(result.takenStem, "Acme invoice")
+        XCTAssertEqual(read(path("Receipts/Acme invoice.png")), "older", "never replaced")
+    }
+
+    // MARK: Wave 2 ticket 08 (review items from PR 42)
+
+    /// The rename's path, title and mark are ONE index write: a search can never see the new path with the old
+    /// title (ticket 07's open item). Checked on the change feed: exactly one `.updated`, and the row it names already
+    /// has the new title and mark.
+    func testARenameByHandIsOneIndexWrite() async throws {
+        let source = try screenshot()
+        let processor = processor(StubAnalyzer(shot(.receipt, source: "Mail")))
+        guard case .processed(let sorted, _, _) = try await processor.process(source) else { return XCTFail() }
+        let id = try XCTUnwrap(index.lookup(byPath: sorted.path)?.id)
+        let changes = index.changes()
+
+        let result = try processor.rename(sorted, to: "Acme invoice")
+        try index.save(.testRow("/sentinel.png"))  // marks the end of the rename's changes
+
+        let seen = (await collectOrFail(changes, "the sentinel change", until: { $0.last?.path == "/sentinel.png" }) ?? [])
+            .filter { $0.path != "/sentinel.png" }
+        XCTAssertEqual(seen, [IndexChange(.updated, id: id, path: result.finalURL.path)], "one write, not two")
+        let row = try XCTUnwrap(index.lookup(id: id))
+        XCTAssertEqual(row.title, "Acme invoice")
+        XCTAssertEqual(row.titleSource, .user)
+        XCTAssertEqual(row.note, "renamed by the user")
+    }
+
+    /// Use This Name is one write too, and clears the mark.
+    func testUseThisNameIsOneIndexWrite() async throws {
+        let source = try screenshot()
+        let processor = processor(StubAnalyzer(shot(.receipt, source: "Mail")))
+        guard case .processed(let sorted, _, _) = try await processor.process(source) else { return XCTFail() }
+        let typed = try processor.rename(sorted, to: "My invoice").finalURL
+        let id = try XCTUnwrap(index.lookup(byPath: typed.path)?.id)
+        let changes = index.changes()
+
+        let result = try processor.rename(rowID: id, to: "Acme Invoice For November", asSuggestedTitle: true)
+        try index.save(.testRow("/sentinel.png"))
+
+        let seen = (await collectOrFail(changes, "the sentinel change", until: { $0.last?.path == "/sentinel.png" }) ?? [])
+            .filter { $0.path != "/sentinel.png" }
+        XCTAssertEqual(seen, [IndexChange(.updated, id: id, path: result.finalURL.path)])
+        let row = try XCTUnwrap(index.lookup(id: id))
+        XCTAssertEqual(row.title, "Acme Invoice For November")
+        XCTAssertEqual(row.titleSource, .model)
+    }
+
+    /// Save from the search window renames the row's file where the index has it NOW: a sort moved it after the
+    /// panel's last refresh (PR 42 merge note). Before, Save renamed the panel's old path and said the file was gone.
+    func testRenameByRowIDUsesThePathTheIndexHasNow() async throws {
+        settings.mutate { $0.moveEnabled = false }
+        let source = try screenshot()
+        let processor = processor(StubAnalyzer(shot(.receipt, source: "Mail")))
+        guard case .processed(let named, _, _) = try await processor.process(source) else { return XCTFail() }
+        let id = try XCTUnwrap(index.lookup(byPath: named.path)?.id)
+        // A sort moves the file and its row (what `sortOne` does), and the panel has not refreshed.
+        let receipts = path("Receipts")
+        try FileManager.default.createDirectory(at: receipts, withIntermediateDirectories: true)
+        let sorted = receipts.appendingPathComponent(named.lastPathComponent)
+        try FileManager.default.moveItem(at: named, to: sorted)
+        XCTAssertTrue(try index.updatePath(from: named.path, to: sorted.path))
+
+        let result = try processor.rename(rowID: id, to: "Acme invoice")
+
+        XCTAssertEqual(result.finalURL, path("Receipts/Acme invoice.png"))
+        XCTAssertEqual(read(result.finalURL), "png bytes")
+        XCTAssertEqual(try index.lookup(id: id)?.path, result.finalURL.path)
+        XCTAssertThrowsError(try processor.rename(rowID: 9_999, to: "x")) { error in
+            guard case FileOrganizerError.sourceMissing = error else { return XCTFail("\(error)") }
+        }
     }
 }

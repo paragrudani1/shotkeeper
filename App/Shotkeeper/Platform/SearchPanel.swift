@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import Quartz
 import ShotkeeperCore
 import SwiftUI
@@ -8,9 +9,13 @@ import SwiftUI
 final class SearchPanel: NSPanel {
     /// Called when the panel hides itself (Esc, or focus loss).
     var onDismiss: (() -> Void)?
-    /// Sees every key-down first (except while an input method is composing). Return true to consume it
-    /// (↑/↓/Return/Esc/Space never reach the text field then).
+    /// Sees every key-down first (except while an input method is composing, unless `takesKeysWhileComposing`).
+    /// Return true to consume it (↑/↓/Return/Esc/Space never reach the text field then).
     var keyHandler: ((NSEvent) -> Bool)?
+    /// True while the key handlers see keys even when an input method is composing: the consent card is open, so ↩
+    /// and Esc are Allow and Cancel and typing goes nowhere, whatever the field held when the card opened (review of
+    /// PR #47).
+    var takesKeysWhileComposing: () -> Bool = { false }
     /// Sees ⌘ shortcuts (⌘C, ⌘R, ⌘Y, ⌘1…⌘7) in `performKeyEquivalent`, before the main menu's Edit > Copy can take
     /// them (except while an input method is composing). Return true to consume.
     var commandKeyHandler: ((NSEvent) -> Bool)?
@@ -42,13 +47,15 @@ final class SearchPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, !isComposingText, keyHandler?(event) == true { return }
+        if event.type == .keyDown, !isComposingText || takesKeysWhileComposing(), keyHandler?(event) == true { return }
         super.sendEvent(event)
     }
 
     /// AppKit routes ⌘ keys through key equivalents (and the main menu), not through `sendEvent`'s key-down path.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.type == .keyDown, !isComposingText, commandKeyHandler?(event) == true { return true }
+        if event.type == .keyDown, !isComposingText || takesKeysWhileComposing(), commandKeyHandler?(event) == true {
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
 
@@ -188,8 +195,11 @@ final class SearchPanelController {
     let model: SearchViewModel
     /// "Process Existing Screenshots…" in the empty state (the app delegate starts the scan).
     var onProcessExisting: () -> Void = {}
-    /// ⌘S while the Source pill is disabled (design §6). Replaced in tests.
+    /// ⌘S while the Source pill is disabled (design §6), and ⇧⌘E when Analyze Again did not queue (already waiting,
+    /// or not available). Replaced in tests.
     var beep: () -> Void = { NSSound.beep() }
+    /// The organized folder from Settings, read each time the panel opens (the preview's Folder line).
+    var organizedFolder: @MainActor () -> URL? = { nil }
     private(set) lazy var panel: SearchPanel = makePanel()
     /// The app that was in front when the panel opened. A click into Quick Look activates Shotkeeper (Quick Look's
     /// panel is a normal panel); hiding the search window gives the focus back to this app.
@@ -227,6 +237,8 @@ final class SearchPanelController {
     func show(returningFocusTo fallback: NSRunningApplication? = nil) {
         rememberFrontApp(fallback: fallback)
         positionOnActiveScreen()
+        model.setOrganizedFolder(organizedFolder())
+        followAnalyzeAgainAvailability()
         model.refresh()
         model.reloadSources()  // the source list is loaded each time the panel opens (wave 1 spec)
         panel.makeKeyAndOrderFront(nil)
@@ -249,12 +261,39 @@ final class SearchPanelController {
         model.showBatch(paths)
         if !panel.isVisible {
             positionOnActiveScreen()
+            model.setOrganizedFolder(organizedFolder())
+            followAnalyzeAgainAvailability()
             model.reloadSources()
         }
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
         model.requestFocus()
         watchIndexChanges()
+    }
+
+    /// Whether `followAnalyzeAgainAvailability` is waiting for a change.
+    private var followsAvailability = false
+
+    /// Sets the ✦ state from `resultActions.analyzeAgainAvailability()` and, while the panel is shown, sets it again
+    /// whenever what it reads changes. In the app that closure reads the coordinator's observable `settings` and
+    /// `readiness`, so after Fix Settings… the ✦ tooltip follows without closing the panel (review of PR #45). The
+    /// value is applied outside the tracking block, so the panel's own model is not observed.
+    private func followAnalyzeAgainAvailability() {
+        guard !followsAvailability else {
+            model.setAnalyzeAgainAvailability(resultActions.analyzeAgainAvailability())
+            return
+        }
+        followsAvailability = true
+        let availability = withObservationTracking {
+            resultActions.analyzeAgainAvailability()
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.followsAvailability = false
+                if self.panel.isVisible { self.followAnalyzeAgainAvailability() }
+            }
+        }
+        model.setAnalyzeAgainAvailability(availability)
     }
 
     /// Subscribes while the panel is shown (cancelled on dismiss, which ends the subscription). Changes of listed rows
@@ -285,6 +324,10 @@ final class SearchPanelController {
 
     /// Returns true when the key was handled.
     func handle(_ key: SearchKey) -> Bool {
+        // -1: no key code here (a panel key from a test or a SwiftUI action, not an NSEvent). It is never Tab, so
+        // only ↩, Esc and Space (with a focused card button) do anything; the event paths pass the real key code.
+        if model.state.consentCard != nil { return handleInConsentCard(key, keyCode: -1) }
+        if model.state.isEditingName { return handleInNameEditor(key) }
         if let picker = model.state.datePicker { return handleInDatePicker(key, picker) }
         if let picker = model.state.sourcePicker { return handleInSourcePicker(key, picker) }
         switch key {
@@ -329,6 +372,50 @@ final class SearchPanelController {
             return false  // deletes in the field
         case .copyText:
             return resultActions.copyText()
+        case .editName:
+            return resultActions.editName()
+        case .analyzeAgain:
+            switch resultActions.analyzeAgain() {
+            case .noSelection: return false
+            case .alreadyQueued, .unavailable: beep()  // the line (or the disabled ✦) says why
+            case .enqueue, .askConsent: break
+            }
+        }
+        return true
+    }
+
+    /// Keys while the name editor is open (wave 2 design §9). Its field has the focus and behaves as a plain text
+    /// field: ↩ saves and Esc cancels (core's Esc order); ↑/↓, Space, ⌫ and ⌘C go to the field (⌘A/⌘V/⌘X/⌘Z are not
+    /// panel keys, so they reach it through the Edit menu); every other panel key is ignored. While an input method is
+    /// composing in the field, the panel doesn't call this at all (`SearchPanel.isComposingText`), so ↩ in the
+    /// candidate list commits the text and never saves.
+    private func handleInNameEditor(_ key: SearchKey) -> Bool {
+        switch key {
+        case .open:
+            resultActions.saveName()
+        case .close:
+            _ = model.escape()
+        case .up, .down, .space, .deleteBackward, .copyImage:
+            return false  // caret moves, typing, deleting, copying the field's selected text
+        case .reveal, .quickLook, .chip, .dateFilter, .sourceFilter, .copyText, .editName, .analyzeAgain:
+            break  // ignored while editing (consumed, so they never reach the main menu)
+        }
+        return true
+    }
+
+    /// Keys while the consent card is open (wave 2 design §9, core `SearchWindowState.consentCardKey`): ↩ is Allow, Esc
+    /// is Cancel, Tab (and Space on a focused card button) go to AppKit for Full Keyboard Access, and every other key,
+    /// typing and ⌘ keys included, is consumed and ignored. The card never takes the keyboard: the search field keeps
+    /// it, and the panel stays key, so Shotkeeper is never activated. `keyCode` is -1 when only the panel key is known.
+    /// The controls behind the card are disabled while it is open (`SearchView`), so Full Keyboard Access never
+    /// focuses them and Space can't press one; core ignores them too (review of PR #47).
+    private func handleInConsentCard(_ key: SearchKey?, keyCode: Int) -> Bool {
+        switch SearchWindowState.consentCardKey(key, keyCode: keyCode, fieldHasFocus: panel.fieldHasFocus,
+                                                isComposing: panel.isComposingText) {
+        case .allow: resultActions.allowConsent()
+        case .cancel: resultActions.cancelConsent()
+        case .passThrough: return false
+        case .ignored: break
         }
         return true
     }
@@ -360,7 +447,7 @@ final class SearchPanelController {
             return picker.takesArrowKeys  // nothing to type into in the list
         case .copyImage:
             return false  // ⌘C copies a date field's selected text, never the image behind the picker
-        case .reveal, .quickLook, .chip, .copyText:
+        case .reveal, .quickLook, .chip, .copyText, .editName, .analyzeAgain:
             break  // ignored while a picker is open
         }
         return true
@@ -387,7 +474,7 @@ final class SearchPanelController {
             model.toggleDatePicker()  // switches to the date picker
         case .space, .copyImage:
             return false  // a typed space; ⌘C copies the narrow field's selected text, never the image
-        case .reveal, .quickLook, .chip, .copyText:
+        case .reveal, .quickLook, .chip, .copyText, .editName, .analyzeAgain:
             break  // ignored while a picker is open
         }
         return true
@@ -399,6 +486,13 @@ final class SearchPanelController {
         SearchViewActions(open: { [weak self] in self?.resultActions.open($0) },
                           copy: { [weak self] in self?.resultActions.copy($0) },
                           clickCopyTextBadge: { [weak self] in self?.resultActions.clickCopyTextBadge() },
+                          editName: { [weak self] in _ = self?.resultActions.editName() },
+                          analyzeAgain: { [weak self] in _ = self?.resultActions.analyzeAgain() },
+                          statusLineButton: { [weak self] in self?.resultActions.statusLineButton($0) },
+                          allowConsent: { [weak self] in self?.resultActions.allowConsent() },
+                          cancelConsent: { [weak self] in self?.resultActions.cancelConsent() },
+                          saveName: { [weak self] in self?.resultActions.saveName() },
+                          cancelName: { [weak self] in self?.resultActions.cancelName() },
                           reveal: { [weak self] in self?.resultActions.reveal($0) },
                           quickLook: { [weak self] in self?.toggleQuickLook() },
                           processExisting: { [weak self] in
@@ -460,6 +554,7 @@ final class SearchPanelController {
     /// Keys while Quick Look's own panel is key (the user clicked into it).
     private func handleQuickLookKey(_ event: NSEvent) -> Bool {
         guard let key = SearchKeyMap.plain(event) ?? SearchKeyMap.command(event) else { return false }
+        if model.state.consentCard != nil { return handleInConsentCard(key, keyCode: Int(event.keyCode)) }
         switch key {
         case .up, .down:
             return handle(key)
@@ -476,8 +571,8 @@ final class SearchPanelController {
             return true
         case .reveal, .chip, .copyText:
             return handle(key)
-        case .dateFilter, .sourceFilter, .deleteBackward:
-            return false
+        case .dateFilter, .sourceFilter, .deleteBackward, .editName, .analyzeAgain:
+            return false  // the editor needs the search panel's keyboard: Quick Look's panel has it now
         }
     }
 
@@ -503,13 +598,30 @@ final class SearchPanelController {
             }
             self.previousApp = nil
         }
+        // While the consent card is open every key-down goes to it first, including keys that are not panel keys
+        // (typing goes nowhere, so the query can't change under the question; design §9).
+        panel.takesKeysWhileComposing = { [weak self] in
+            MainActor.assumeIsolated { self?.model.state.consentCard != nil }
+        }
         panel.keyHandler = { [weak self] event in
-            guard let self, let key = SearchKeyMap.plain(event) else { return false }
-            return MainActor.assumeIsolated { self.handle(key) }
+            guard let self else { return false }
+            return MainActor.assumeIsolated { () -> Bool in
+                if self.model.state.consentCard != nil {
+                    return self.handleInConsentCard(SearchKeyMap.plain(event), keyCode: Int(event.keyCode))
+                }
+                guard let key = SearchKeyMap.plain(event) else { return false }
+                return self.handle(key)
+            }
         }
         panel.commandKeyHandler = { [weak self] event in
-            guard let self, let key = SearchKeyMap.command(event) else { return false }
-            return MainActor.assumeIsolated { self.handle(key) }
+            guard let self else { return false }
+            return MainActor.assumeIsolated { () -> Bool in
+                if self.model.state.consentCard != nil {
+                    return self.handleInConsentCard(SearchKeyMap.command(event), keyCode: Int(event.keyCode))
+                }
+                guard let key = SearchKeyMap.command(event) else { return false }
+                return self.handle(key)
+            }
         }
         return panel
     }

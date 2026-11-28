@@ -300,6 +300,40 @@ final class ReanalyzeTests: XCTestCase {
         XCTAssertTrue(updated.note?.hasSuffix("; analyzed again") == true, updated.note ?? "")
     }
 
+    /// Analyze Again places through `place`, so a re-analysis's move with no undo record is put back too (PR 48 final
+    /// review): the file keeps its name and place, the row its title, and its description and tags are updated.
+    func testWhenTheUndoRecordCannotBeWrittenTheRenameIsPutBack() async throws {
+        let row = try await indexedScreenshot()
+        let blocker = try dir.file("not-a-folder")
+        undoLog = UndoLog(fileURL: blocker.appendingPathComponent("undo.jsonl"))
+        let current = URL(fileURLWithPath: row.path).standardizedFileURL
+        let report = try await processor(StubAnalyzer(newAnalysis())).reanalyzeWithReport(rowID: row.id)
+        XCTAssertEqual(report.outcome, .updated(finalURL: current, renamed: false, moved: false,
+                                                titleKept: .renameFailed, suggestedTitle: nil))
+        XCTAssertNil(report.undoRecordID)
+        XCTAssertEqual(read(current), "png bytes")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: desktop("Acme Invoice For November.png").path))
+        let updated = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertEqual(updated.path, current.path)
+        XCTAssertEqual(updated.title, "Invoice From Acme")
+        XCTAssertEqual(updated.description, "A November invoice")
+        XCTAssertTrue(updated.note?.hasPrefix("kept name: undo record not written (") == true, updated.note ?? "")
+    }
+
+    /// With the subfolder rule Off, a file a sort put in a subfolder stays there (renamed in place): the spec's "Out of
+    /// Scope" moves nothing out of subfolders when sorting is turned off, other than Undo (PR 48 final review).
+    func testWithTheSubfolderRuleOffASortedFileStaysInItsSubfolder() async throws {
+        let organized = dir.url.appendingPathComponent("Organized")
+        settings.mutate { $0.organizedFolder = organized; $0.moveEnabled = true; $0.subfolderRule = .byType }
+        let row = try await indexedScreenshot()  // into Receipts
+        settings.mutate { $0.subfolderRule = .off }
+        let outcome = try await processor(StubAnalyzer(newAnalysis())).reanalyze(rowID: row.id)
+        let expected = organized.appendingPathComponent("Receipts/Acme Invoice For November.png").standardizedFileURL
+        XCTAssertEqual(outcome, .updated(finalURL: expected, renamed: true, moved: false, titleKept: nil,
+                                         suggestedTitle: nil))
+        XCTAssertEqual(read(expected), "png bytes")
+    }
+
     /// Keyed on the row id: a file renamed by hand while the job waited (the index followed it) is still found.
     func testTheRowIsFoundAtItsCurrentPath() async throws {
         let row = try await indexedScreenshot()
@@ -385,6 +419,92 @@ final class ReanalyzeTests: XCTestCase {
         XCTAssertEqual(try index.stats().count, 1)
         XCTAssertEqual(try undoLog.records().count, 1)
         XCTAssertEqual(read(away), "png bytes")
+    }
+
+    // MARK: Analyze Again racing "Sort Existing Screenshots…" (review of PR #41)
+
+    /// A receipt processed with the subfolder rule Off, at "Organized/Invoice From Acme.png"; then the rule is "By
+    /// type", so a sort plans it into "Receipts". Returns the row and that one planned move.
+    private func receiptWaitingForASort() async throws -> (row: IndexedScreenshot, move: SortPlan.Move, organized: URL) {
+        let organized = dir.url.appendingPathComponent("Organized", isDirectory: true).standardizedFileURL
+        settings.mutate { $0.organizedFolder = organized; $0.moveEnabled = true; $0.subfolderRule = .off }
+        let row = try await indexedScreenshot()
+        XCTAssertEqual(row.path, organized.appendingPathComponent("Invoice From Acme.png").path)
+        settings.mutate { $0.subfolderRule = .byType }
+        let plan = try processor(NeverCalledAnalyzer()).sortPlan(settings: settings.get)
+        return (row, try XCTUnwrap(plan.moves.first), organized)
+    }
+
+    /// One step of a sort, the way `sort(_:progress:)` runs it.
+    private static func sortStep(_ p: ScreenshotProcessor, _ move: SortPlan.Move, root: URL) {
+        var report = SortReport()
+        p.sortOne(move, root: root, batch: UUID(), into: &report)
+        XCTAssertEqual(report.moved, 1, "the sort moved the file")
+    }
+
+    /// The sort moves the file while the model works: the analysis is applied to the row at its new path.
+    func testASortDuringTheAnalysisLeavesOneRowAtTheSortedPath() async throws {
+        let (row, move, organized) = try await receiptWaitingForASort()
+        let analyzer = HookedAnalyzer(analysis(title: "Invoice From Acme", description: "Paid"))
+        let p = processor(analyzer, now: later)
+        analyzer.hook.set { Self.sortStep(p, move, root: organized) }
+        let sorted = organized.appendingPathComponent("Receipts/Invoice From Acme.png").standardizedFileURL
+
+        let outcome = try await p.reanalyze(rowID: row.id)
+
+        XCTAssertEqual(outcome, .updated(finalURL: sorted, renamed: false, moved: false, titleKept: nil,
+                                         suggestedTitle: nil))
+        try assertIndexMatchesDisk([sorted.path])
+        XCTAssertEqual(try index.lookup(id: row.id)?.description, "Paid")
+    }
+
+    /// The sort moves the file after Analyze Again read the row again but before it places the file (the first
+    /// clock read after the analysis is in that window): `place` finds no file, and saving would have upserted the
+    /// old path as a second, file-less row. The row is read again and the analysis applied at its new path.
+    func testASortBetweenTheRowReadAndThePlaceLeavesOneRowPerFile() async throws {
+        let (row, move, organized) = try await receiptWaitingForASort()
+        let afterAnalysis = Locked<(@Sendable () -> Void)?>(nil)
+        let analyzer = HookedAnalyzer(analysis(title: "Invoice From Acme", description: "Paid"))
+        let settings = self.settings!
+        let later = self.later
+        let p = ScreenshotProcessor(analyzer: analyzer, imagePreparer: PassthroughImagePreparer(), metadataWriter: writer,
+                                    index: index, undoLog: undoLog, settings: { settings.get },
+                                    now: { afterAnalysis.mutate { hook in defer { hook = nil }; return hook }?(); return later })
+        analyzer.hook.set { afterAnalysis.set { Self.sortStep(p, move, root: organized) } }
+        let sorted = organized.appendingPathComponent("Receipts/Invoice From Acme.png").standardizedFileURL
+
+        let outcome = try await p.reanalyze(rowID: row.id)
+
+        XCTAssertNil(afterAnalysis.get, "the sort ran")
+        XCTAssertEqual(outcome, .updated(finalURL: sorted, renamed: false, moved: false, titleKept: nil,
+                                         suggestedTitle: nil))
+        try assertIndexMatchesDisk([sorted.path])
+        let updated = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertEqual(updated.description, "Paid")
+        XCTAssertEqual(updated.note, "analyzed again", "no stale “rename failed” from the first try")
+        XCTAssertNotNil(writer.attributes.get[sorted.path], "Finder metadata at the file's new path")
+    }
+
+    /// The sort moves the file after `place` found nothing to do (moving is off) and before the row is saved.
+    func testASortBetweenThePlaceAndTheSaveLeavesOneRowPerFile() async throws {
+        let (row, move, organized) = try await receiptWaitingForASort()
+        settings.mutate { $0.moveEnabled = false }
+        let afterPlace = Locked<(@Sendable () -> Void)?>(nil)
+        let hooked = HookedMetadataWriter(writer) { afterPlace.mutate { hook in defer { hook = nil }; return hook }?() }
+        let settings = self.settings!
+        let later = self.later
+        let p = ScreenshotProcessor(analyzer: StubAnalyzer(analysis(title: "Invoice From Acme", description: "Paid")),
+                                    imagePreparer: PassthroughImagePreparer(), metadataWriter: hooked, index: index,
+                                    undoLog: undoLog, settings: { settings.get }, now: { later })
+        afterPlace.set { Self.sortStep(p, move, root: organized) }
+        let sorted = organized.appendingPathComponent("Receipts/Invoice From Acme.png").standardizedFileURL
+
+        let outcome = try await p.reanalyze(rowID: row.id)
+
+        XCTAssertEqual(outcome, .updated(finalURL: sorted, renamed: false, moved: false, titleKept: nil,
+                                         suggestedTitle: nil))
+        try assertIndexMatchesDisk([sorted.path])
+        XCTAssertEqual(try index.lookup(id: row.id)?.description, "Paid")
     }
 
     /// Only `done` rows are analyzed again, checked before the send and again after it (a `process` run may have
@@ -482,9 +602,9 @@ final class ReanalyzeTests: XCTestCase {
         XCTAssertNotEqual(changed.contentHash, row.contentHash)
     }
 
-    /// A row "Read Text in Existing Screenshots…" queued, then analysed again: new content leaves the run (Stop keeps
+    /// A row "Read Text in Existing Screenshots…" queued, then analyzed again: new content leaves the run (Stop keeps
     /// it queued for the new content), unchanged content stays in it (Stop puts it back).
-    func testARowAnalysedAgainDuringAReadExistingRunStaysQueuedOnStopOnlyWhenItsContentChanged() async throws {
+    func testARowAnalyzedAgainDuringAReadExistingRunStaysQueuedOnStopOnlyWhenItsContentChanged() async throws {
         var changedRow = try await indexedScreenshot()
         changedRow.textStatus = nil  // never requested, as a row from before text recognition
         try index.save(changedRow)
@@ -496,9 +616,9 @@ final class ReanalyzeTests: XCTestCase {
 
         try Data("edited png bytes".utf8).write(to: URL(fileURLWithPath: changedRow.path))
         _ = try await processor(StubAnalyzer(newAnalysis()), now: later).reanalyze(rowID: changedRow.id)
-        let analysed = try XCTUnwrap(index.lookup(id: changedRow.id))
-        XCTAssertEqual(analysed.textStatus, .pending)
-        XCTAssertNil(analysed.textStatusBeforeRun, "no longer the run's to put back")
+        let analyzed = try XCTUnwrap(index.lookup(id: changedRow.id))
+        XCTAssertEqual(analyzed.textStatus, .pending)
+        XCTAssertNil(analyzed.textStatusBeforeRun, "no longer the run's to put back")
 
         let putBack = try await reading.stop()
 
@@ -581,12 +701,12 @@ final class ReanalyzeTests: XCTestCase {
         let row = try await indexedScreenshot()
         let feed = index.changes()
         _ = try await processor(StubAnalyzer(newAnalysis())).reanalyze(rowID: row.id)
+        try index.save(.testRow("/sentinel.png"))  // marks the end of the re-analysis's changes
+        let events = (await collectOrFail(feed, "the sentinel change", until: { $0.last?.path == "/sentinel.png" }) ?? [])
+            .filter { $0.path != "/sentinel.png" }
         let expected = desktop("Acme Invoice For November.png").path
-        let events = await collectOrFail(feed, "the move and the save", until: { events in
-            events.count == 2 && events[1].path == expected
-        }) ?? []
-        XCTAssertEqual(events, [IndexChange(.updated, id: row.id, path: expected),
-                                IndexChange(.updated, id: row.id, path: expected)], "the move, then the save")
+        // Ticket 08: the move and the analysis are one conditional write (`saveAnalyzedAgain`), so one change.
+        XCTAssertEqual(events, [IndexChange(.updated, id: row.id, path: expected)], "one write: path and analysis")
     }
 
     // MARK: Seam 2: consent
@@ -698,6 +818,171 @@ final class ReanalyzeTests: XCTestCase {
         XCTAssertEqual(outcome, .skipped(.awaitingConsent))
         XCTAssertEqual(analyzer.calls.get.count, 0)
     }
+
+    // MARK: The write step is one conditional index write (ticket 08, open item from tickets 05–07)
+
+    /// A processor whose Finder metadata writer runs `hook` once, right after `place` and before the index write.
+    private func processorWithWriteStepHook(_ analysis: ScreenshotAnalysis,
+                                            hook: Locked<(@Sendable () -> Void)?>) -> ScreenshotProcessor {
+        let hooked = HookedMetadataWriter(writer) { hook.mutate { next in defer { next = nil }; return next }?() }
+        let settings = self.settings!
+        let later = self.later
+        return ScreenshotProcessor(analyzer: StubAnalyzer(analysis), imagePreparer: PassthroughImagePreparer(),
+                                   metadataWriter: hooked, index: index, undoLog: undoLog,
+                                   settings: { settings.get }, now: { later })
+    }
+
+    /// The text runner finishes a read between the re-analysis's read of the row and its write: the text stays. The
+    /// old read-modify-`save` wrote the row's text columns back as they were read (`pending`, no text).
+    func testATextReadDuringTheWriteStepIsKept() async throws {
+        var row = try await indexedScreenshot()
+        row.textStatus = .pending
+        try index.save(row)
+        let hook = Locked<(@Sendable () -> Void)?>(nil)
+        let p = processorWithWriteStepHook(newAnalysis(title: "Invoice From Acme"), hook: hook)
+        let index = self.index!
+        let queued = row
+        hook.set { _ = try? index.setRecognizedText(.text("Total 42.00 EUR"), recognizedBy: "test", id: queued.id,
+                                                    ifContentHash: queued.contentHash, ifPath: queued.path) }
+
+        _ = try await p.reanalyze(rowID: row.id)
+
+        let after = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertEqual(after.textStatus, .done, "the read is not undone")
+        XCTAssertEqual(after.recognizedText, "Total 42.00 EUR")
+        XCTAssertEqual(after.description, "A November invoice", "the re-analysis is written too")
+    }
+
+    /// "Stop Reading Text" puts a queued row back between the read and the write: it stays put back (was re-queued).
+    func testAReadExistingStopDuringTheWriteStepStaysStopped() async throws {
+        var row = try await indexedScreenshot()
+        row.textStatus = nil
+        try index.save(row)
+        XCTAssertEqual(try index.queueExistingForText(), [row.id])
+        let hook = Locked<(@Sendable () -> Void)?>(nil)
+        let p = processorWithWriteStepHook(newAnalysis(title: "Invoice From Acme"), hook: hook)
+        let index = self.index!
+        hook.set { _ = try? index.unqueueExistingText() }
+
+        _ = try await p.reanalyze(rowID: row.id)
+
+        let after = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertNil(after.textStatus, "Stop's put-back stays")
+        XCTAssertNil(after.textStatusBeforeRun)
+    }
+
+    /// Use This Name (or a toast Edit name that writes only the title) lands between the read and the write: the
+    /// row's mark and title are not written back; the step runs again on the row as it is now.
+    func testATitleWriteDuringTheWriteStepIsNotOverwritten() async throws {
+        let row = try await indexedScreenshot()
+        settings.mutate { $0.renameEnabled = false }  // nothing moves, so only the title write changes the row
+        let hook = Locked<(@Sendable () -> Void)?>(nil)
+        let p = processorWithWriteStepHook(newAnalysis(), hook: hook)
+        let index = self.index!
+        hook.set { _ = try? index.recordTitle(path: row.path, title: "Typed", source: .user, note: "renamed by the user") }
+
+        let outcome = try await p.reanalyze(rowID: row.id)
+
+        let current = URL(fileURLWithPath: row.path).standardizedFileURL
+        XCTAssertEqual(outcome, .updated(finalURL: current, renamed: false, moved: false, titleKept: .yourName,
+                                         suggestedTitle: "Acme Invoice For November"), "decided on the fresh row")
+        let after = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertEqual(after.titleSource, .user)
+        XCTAssertEqual(after.title, "Typed")
+        XCTAssertEqual(after.description, "A November invoice")
+    }
+
+    /// The user undoes this run's own rename (menu ⌘Z) between the move and the index write: the file is back, the
+    /// row says so (restored), and the analysis is written index-only. No second row, no row without a file.
+    func testAnUndoOfThisRunsRenameDuringTheWriteStepIsRespected() async throws {
+        let row = try await indexedScreenshot()
+        let before = URL(fileURLWithPath: row.path).standardizedFileURL
+        let hook = Locked<(@Sendable () -> Void)?>(nil)
+        let p = processorWithWriteStepHook(newAnalysis(), hook: hook)
+        hook.set { _ = try? p.undoLast() }
+
+        let report = try await p.reanalyzeWithReport(rowID: row.id)
+
+        XCTAssertEqual(report.outcome, .updated(finalURL: before, renamed: false, moved: false,
+                                                titleKept: .restoredByUndo, suggestedTitle: nil))
+        XCTAssertNil(report.undoRecordID, "nothing left to undo")
+        try assertIndexMatchesDisk([before.path])
+        let after = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertTrue(after.restoredByUndo, "Undo's flag is not written over")
+        XCTAssertEqual(after.description, "A November invoice")
+    }
+
+    /// A processor whose Finder metadata writer gives the row a new title before every write: each write step
+    /// conflicts, so the retry conflicts too.
+    private func processorThatAlwaysConflicts(_ analysis: ScreenshotAnalysis, rowID: Int64) -> ScreenshotProcessor {
+        let index = self.index!
+        let count = Locked(0)
+        let hook = Locked<(@Sendable () -> Void)?>(nil)
+        hook.set {
+            let n = count.mutate { value -> Int in value += 1; return value }
+            guard let current = try? index.lookup(id: rowID) else { return }
+            _ = try? index.recordTitle(path: current.path, title: "Changed \(n)", source: .model, note: nil)
+        }
+        let hooked = HookedMetadataWriter(writer) { hook.get?() }
+        let settings = self.settings!
+        let later = self.later
+        return ScreenshotProcessor(analyzer: StubAnalyzer(analysis), imagePreparer: PassthroughImagePreparer(),
+                                   metadataWriter: hooked, index: index, undoLog: undoLog,
+                                   settings: { settings.get }, now: { later })
+    }
+
+    /// Review of PR #45: a second conflict after this run renamed the file is not "no longer there". The report
+    /// says where the file is, the row follows it, and the run's undo record puts it back.
+    func testASecondConflictAfterARenameIsNotSavedAndCanBeUndone() async throws {
+        let row = try await indexedScreenshot()
+        let before = URL(fileURLWithPath: row.path).standardizedFileURL
+        let p = processorThatAlwaysConflicts(newAnalysis(), rowID: row.id)
+
+        let report = try await p.reanalyzeWithReport(rowID: row.id)
+
+        let renamed = desktop("Acme Invoice For November.png")
+        XCTAssertEqual(report.outcome, .notSaved(movedTo: renamed, renamed: true, moved: false))
+        let record = try XCTUnwrap(undoLog.records().last)
+        XCTAssertEqual(report.undoRecordID, record.id)
+        XCTAssertEqual(record.from, before.path)
+        XCTAssertEqual(report.before?.path, row.path)
+        try assertIndexMatchesDisk([renamed.path])
+        let after = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertEqual(after.path, renamed.path, "the row follows the file")
+        XCTAssertNotEqual(after.description, "A November invoice", "the analysis is not written")
+        XCTAssertTrue(after.title?.hasPrefix("Changed") ?? false, "the other action's title stays")
+
+        _ = try p.undo(id: try XCTUnwrap(report.undoRecordID))
+        try assertIndexMatchesDisk([before.path])
+        XCTAssertEqual(try index.lookup(id: row.id)?.path, before.path)
+    }
+
+    /// A second conflict when this run did not move the file: not saved, nothing to undo, the file where it was.
+    func testASecondConflictWithoutAMoveIsNotSavedWithNothingToUndo() async throws {
+        let row = try await indexedScreenshot()
+        settings.mutate { $0.renameEnabled = false }
+        let records = try undoLog.records().count
+        let p = processorThatAlwaysConflicts(newAnalysis(), rowID: row.id)
+
+        let report = try await p.reanalyzeWithReport(rowID: row.id)
+
+        XCTAssertEqual(report.outcome, .notSaved(movedTo: nil, renamed: false, moved: false))
+        XCTAssertNil(report.undoRecordID)
+        XCTAssertEqual(try undoLog.records().count, records)
+        try assertIndexMatchesDisk([row.path])
+        XCTAssertNotEqual(try index.lookup(id: row.id)?.description, "A November invoice")
+    }
+
+    /// The report carries the row as it was and the undo record of the rename (the toast's "was:" and Undo).
+    func testTheReportCarriesTheRowBeforeAndTheUndoRecord() async throws {
+        let row = try await indexedScreenshot()
+        let p = processor(StubAnalyzer(newAnalysis()))
+        let report = try await p.reanalyzeWithReport(rowID: row.id)
+        XCTAssertEqual(report.before?.title, "Invoice From Acme")
+        XCTAssertEqual(report.before?.path, row.path)
+        XCTAssertEqual(report.undoRecordID, try undoLog.records().last?.id)
+        guard case .updated(_, true, _, nil, nil) = report.outcome else { return XCTFail("not renamed") }
+    }
 }
 
 /// Returns `analysis`, running `hook` first: the user acts (renames, undoes) while the model works.
@@ -711,6 +996,26 @@ final class HookedAnalyzer: ScreenshotAnalyzer, @unchecked Sendable {
     func analyze(_ image: ImagePayload, context: AnalysisContext) async throws -> ScreenshotAnalysis {
         try hook.get?()
         return analysis
+    }
+}
+
+/// Passes writes to `inner`, running `hook` before each: another action lands right after `place`.
+final class HookedMetadataWriter: FileMetadataWriter, @unchecked Sendable {
+    let inner: any FileMetadataWriter
+    let hook: @Sendable () -> Void
+
+    init(_ inner: any FileMetadataWriter, hook: @escaping @Sendable () -> Void) {
+        self.inner = inner
+        self.hook = hook
+    }
+
+    func readExtendedAttribute(_ name: String, of url: URL) throws -> Data? {
+        try inner.readExtendedAttribute(name, of: url)
+    }
+
+    func writeExtendedAttribute(_ name: String, data: Data, to url: URL) throws {
+        hook()
+        try inner.writeExtendedAttribute(name, data: data, to: url)
     }
 }
 

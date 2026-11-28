@@ -123,8 +123,9 @@ final class SearchKeyMapTests: XCTestCase {
         XCTAssertEqual(SearchKeyMap.commandShortcutText(for: .copyText), "⇧⌘C")
     }
 
-    /// Shift is accepted for C only: ⇧⌘R, ⇧⌘D and ⇧⌘1 do nothing (⇧⌘ plus a digit types a symbol on most layouts).
-    func testShiftIsAcceptedForCopyTextOnly() {
+    /// Shift is accepted for C (Copy Text) and E (Analyze Again, wave 2 ticket 07) only: ⇧⌘R, ⇧⌘D and ⇧⌘1 do nothing
+    /// (⇧⌘ plus a digit types a symbol on most layouts).
+    func testShiftIsAcceptedForCopyTextAndAnalyzeAgainOnly() {
         XCTAssertNil(SearchKeyMap.command(keyCode: 15, modifiers: [.command, .shift], characters: "R"))
         XCTAssertNil(SearchKeyMap.command(keyCode: 2, modifiers: [.command, .shift], characters: "D"))
         XCTAssertNil(SearchKeyMap.command(keyCode: 18, modifiers: [.command, .shift], characters: "!"))
@@ -132,7 +133,62 @@ final class SearchKeyMapTests: XCTestCase {
             if case .shiftCommand(let character) = binding.trigger { return character }
             return nil
         }
-        XCTAssertEqual(shiftKeys, ["c"])
+        XCTAssertEqual(Set(shiftKeys), ["c", "e"])
+    }
+
+    // MARK: Edit name and Analyze Again (wave 2 ticket 07)
+
+    /// ⌘E edits the name; matched on the lowercased ASCII character, else the physical key (`e` = key code 14).
+    func testCommandEEditsTheNameOnEveryLayout() {
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command], characters: "e"), .editName)
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command], characters: "E"), .editName, "Caps Lock")
+        // Russian: the E key types "у"; the physical key decides.
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command], characters: "у"), .editName)
+        // Dvorak: E is on the QWERTY D key; the typed letter decides.
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 2, modifiers: [.command], characters: "e"), .editName)
+        XCTAssertNil(SearchKeyMap.command(keyCode: 14, modifiers: [.command], characters: "p"), "a letter on the E key")
+        // Not a letter or digit (Dvorak "." on the QWERTY E key): the physical key decides, like AZERTY's "&".
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command], characters: "."), .editName)
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command], characters: nil), .editName)
+        XCTAssertNil(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .option], characters: "e"))
+        XCTAssertEqual(SearchKeyMap.commandShortcutText(for: .editName), "⌘E")
+    }
+
+    /// ⇧⌘E analyzes again (bound now so the collision tests cover it; ticket 08 performs it).
+    func testShiftCommandEAnalyzesAgainOnEveryLayout() {
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift], characters: "E"), .analyzeAgain)
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift], characters: "e"), .analyzeAgain)
+        // Russian: Shift on the E key types "У"; the physical key decides.
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift], characters: "У"), .analyzeAgain)
+        // Dvorak: E is on the QWERTY D key.
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 2, modifiers: [.command, .shift], characters: "E"), .analyzeAgain)
+        XCTAssertNil(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift, .control], characters: "E"))
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command], characters: "e"), .editName, "⌘E unchanged")
+        XCTAssertEqual(SearchKeyMap.commandShortcutText(for: .analyzeAgain), "⇧⌘E")
+    }
+
+    /// ⇧⌘ plus ASCII punctuation never falls back to the physical key: Dvorak types ">" for ⇧⌘. on the QWERTY E key,
+    /// a Finder habit, and Analyze Again uploads in ticket 08. Non-ASCII still falls back (Russian), and plain ⌘. on
+    /// that key still edits the name.
+    func testShiftCommandFallsBackToThePhysicalKeyOnlyForNonASCII() {
+        // Dvorak ⇧⌘.: AppKit reports ">" (or "." on some systems) on key code 14.
+        XCTAssertNil(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift], characters: ">"))
+        XCTAssertNil(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift], characters: "."))
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command], characters: "."), .editName, "⌘. unchanged")
+        // Russian ⇧⌘E: the E key types "У"; the physical key decides.
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift], characters: "У"), .analyzeAgain)
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 8, modifiers: [.command, .shift], characters: "С"), .copyText)
+        // QWERTY ⇧⌘E and ⇧⌘C.
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift], characters: "E"), .analyzeAgain)
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 8, modifiers: [.command, .shift], characters: "C"), .copyText)
+        // No characters at all: the physical key.
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift], characters: nil), .analyzeAgain)
+    }
+
+    /// The tooltips name the keys (the footer keeps its five hints).
+    func testTheEditNameAndAnalyzeAgainTooltipsNameTheirKeys() {
+        XCTAssertEqual(SearchWindowState.editNameHelp, "Edit name (⌘E)")
+        XCTAssertEqual(SearchWindowState.analyzeAgainHelp, "Analyze this screenshot again (⇧⌘E)")
     }
 
     /// The table rules for ⌘ keys hold for ⇧⌘ keys too: lower-case ASCII, one physical key, not a field key.

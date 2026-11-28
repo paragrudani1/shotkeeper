@@ -57,6 +57,9 @@ final class FolderCapture {
         watcher?.stop()
     }
 
+    /// The folder being watched, or the one watching would use (before it starts).
+    var folderToWatch: URL { watchedFolder ?? currentWatchedFolder().folder }
+
     private func currentWatchedFolder() -> (folder: URL, prefix: String?) {
         let location = ScreenshotLocation.current()
         let prefix = location.namePrefix == ScreenshotLocation.defaultNamePrefix ? nil : location.namePrefix

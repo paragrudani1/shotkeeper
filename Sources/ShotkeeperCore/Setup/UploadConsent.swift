@@ -166,6 +166,19 @@ public final class UserUploadRequests: @unchecked Sendable {
         }
     }
 
+    /// A request for the target selected in `settings` (read at the click), only when that target is allowed then:
+    /// the local model, or a grant covers it (`UploadConsent.grant(for:in:)`, the matching rule `decide` uses). Nil
+    /// when it is not allowed (the panel asks first and, on Allow, grants through Settings' path before it calls
+    /// this again with the generation after that grant; ticket 09), or when
+    /// `invalidateAll()` ran since `generation` was read. Analyze Again issues its requests here, so the "is it
+    /// allowed at the click" check cannot be forgotten (review of PR #17). It decides nothing about sending:
+    /// `UploadConsent.decide` still runs on the job's own snapshot right before `analyze`.
+    public func request(forSelectedIn settings: AppSettings, madeIn generation: Int) -> UserUploadRequest? {
+        let target = UploadTarget(settings: settings)
+        guard target == .thisMac || UploadConsent.grant(for: target, in: settings.uploadGrants) != nil else { return nil }
+        return request(for: target, madeIn: generation)
+    }
+
     /// What a job attempt may pass to the processor: the request's authorization while it is still valid.
     public func authorization(for request: UserUploadRequest?) -> UserUploadAuthorization? {
         guard let request else { return nil }

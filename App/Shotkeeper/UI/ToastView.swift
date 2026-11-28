@@ -26,13 +26,15 @@ struct ToastActions {
     var close: () -> Void
     var undo: () -> Void
     var beginEdit: () -> Void
+    /// "Use This Name" on an Analyze Again toast that kept the user's name.
+    var useSuggestedName: () -> Void
     var saveEdit: () -> Void
     var cancelEdit: () -> Void
     var viewInSearch: () -> Void
     var fixSettings: () -> Void
 
-    @MainActor static let none = ToastActions(close: {}, undo: {}, beginEdit: {}, saveEdit: {}, cancelEdit: {},
-                                              viewInSearch: {}, fixSettings: {})
+    @MainActor static let none = ToastActions(close: {}, undo: {}, beginEdit: {}, useSuggestedName: {}, saveEdit: {},
+                                              cancelEdit: {}, viewInSearch: {}, fixSettings: {})
 }
 
 /// The rename toast (spec PR 1a): 308 pt wide; thumbnail, indigo label, name, "was:" line, close, buttons,
@@ -79,7 +81,8 @@ struct ToastView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         // "Sorted into Chats › Slack" is cut in the middle; VoiceOver reads label and name as one
                         // sentence ("Renamed and sorted into Receipts: …"), so the name below is not read twice.
-                        brandLabel(toast.label, symbol: "sparkle", accessibilityLabel: toast.accessibilityLabel)
+                        brandLabel(toast.label, symbol: toast.analyzedAgain == nil ? "sparkle" : "sparkles",
+                                   accessibilityLabel: toast.accessibilityLabel)
                             .padding(.trailing, 22)
                         if model.isEditing {
                             TextField("Name", text: $model.editText)
@@ -102,7 +105,10 @@ struct ToastView: View {
                         }
                         Text(toast.subline)
                             .font(.system(size: 11)).foregroundStyle(Brand.secondaryText)
-                            .lineLimit(1).allowsTightening(true).truncationMode(.middle)
+                            // An Analyze Again "kept" line ("Kept your name. Suggested: “…”") may take two lines.
+                            .lineLimit(toast.analyzedAgain?.kept == nil ? 1 : 2).allowsTightening(true)
+                            .truncationMode(.middle)
+                            .fixedSize(horizontal: false, vertical: toast.analyzedAgain?.kept != nil)
                     }
                     Spacer(minLength: 0)
                 }
@@ -114,15 +120,22 @@ struct ToastView: View {
                         Button("Cancel", action: actions.cancelEdit).buttonStyle(PanelSecondaryButtonStyle())
                         Button("Save", action: actions.saveEdit).buttonStyle(BrandPrimaryButtonStyle())
                     }
-                } else {
+                } else if toast.canUndo || toast.canEditName || toast.suggestedTitle != nil {
                     HStack(spacing: 8) {
                         Spacer(minLength: 0)
                         if toast.canUndo {
                             Button(toast.undoTitle, action: actions.undo).buttonStyle(PanelSecondaryButtonStyle())
                                 .help("Restore the original name")
                         }
-                        Button(toast.editTitle, action: actions.beginEdit).buttonStyle(PanelSecondaryButtonStyle())
-                            .help("Type a different name")
+                        if toast.canEditName {
+                            Button(toast.editTitle, action: actions.beginEdit).buttonStyle(PanelSecondaryButtonStyle())
+                                .help("Type a different name")
+                        }
+                        if let suggestion = toast.suggestedTitle {
+                            Button(toast.useSuggestedNameTitle, action: actions.useSuggestedName)
+                                .buttonStyle(BrandPrimaryButtonStyle())
+                                .help("Rename it to “\(suggestion)”")
+                        }
                     }
                 }
             }
@@ -146,7 +159,9 @@ struct ToastView: View {
                         Text(toast.title).font(.system(size: 14, weight: .semibold)).lineLimit(2)
                             .padding(.trailing, 22)
                         if let subline = toast.subline {
-                            Text(subline).font(.system(size: 11)).foregroundStyle(Brand.secondaryText).lineLimit(1)
+                            // Two lines: a stopped sort can say "Stopped, 120 left where they are · 3 could not be moved".
+                            Text(subline).font(.system(size: 11)).foregroundStyle(Brand.secondaryText).lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Spacer(minLength: 0)
@@ -155,7 +170,7 @@ struct ToastView: View {
                     Spacer(minLength: 0)
                     if toast.canUndo {
                         Button(toast.undoTitle, action: actions.undo).buttonStyle(PanelSecondaryButtonStyle())
-                            .help("Restore the original names")
+                            .help(toast.undoHelp)
                     }
                     Button(toast.primaryTitle, action: actions.viewInSearch).buttonStyle(BrandPrimaryButtonStyle())
                         .help("Open Search")

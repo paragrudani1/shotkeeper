@@ -14,7 +14,7 @@ final class ReadExistingTextTests: XCTestCase {
 
     override func tearDown() { dir = nil }
 
-    /// An analysed (`done`) row for a real file in the temp folder, with the given text state.
+    /// An analyzed (`done`) row for a real file in the temp folder, with the given text state.
     @discardableResult
     private func row(_ name: String, text status: TextStatus?, takenAt seconds: TimeInterval = 1_800_000_000,
                      _ configure: (inout IndexedScreenshot) -> Void = { _ in }) throws -> IndexedScreenshot {
@@ -35,13 +35,13 @@ final class ReadExistingTextTests: XCTestCase {
 
     // MARK: Which rows
 
-    func testCountsAnalysedRowsNeverReadOrFailed() throws {
+    func testCountsAnalyzedRowsNeverReadOrFailed() throws {
         try row("never.png", text: nil)
         try row("failed.png", text: .failed)
         try row("done.png", text: .done)
         try row("none.png", text: .noText)
         try row("queued.png", text: .pending)
-        try row("not-analysed.png", text: nil) { $0.status = .failed }
+        try row("not-analyzed.png", text: nil) { $0.status = .failed }
         try row("skipped.png", text: nil) { $0.status = .skipped }
 
         XCTAssertEqual(try index.existingTextToReadCount(), 2)
@@ -216,7 +216,7 @@ final class ReadExistingTextTests: XCTestCase {
         let readFirst = try row("read.png", text: nil, takenAt: 3_000)
         let reading = ReadExistingText(index: index)
         try await reading.start()
-        // A new screenshot analysed during the run: the processor queues it (a fresh entry, `pending`).
+        // A new screenshot analyzed during the run: the processor queues it (a fresh entry, `pending`).
         let newScreenshot = try row("new.png", text: .pending, takenAt: 5_000)
         try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: StubTextRecognizer.id, id: readFirst.id,
                                     ifContentHash: readFirst.contentHash, ifPath: readFirst.path)
@@ -382,8 +382,8 @@ final class ReadExistingTextTests: XCTestCase {
         XCTAssertEqual(saved, ["read": 0, "failed": 0])
     }
 
-    func testARowAnalysedAgainDuringTheRunStaysQueuedOnStop() async throws {
-        let reanalysed = try row("again.png", text: nil)
+    func testARowAnalyzedAgainDuringTheRunStaysQueuedOnStop() async throws {
+        let reanalyzed = try row("again.png", text: nil)
         let reading = ReadExistingText(index: index)
         try await reading.start()
         // Its file changed: the processor saves a fresh entry, `pending` again, for the new content.
@@ -391,6 +391,6 @@ final class ReadExistingTextTests: XCTestCase {
 
         try await reading.stop()
 
-        XCTAssertEqual(try index.lookup(byPath: reanalysed.path)?.textStatus, .pending)
+        XCTAssertEqual(try index.lookup(byPath: reanalyzed.path)?.textStatus, .pending)
     }
 }

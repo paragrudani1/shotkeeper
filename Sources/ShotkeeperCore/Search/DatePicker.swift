@@ -75,7 +75,10 @@ public struct DatePickerState: Equatable, Sendable {
 
 extension SearchWindowState {
     /// ⌘D or a click on the Date pill: opens the picker on the current value (closing the source picker), or closes it.
+    /// Does nothing while the consent card is open (review of PR #47: no control behind the card acts).
     public mutating func toggleDatePicker() {
+        guard consentCard == nil else { return }
+        cancelEdit()  // a filter cancels the name editor; the two are never open together (wave 2 design §9)
         if datePicker != nil {
             datePicker = nil
         } else {

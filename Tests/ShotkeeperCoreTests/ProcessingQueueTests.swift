@@ -472,31 +472,39 @@ final class ProcessingQueueTests: XCTestCase {
                             until: { predicate($0[$0.count - 1]) })
     }
 
-    func testAProcessJobAndAReanalyzeJobOfTheRowAtThatURLAreDifferentJobs() async {
-        let recorder = JobRecorder()
+    /// A running job keeps the others waiting (a Pause would drop Analyze Again jobs instead of holding them).
+    private func queueBusyWithC(_ recorder: JobRecorder) async -> ProcessingQueue {
         let queue = jobQueue(recorder)
-        await queue.pause()
+        await queue.enqueue(.process(c))
+        await waitUntilBlocked(recorder)
+        return queue
+    }
+
+    func testAProcessJobAndAReanalyzeJobOfTheRowAtThatURLAreDifferentJobs() async {
+        let recorder = JobRecorder(blocking: .process(c))
+        let queue = await queueBusyWithC(recorder)
         await queue.enqueue(.process(a))
         await queue.enqueue(.reanalyze(rowID: 7)) // row 7 is the screenshot at `a`
         let queued = await queue.queuedCount
-        XCTAssertEqual(queued, 2)
-        await queue.resume()
+        XCTAssertEqual(queued, 3)
+        recorder.release()
         await queue.waitUntilIdle()
-        XCTAssertEqual(recorder.calls.get, [.process(a), .reanalyze(rowID: 7)])
+        XCTAssertEqual(recorder.calls.get, [.process(c), .process(a), .reanalyze(rowID: 7)])
     }
 
     func testASecondReanalyzeOfAQueuedRowDoesNothing() async {
-        let recorder = JobRecorder()
-        let queue = jobQueue(recorder)
-        await queue.pause()
-        await queue.enqueue(.reanalyze(rowID: 7))
+        let recorder = JobRecorder(blocking: .process(c))
+        let queue = await queueBusyWithC(recorder)
+        let first = await queue.enqueue(.reanalyze(rowID: 7))
         await queue.enqueue(.reanalyze(rowID: 8))
-        await queue.enqueue(.reanalyze(rowID: 7))
+        let again = await queue.enqueue(.reanalyze(rowID: 7))
+        XCTAssertTrue(first)
+        XCTAssertTrue(again, "already waiting: it will run, so the press counts")
         let queued = await queue.queuedCount
-        XCTAssertEqual(queued, 2)
-        await queue.resume()
+        XCTAssertEqual(queued, 3)
+        recorder.release()
         await queue.waitUntilIdle()
-        XCTAssertEqual(recorder.calls.get, [.reanalyze(rowID: 7), .reanalyze(rowID: 8)])
+        XCTAssertEqual(recorder.calls.get, [.process(c), .reanalyze(rowID: 7), .reanalyze(rowID: 8)])
     }
 
     func testASecondReanalyzeOfARunningRowDoesNothing() async {
@@ -505,7 +513,8 @@ final class ProcessingQueueTests: XCTestCase {
         await queue.enqueue(.reanalyze(rowID: 7))
         await waitUntilBlocked(recorder)
         XCTAssertTrue(recorder.isBlocked)
-        await queue.enqueue(.reanalyze(rowID: 7), atFront: true)
+        let accepted = await queue.enqueue(.reanalyze(rowID: 7), atFront: true)
+        XCTAssertFalse(accepted, "ignored, and it says so (Analyze Again's tracker takes the press back, PR #45)")
         let queued = await queue.queuedCount
         XCTAssertEqual(queued, 1, "only the running job")
         recorder.release()
@@ -535,15 +544,14 @@ final class ProcessingQueueTests: XCTestCase {
     }
 
     func testFrontJobsKeepTheOrderTheyWereAskedIn() async {
-        let recorder = JobRecorder()
-        let queue = jobQueue(recorder)
-        await queue.pause()
+        let recorder = JobRecorder(blocking: .process(c))
+        let queue = await queueBusyWithC(recorder)
         await queue.enqueue(.process(a))
         await queue.enqueue(.reanalyze(rowID: 1), atFront: true)
         await queue.enqueue(.reanalyze(rowID: 2), atFront: true)
-        await queue.resume()
+        recorder.release()
         await queue.waitUntilIdle()
-        XCTAssertEqual(recorder.calls.get, [.reanalyze(rowID: 1), .reanalyze(rowID: 2), .process(a)])
+        XCTAssertEqual(recorder.calls.get, [.process(c), .reanalyze(rowID: 1), .reanalyze(rowID: 2), .process(a)])
     }
 
     // The user request of an Analyze Again job lives as long as the job (review 4 rule, as for Process Existing).
@@ -635,9 +643,9 @@ final class ProcessingQueueTests: XCTestCase {
         await queue.waitUntilIdle()
 
         await queue.pause()
-        await queue.enqueue(.reanalyze(rowID: 8), atFront: true)
+        await queue.enqueue(.process(b))
         let paused = await queue.jobStates
-        XCTAssertEqual(paused, [.reanalyze(rowID: 8): .held(.paused(until: nil))])
+        XCTAssertEqual(paused, [.process(b): .held(.paused(until: nil))])
         await queue.resume()
         await queue.waitUntilIdle()
     }
@@ -672,45 +680,152 @@ final class ProcessingQueueTests: XCTestCase {
     }
 
     func testAnAttemptThatFailsAfterAPauseShowsAsHeldNotRunning() async {
-        let recorder = JobRecorder(errors: [AnalyzerError.rateLimited(retryAfter: nil)], blocking: .reanalyze(rowID: 7))
+        let recorder = JobRecorder(errors: [AnalyzerError.rateLimited(retryAfter: nil)], blocking: .process(a))
         let queue = jobQueue(recorder)
-        await queue.enqueue(.reanalyze(rowID: 7), atFront: true)
+        await queue.enqueue(.process(a))
         await waitUntilBlocked(recorder)
         await queue.pause()
         recorder.release()
-        await waitForJobStates(queue) { $0[.reanalyze(rowID: 7)] != .running }
+        let job = QueueJob.process(a)
+        await waitForJobStates(queue) { $0[job] != .running }
         let states = await queue.jobStates
-        XCTAssertEqual(states, [.reanalyze(rowID: 7): .held(.paused(until: nil))],
+        XCTAssertEqual(states, [.process(a): .held(.paused(until: nil))],
                        "the attempt ended with a 429 while paused: the job waits at the gate, so it is held")
         await queue.resume()
         await queue.waitUntilIdle()
     }
 
     func testJobStateUpdatesStreamEachChange() async {
-        let recorder = JobRecorder(blocking: .reanalyze(rowID: 7))
+        let recorder = JobRecorder(blocking: .process(a))
         let queue = jobQueue(recorder)
         let updates = await queue.jobStateUpdates()
-        // Reads until the job is gone again, instead of polling `seen` and then cancelling the reader.
-        @Sendable func distinct(_ all: [[QueueJob: QueueJobState]]) -> [QueueJobState?] {
-            all.map { $0[.reanalyze(rowID: 7)] }.reduce(into: []) { seen, state in
-                if seen.last != state { seen.append(state) }
+        // The job's state over time, with repeats dropped.
+        let job = QueueJob.process(a)
+        let history: @Sendable ([[QueueJob: QueueJobState]]) -> [QueueJobState?] = { updates in
+            var seen: [QueueJobState?] = []
+            for states in updates where seen.last != states[job] {
+                seen.append(states[job])
             }
+            return seen
         }
+        // Reads until the job is gone again, instead of polling `seen` and then cancelling the reader.
         let watcher = Task { () -> [QueueJobState?] in
-            let all = await collectOrFail(updates, "the job state never went back to nil", until: { all in
-                let seen = distinct(all)
-                return seen.count > 1 && seen[seen.count - 1] == nil
-            }) ?? []
-            return distinct(all)
+            let updates = await collectOrFail(updates, "the job to come and go", until: { all in
+                history(all).count > 1 && all[all.count - 1][job] == nil
+            })
+            return history(updates ?? [])
         }
         await queue.pause()
-        await queue.enqueue(.reanalyze(rowID: 7), atFront: true)
+        await queue.enqueue(.process(a))
         await queue.resume()
         await waitUntilBlocked(recorder)
         recorder.release()
         await awaitOrFail("the queue never became idle") { await queue.waitUntilIdle() }
         let seen = await awaitOrFail("the job state never went back to nil") { await watcher.value } ?? []
         XCTAssertEqual(seen, [nil, .held(.paused(until: nil)), .queued, .running, nil])
+    }
+
+    // MARK: Pause drops Analyze Again jobs (wave 2 story 50; PR 48 final review)
+
+    /// The jobs the queue ended itself in the first update that reports any; starts reading at once.
+    private func endedJobs(_ queue: ProcessingQueue, file: StaticString = #filePath,
+                           line: UInt = #line) async -> Task<[QueueJob: QueueJobEnd], Never> {
+        let updates = await queue.jobUpdates()
+        return Task {
+            let seen = await collectOrFail(updates, "the queue never reported an ended job", file: file, line: line,
+                                           until: { !$0[$0.count - 1].ended.isEmpty })
+            return seen?.last?.ended ?? [:]
+        }
+    }
+
+    func testAPauseDropsWaitingReanalyzeJobsAndHoldsProcessJobs() async {
+        let recorder = JobRecorder(blocking: .process(c))
+        let queue = await queueBusyWithC(recorder)
+        await queue.enqueue(.reanalyze(rowID: 7), atFront: true, userRequest: request)
+        await queue.enqueue(.process(a))
+        let ended = await endedJobs(queue)
+        let until = Date(timeIntervalSince1970: 1_800_000_600)
+
+        await queue.pause(until: until)
+
+        let reported = await ended.value
+        XCTAssertEqual(reported, [.reanalyze(rowID: 7): .droppedByPause(until: until)])
+        // The fake clock's timed Pause may already be over (its sleep returns at once), so only who is still there.
+        let states = await queue.jobStates
+        XCTAssertEqual(Set(states.keys), [.process(c), .process(a)], "the new screenshot stays; the re-analysis is gone")
+        let carried = await queue.carriedRequestCount
+        XCTAssertEqual(carried, 0, "its request went with it")
+        recorder.release()
+        await queue.resume()
+        await queue.waitUntilIdle()
+        XCTAssertEqual(recorder.calls.get, [.process(c), .process(a)], "never sent after the Pause ended")
+    }
+
+    func testAReanalyzeAskedForWhilePausedEndsAtOnce() async {
+        let recorder = JobRecorder()
+        let queue = jobQueue(recorder)
+        await queue.pause()
+        let ended = await endedJobs(queue)
+
+        let accepted = await queue.enqueue(.reanalyze(rowID: 7), atFront: true, userRequest: request)
+
+        XCTAssertTrue(accepted, "taken, and reported as dropped (not an ignored press)")
+        let reported = await ended.value
+        XCTAssertEqual(reported, [.reanalyze(rowID: 7): .droppedByPause(until: nil)])
+        let queued = await queue.queuedCount
+        XCTAssertEqual(queued, 0)
+        await queue.resume()
+        await queue.waitUntilIdle()
+        XCTAssertEqual(recorder.calls.get, [])
+    }
+
+    /// The attempt being sent when the user pauses finishes (it can't be called back), and is not reported dropped.
+    func testAReanalyzeAttemptBeingSentFinishesWhenPaused() async {
+        let recorder = JobRecorder(blocking: .reanalyze(rowID: 7))
+        let queue = jobQueue(recorder)
+        await queue.enqueue(.reanalyze(rowID: 7), atFront: true)
+        await waitUntilBlocked(recorder)
+        let updates = await queue.jobUpdates()
+        let watcher = Task {
+            await collectOrFail(updates, "the job to end", until: { $0.count > 1 && $0[$0.count - 1].states.isEmpty })
+        }
+        await queue.pause()
+        recorder.release()
+        await queue.waitUntilIdle()
+        let seen = await watcher.value ?? []
+        XCTAssertTrue(seen.allSatisfy { $0.ended.isEmpty }, "it ended through its handler")
+        let succeeded = await queue.succeededCount
+        XCTAssertEqual(succeeded, 1)
+        await queue.resume()
+    }
+
+    func testAReanalyzeAttemptThatFailsAfterAPauseIsDroppedBeforeItsRetry() async {
+        let recorder = JobRecorder(errors: [AnalyzerError.rateLimited(retryAfter: nil)], blocking: .reanalyze(rowID: 7))
+        let queue = jobQueue(recorder)
+        await queue.enqueue(.reanalyze(rowID: 7), atFront: true)
+        await waitUntilBlocked(recorder)
+        let ended = await endedJobs(queue)
+        await queue.pause()
+        recorder.release()
+        let reported = await ended.value
+        XCTAssertEqual(reported, [.reanalyze(rowID: 7): .droppedByPause(until: nil)])
+        await queue.resume()
+        await queue.waitUntilIdle()
+        XCTAssertEqual(recorder.calls.get, [.reanalyze(rowID: 7)], "no retry after the Pause")
+    }
+
+    func testAReanalyzeJobHeldForAttentionIsDroppedWhenPaused() async {
+        let recorder = JobRecorder(errors: [AnalyzerError.unauthorized("HTTP 401")])
+        let queue = jobQueue(recorder)
+        await queue.enqueue(.reanalyze(rowID: 7), atFront: true)
+        _ = await waitForStatus(queue) { if case .error = $0 { return true } else { return false } }
+        let ended = await endedJobs(queue)
+        await queue.pause()
+        let reported = await ended.value
+        XCTAssertEqual(reported, [.reanalyze(rowID: 7): .droppedByPause(until: nil)], "at once, not after the Pause")
+        await queue.resume()
+        await queue.waitUntilIdle()
+        XCTAssertEqual(recorder.calls.get, [.reanalyze(rowID: 7)])
     }
 
     func testAFileOnlyQueueFailsAReanalyzeJobAtOnce() async {

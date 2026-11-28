@@ -32,7 +32,14 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
   see [architecture](architecture.md).
 - [subfolders-and-retitle](subfolders-and-retitle.md): wave 2 (subfolders, Edit name, Analyze Again): consent
   generalized as `UserUploadAuthorization`, CODING_STANDARDS #2 reworded; index migration 4 `title_source` with the
-  note backfill, `rename(_:to:asSuggestedTitle:)` (2026-11-28).
+  note backfill, `rename(_:to:asSuggestedTitle:)` (2026-11-28); ticket 05 Sort Existing: plan and run, Stop, one undo
+  batch per sort with the menu's "Undo Sort", Undo All measured (25 s → 0.3 s with a one-read batch undo) (2026-11-28);
+  ticket 09 Analyze Again asks first: the in-panel consent card, Allow through Settings' grant path only when nothing
+  changed since the press, "The destination changed" otherwise, keys and Esc order (2026-11-28); ticket 10
+  integration: main merged (auto-update), all 65 spec stories against the code, design §12 departures as implemented,
+  snapshots checked, real-Mac checks in one list, not run (Parag: release 0.3.0, feedback instead) (2026-11-28); PR 48 final review:
+  Pause refuses and drops Analyze Again, no menu Undo mid-sort, `place` reverts an unrecorded move, rule Off keeps
+  subfolders, Sort Existing skips a watched folder inside the organized folder (2026-11-28).
 - [shortcuts-spotlight](shortcuts-spotlight.md): wave 3 (Shortcuts actions, Spotlight): Parag's D1 = macOS 15
   and D2 = rely on macOS Spotlight (no Core Spotlight), `[IntentFile]` not `FileEntity`, the privacy rules (on the
   Mac, no `UploadConsent`, counts and timings only in logs); ticket 02's core `FindScreenshotsRequest`, the

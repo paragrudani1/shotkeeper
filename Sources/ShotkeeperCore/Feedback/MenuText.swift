@@ -84,9 +84,11 @@ public enum MenuText {
     ///     are skipped (`SkipReason.awaitingConsent`).
     ///   - readingTextLeft: rows left in a "Read Text in Existing Screenshots…" run (`ReadExistingTextProgress.left`),
     ///     nil when none runs. Shown instead of "Idle" only: processing, Pause, offline and problems keep their line.
+    ///   - sortingLeft: files left in a "Sort Existing Screenshots…" run (`SortProgress.left`), nil when none runs.
+    ///     Shown instead of "Idle" only, like `readingTextLeft`, and before it: it is the run the user just started.
     public static func status(queue: QueueStatus, watchedFolderName: String?, indexedCount: Int?, failure: String? = nil,
                               notWatchingReason: String? = nil, skippingForConsent: Bool = false,
-                              readingTextLeft: Int? = nil,
+                              readingTextLeft: Int? = nil, sortingLeft: Int? = nil,
                               now: Date, time: TimeLabel = TimeLabel()) -> MenuStatusSummary {
         let headline = watchedFolderName.map { "Watching \($0)" } ?? "Watching for screenshots"
         if let failure { return MenuStatusSummary(dot: .red, headline: "Not working", detail: failure) }
@@ -98,6 +100,9 @@ public enum MenuText {
         }
         switch queue {
         case .idle:
+            if let sortingLeft {
+                return MenuStatusSummary(dot: .green, headline: headline, detail: SortText.status(left: sortingLeft))
+            }
             if let readingTextLeft {
                 return MenuStatusSummary(dot: .green, headline: headline, detail: readingText(left: readingTextLeft))
             }
@@ -126,10 +131,26 @@ public enum MenuText {
     }
 
     /// "Undo: Tweet semiconductor flashcards" for the latest undoable rename, or "Undo" (shown disabled) when
-    /// there is nothing to undo.
+    /// there is nothing to undo. A move-only record (same name, other folder: a sort move, or a move with the name
+    /// kept) reads "Undo Move: Invoice from Acme", so the label doesn't suggest a rename that never happened (wave 2
+    /// design §8). A record that renamed, or renamed and moved, keeps "Undo:".
     public static func undoItem(for record: UndoRecord?) -> String {
         guard let record else { return "Undo" }
-        return "Undo: \(URL(fileURLWithPath: record.to).deletingPathExtension().lastPathComponent)"
+        let from = URL(fileURLWithPath: record.from)
+        let to = URL(fileURLWithPath: record.to)
+        let title = to.deletingPathExtension().lastPathComponent
+        let moveOnly = from.lastPathComponent == to.lastPathComponent
+            && from.deletingLastPathComponent().path != to.deletingLastPathComponent().path
+        return moveOnly ? "Undo Move: \(title)" : "Undo: \(title)"
+    }
+
+    /// The menu's Undo for what ⌘Z takes back: a sort run as a whole, "Undo Sort: 180 screenshots" (the clean-up
+    /// design's "Undo <action>: <object>" grammar), else the single record's label.
+    public static func undoItem(action: UndoAction?) -> String {
+        guard let action else { return "Undo" }
+        // `isBatch` means a sort run only until wave 4 adds an undo record kind (its trash batches need their own words).
+        if action.isBatch { return "Undo Sort: \(screenshots(action.records.count))" }
+        return undoItem(for: action.records.last)
     }
 
     // MARK: Read Text in Existing Screenshots (design §5)
@@ -160,7 +181,7 @@ public enum MenuText {
 
     /// The menu's last message when a run ends; nil while it runs. Design §5 gives the first three; "The text in 2
     /// screenshots could not be read." (nothing read, some failed), "Finished reading text." (every row left the run
-    /// before it was read: the user asked for it in search, or it was analysed again) and the singular forms are
+    /// before it was read: the user asked for it in search, or it was analyzed again) and the singular forms are
     /// added here.
     public static func readExistingTextResult(_ progress: ReadExistingTextProgress) -> String? {
         switch progress.phase {

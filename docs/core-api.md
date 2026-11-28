@@ -33,13 +33,15 @@ let queue = ProcessingQueue(
         switch job {                               // dispatch on the kind
         case .process(let url):
             _ = try await processor.process(url, userRequest: requests.authorization(for: request))
-        case .reanalyze:                           // Analyze Again: wired by wave 2 ticket 08
-            break
+        case .reanalyze(let id):                   // Analyze Again (wave 2 ticket 08)
+            let report = try await processor.reanalyzeWithReport(rowID: id, request: requests.authorization(for: request))
+            tracker.finished(id); search.finishAnalyzeAgain(rowID: id, .finished(report))  // on the main actor
         } })
 // Process Existing: queue.enqueue(.process(url), userRequest: requests.request(for: target, madeIn: generationAtClick))
-// Analyze Again:    queue.enqueue(.reanalyze(rowID: id), atFront: true, userRequest: …)
+// Analyze Again:    requests.request(forSelectedIn: settingsAtClick, madeIn: requests.generation)  // nil: not allowed
+//                   queue.enqueue(.reanalyze(rowID: id), atFront: true, userRequest: thatRequest)
 for await status in await queue.statusUpdates() { menuBar.show(status) }
-for await states in await queue.jobStateUpdates() { search.show(states[.reanalyze(rowID: id)]) }
+for await update in await queue.jobUpdates() { ended = tracker.update(update); search.setAnalyzeAgainJobs(tracker.jobs) }
 ```
 For the toast, the handler calls `processor.processWithReport(url)` and feeds a `ScreenshotEvent` to a `ToastBatcher`
 on the main actor; on a thrown error it sends `.failed(originalURL:problem:)` when `UserFacingError.shouldNotify(error)`,
@@ -51,11 +53,14 @@ At launch, re-enqueue `index.entries(withStatus: .pending)` and `.failed` if you
 | Part | File | Owns |
 |---|---|---|
 | `FolderCapture` (`coordinator.capture`) | `App/Shotkeeper/Coordinator/FolderCapture.swift` | Folder watcher, `ScreenshotDetector`, re-queue of `pending` rows, Process Existing (a `UserUploadRequest` from `coordinator.userUploadRequests`). |
-| `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast()`, `undo(ids:)`, `rename(_:to:)` through `ScreenshotProcessor`. |
+| `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast()` (the menu's Undo: `undoLastAction()`, a whole sort or one record), `undo(ids:)`, `rename(_:to:)` through `ScreenshotProcessor`. `FileActions+Retitle.swift` (wave 2 tickets 07, 08): `renameFromSearch(rowID:to:)` (Edit name) and `useSuggestedName(rowID:title:)` (Use This Name), both `ScreenshotProcessor.rename(rowID:to:asSuggestedTitle:)` off the main actor, then the menu's Undo; `useSuggestedName(_ toast:)` for the hidden-panel toast; `analyzeAgain(rowID:) -> String?` (issues `UserUploadRequests.request(forSelectedIn:madeIn:)` only when ready and allowed now, enqueues `.reanalyze` at the front; nil = queued, else the reason; an enqueue the queue ignored is taken back; also called after the consent card's Allow granted through `AppCoordinator.allowUploads`, ticket 09), through `AnalyzeAgainHost` (the coordinator); `undoFromSearch(recordID:) -> URL` (the not-saved line's Undo). |
+| `SortExistingRun` (`coordinator.fileActions.sorting`) | `App/Shotkeeper/Coordinator/FileActions+Subfolders.swift` | "Sort Existing Screenshots…" (observable): `count(settings:folderName:)` (plan off the main actor, `showsSpinner` after 0.3 s, then `question` for the sheet alert), `start(_:)` (sort off the main actor, `phase`/`progress`, then the toast and last message), `stop()` (cancels the task; "Stop" and "Stop Sorting"). |
 | `ExistingTextReading` (`coordinator.existingText`) | `App/Shotkeeper/Coordinator/ExistingTextReading.swift` | "Read Text in Existing Screenshots…" / "Stop Reading Text" over core `ReadExistingText`: `progress`, `countToRead`, `start()`, `stop()` (hands the put-back ids to `onRowsPutBack`, wired to the search panel), `resume()` (in `startServices()`, before the runner starts). |
 | `textRunner` (private) | `App/Shotkeeper/Coordinator/AppCoordinator.swift` | `TextRecognitionRunner` with `VisionTextRecognizer`: `start()` in `startServices()`, `stop()` in `stopServices()`; `readTextNow(id:)` (ticket 07) calls `readNow(id:)` for the search panel. |
+| `UpdateChecks` (`coordinator.updates`) | `App/Shotkeeper/Coordinator/UpdateChecks.swift` | "Check for Updates…" (auto-update): `start()` from `startServices()`, `canCheckForUpdates` (the menu row's enabled state), `checkForUpdates()`. The only file that imports Sparkle (lint `sparkle-import`); manual checks only. |
 | Test Connection | `App/Shotkeeper/Coordinator/ConnectionTest.swift` | `testConnection(settings:secrets:)` (generated image only). |
-| `SearchResultActions` | `App/Shotkeeper/Platform/SearchResultActions.swift` | Open / Copy Image / Reveal / Copy Text on a search result; `clickCopyTextBadge()`; `readText` (wired to `readTextNow(id:)`; ⇧⌘C on a queued row calls it too); `readsCancelled(_:)` (rows Stop put back drop their waiting copy). `WorkspaceActions`: the `NSWorkspace`/pasteboard calls. |
+| `SearchResultActions` | `App/Shotkeeper/Platform/SearchResultActions.swift` | Open / Copy Image / Reveal / Copy Text on a search result; `clickCopyTextBadge()`; Edit name: `editName()`, `saveName()`, `cancelName()`, `rename` (wired to `renameFromSearch(rowID:to:)`); Analyze Again: `analyzeAgain() -> AnalyzeAgainPress`, `analyzeAgainJobsChanged(_:)`, `analyzeAgainFinished(rowID:_:)`, `statusLineButton(_:)` (Use This Name through `renameToSuggestion`, Fix Settings… through `fixSettings`), wired to `analyzeAgainAvailability` / `enqueueAnalyzeAgain`; the consent card (ticket 09): `allowConsent()` (core's check against the availability now, then `grantConsent`, wired to Settings' `AppCoordinator.allowUploads`, then `enqueueAnalyzeAgain`) and `cancelConsent()`; `SearchPanelController` routes every key to the card while it is open (`SearchWindowState.consentCardKey`), and `SearchConsentCardView.swift` draws it over the dimmed preview; `readText` (wired to `readTextNow(id:)`; ⇧⌘C on a queued row calls it too); `readsCancelled(_:)` (rows Stop put back drop their waiting copy). `WorkspaceActions`: the `NSWorkspace`/pasteboard calls. |
+| Wave 2 views | `App/Shotkeeper/UI/SearchTitleViews.swift`, `UI/SettingsSubfolderSection.swift` | The search preview's title row, name editor, status line and icon buttons (Edit name, Analyze Again; `SearchView.swift` only hosts them); Settings › General's subfolder picker, example, note and Sort Existing row (`SubfolderSettingsText`, `SortExistingRun`). |
 Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and pause/hold state are kept). Do not rebuild the queue for it.
 
 ## Types by folder
@@ -73,7 +78,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     organized folder itself; `existing(parent)` lists the folder names already below `parent`, reused by `SourceKey`,
     first alphabetically; type folders in any letter case). `typeFolderName(_:)` (Tweets … Other), `unknownSources`
     (the non-answer list), `folderName(forSource:)` (the safe folder name, nil = unknown), `usesSource`.
-  - `UndoLog`: `append(from:to:)`, `records()`, `undo(id:)`, `undoLast()`. Errors: `UndoError`
+  - `UndoLog`: `append(from:to:at:batch:)`, `records()`, `undo(id:)`, `undo(ids:at:)` (several, reading the log once;
+    keeps going, returns `BatchUndo` with restored, failed and a best-effort `logError`; throws only before anything moved), `undoLast()`. `UndoRecord.batch`: shared by one sort run (optional in
+    the JSONL; old lines have none). Errors: `UndoError`
     (`.originalPathOccupied`, `.fileNotAtDestination`, …). Prefer `ScreenshotProcessor.undoLast()`, which also fixes the index.
   - `FinderMetadata`: attribute names, `tagsPayload`, `commentPayload`, `decode*`, `mergedTags`, `apply(tags:comment:to:using:)`.
     Note: Finder's Get Info shows comments from `.DS_Store`, so an xattr-only comment may not appear there; Spotlight indexes it.
@@ -108,7 +115,16 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     leaves the run, so Stop leaves it); true when the row is `pending` now (also when it already was).
     `recordTitle(path:title:source:note:)`: a manual rename's title, `title_source` and note in one UPDATE (a nil note
     leaves the note; otherwise appended as "; <note>"). Edit name passes `.user` and "renamed by the user", Use This
-    Name the model's title, `.model` and nil.
+    Name the model's title, `.model` and nil. `recordRename(from:to:title:source:note:)` (ticket 08): the same plus the
+    new path in ONE transaction (a stale row at the new path is replaced, as `updatePath` does), so a search never
+    sees the new path with the old title; one `.updated`.
+    `saveAnalyzedAgain(_:ifUnchangedSince:) -> Bool` (ticket 08): Analyze Again's conditional write. Writes the
+    analysis columns (`analyzedAgainColumns`; `text_status = pending` and a cleared `text_status_before_run` only when
+    the hash changed) and the path, in one transaction, only if the row still has the path, hash, title,
+    `title_source` and `restored_by_undo` it was read with and is `done`. Never writes recognized text, the mark or the
+    restored flag.
+    `updatePath(id:from:to:) -> Bool` (review of PR #45): `updatePath` for that row only, only while it still has
+    `from`, in one transaction (Analyze Again's row following its own move after a conflict).
     `pendingTextRow(id:)`: the row while it is `pending`, else nil.
     Search matches recognized text too (AND over all FTS columns) at the lowest weight: `ScreenshotIndex.ftsColumns`
     holds the FTS columns and their bm25 weights (title 10, tags 6, description 3, key_text 1, source 2,
@@ -163,9 +179,13 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `recognizedBy` (e.g. `vision-r3-accurate-h1/96-lc0`). `current` is the measured `.accurate`, 1/32, language
     correction off (`vision-r3-accurate-h1/32-lc0`; `docs/research/vision-ocr-settings.md`).
 - **Queue/**
-  - `ProcessingQueue` (actor): `enqueue(_:atFront:userRequest:)`, `pause(until:)`, `resume()`, `setRequestsPerMinute(_:)`,
-    `statusUpdates()`, `status`, `jobStateUpdates()`, `jobStates`, `waitUntilIdle()`, `succeededCount`, `failedCount`,
-    `lastFailure` (`.process` jobs only).
+  - `ProcessingQueue` (actor): `enqueue(_:atFront:userRequest:) -> Bool` (discardable; false when the same job is
+    running, so the call was ignored), `pause(until:)`, `resume()`, `setRequestsPerMinute(_:)`,
+    `statusUpdates()`, `status`, `jobStateUpdates()`, `jobStates`, `jobUpdates()` (`QueueJobUpdate`: the states plus
+    the jobs the queue ended itself, `QueueJobEnd`), `waitUntilIdle()`, `succeededCount`, `failedCount`,
+    `lastFailure` (`.process` jobs only). A Pause holds `.process` jobs but drops `.reanalyze` jobs
+    (`.droppedByPause(until:)`, wave 2 story 50): waiting ones at once, one asked for while paused at once (`enqueue`
+    returns true), a running one before its next attempt (an attempt being sent finishes) (2026-11-28, PR 48 review).
   - `QueueJob`: `.process(URL)` or `.reanalyze(rowID:)`. A job equal to one queued or running (same kind and key) is
     ignored; `.process(a)` and `.reanalyze` of the row at `a` are different jobs. `atFront: true` places it after
     earlier front jobs and before every other waiting job; it never pre-empts a running job and still takes a
@@ -190,12 +210,17 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       `SourceFacet.displayName`, else the screenshot's own spelling); `place(_:stem:into:notes:)` makes the subfolder
       one level at a time (never through a link, never outside the organized folder), organizes, and writes the undo
       record. A subfolder it can't make or use → the organized folder itself, note "subfolder not created (…)" /
-      "subfolder not used (…)"; if that fails too, the file keeps its name and place.
+      "subfolder not used (…)"; if that fails too, the file keeps its name and place. An undo record it can't write
+      moves the file back (`Placement.failed`, note "kept name: undo record not written (…)"); only when that fails
+      too does the file stay where it went, noted "undo record not written (…)" (2026-11-28, PR 48 review).
     - `rename(_:to:asSuggestedTitle:) -> ManualRenameResult` (toast and search window "Edit name"): `FilenameSanitizer` +
       original extension + `FileOrganizer` collisions ("Name 2.png"), undo record, index path and title, marked
       `titleSource = .user`. `asSuggestedTitle: true` (default false) is "Use This Name": the title becomes the given
       model title, marked `.model` (the only path that clears the user's mark), also when the name is unchanged.
-      Throws `ManualRenameError.unusableName`, `FileOrganizerError`.
+      Throws `ManualRenameError.unusableName`, `FileOrganizerError`. `ManualRenameResult.takenStem` (wave 2 ticket 07)
+      is the cleaned name asked for when another file had it and the file got "Name 2"; nil otherwise. The index
+      write is one `recordRename` (ticket 08). `rename(rowID:to:asSuggestedTitle:)` (ticket 08): the same at the path
+      the index has for the row now (the search window; no row → `FileOrganizerError.sourceMissing`).
     - `process` writes `titleSource = .model` on every row it builds, so a path whose content changed starts again as
       the model's.
     - `reanalyze(rowID:request:) -> ReanalysisOutcome` (Analyze Again, `ScreenshotProcessor+Reanalyze.swift`): the
@@ -204,29 +229,58 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       counts). `.refused(.missing | .notDone(status) | .excluded(rule) | .paused(until:))` and
       `.skipped(.awaitingConsent)` write nothing (`.missing`/`.notDone` can also come after the send). `.updated(finalURL:renamed:moved:titleKept:suggestedTitle:)`: analysis applied to the row (still
       `done`, note gains "analyzed again", `textStatus = .pending` only when the content hash changed), today's
-      rename and move rules, undo record, Finder, `updatePath`, `save`. `TitleKeptReason`: `.restoredByUndo` (index
+      rename and move rules, undo record, Finder, then one conditional `saveAnalyzedAgain` (a sort, Undo, Edit name,
+      Use This Name or `process` that changed the row meanwhile makes the step run again on the row as it is now, once;
+      a text read or a Stop of "Read Text in Existing Screenshots…" is never written over). A second conflict gives
+      `.notSaved(movedTo:renamed:moved:)`: nothing of the analysis written; `movedTo` (with the report's
+      `undoRecordID`) when this run renamed or moved the file and it is still there, else nil. `TitleKeptReason`: `.restoredByUndo` (index
       only, checked first), `.yourName` (with `suggestedTitle`, not stored; pass it to
       `rename(_:to:asSuggestedTitle: true)`), `.renameOff`, `.lowConfidence`, `.unusable`, `.renameFailed`. The kept
       reasons other than `.renameOff` keep the row's old title. `titleKept == nil && !renamed` = "the title is the
       same as before". `request:` is `UserUploadRequests.authorization(for:)` of the job's request. A throw from
       fingerprinting, preparing or analyzing leaves the row untouched (not saved as `failed`).
+      `reanalyzeWithReport(rowID:request:) -> ReanalysisReport` (ticket 08): the outcome plus `before` (the row as it
+      was: the panel's turn-over, the toast's "was:") and `undoRecordID` (the toast's Undo).
     - `process` and `reanalyze` share `consentedJob` (THE `decide` call, on the snapshot read once) and `send` (the
       one `.analyze(`), `destination(for:settings:)` (the move rule with the subfolder rule), `place` (organize +
       undo record; `Placement.failed` when the file kept its name and place) and `writeFinderMetadata`. So Analyze
       Again sorts into today's type or source folder, and a file already in the right subfolder stays (no undo record).
-    - `undo(ids:) -> UndoBatchResult` (Undo / Undo All; newest first, keeps going), `lastUndoable()` (menu "Undo: <title>").
+      With the subfolder rule Off, Analyze Again leaves a file that is inside the organized folder in its folder
+      (`reanalysisDestination`: renamed in place, never moved out of a subfolder).
+    - `undo(ids:) -> UndoBatchResult` (Undo / Undo All; newest first, keeps going, one log read; every restored file
+      gets its index update, a log write problem is `logProblem`), `lastUndoable()`.
+      `lastUndoAction() -> UndoAction?` and `undoLastAction()` (`ScreenshotProcessor+Sort.swift`): the menu's Undo, the
+      newest record or, when it has a `batch`, every undoable record of that sort run.
+    - Sort Existing (`ScreenshotProcessor+Sort.swift`): `sortPlan(settings:watchedFolder:) -> SortPlan` (`moves` with
+      row id, path and rule folder; `inPlace`; `missing`; empty for rule Off or moving off) over `done`, not restored
+      rows inside the organized folder, from stored type and source; rows inside a watched folder that lies inside the
+      organized folder are not candidates; `sort(_:progress:) async -> SortReport` (`movedPaths`,
+      `undoRecordIDs`, `skipped`, `failures` with readable reasons and where the file is, `stopped`, `left`): names kept, one undo record per
+      move in one batch, `updatePath`; a file not at its planned path (or restored meanwhile) is skipped; an undo record
+      that can't be written moves the file back and fails it; cancelling the task stops between files. Never analyzes.
     - Undo flags the file in the index (`restoredByUndo`); `process` then returns `.skipped(.restoredByUndo)` for it forever,
       also after a restart and after the file changed.
 - **Feedback/** (UI wording and rules for the toast and the menu; the app only renders)
   - `ToastBatcher`: `beginRun(_:)` (Process existing), `record(_ event: ScreenshotEvent, at:) -> ToastContent?`. One summary
     for > 3 counted files within 10 s or for a run; counts renamed/moved and excluded files.
   - `ToastContent`: `.renamed(RenamedToast)`, `.restored(RestoredToast)`, `.batch(BatchToast)`, `.error(ErrorToast)`, each
-    with its label/title/subline/button text. `RenamedToast.sortedInto` gives the label "Sorted into Chats › Slack"
+    with its label/title/subline/button text; `announcement` (VoiceOver: "Moved back", a finished sort's title).
+    `RestoredToast(restored:failedCount:)` says "Moved back" for records of one sort batch (`fromSort`) or when no undone record changed a name.
+    `ToastContent.showsWhenRenameToastsAreOff`: errors, a sort's toasts and Analyze Again's show even with rename toasts off.
+    `ToastContent.analyzedAgain(rowID:_:time:now:)` (ticket 08, design §7): `RenamedToast.analyzedAgain`
+    (`AnalyzedAgainToast`: `movedInto`, `kept`, `suggestedTitle`, `notSaved` ("Analysis not saved" with Undo);
+    `canEditName`, `useSuggestedNameTitle`) or an `ErrorToast` `.analyzeAgain` / `.notAnalyzed` /
+    `.analyzeAgainDropped` / `.notSaved`. `BatchToast.kind`
+    `.renamed` / `.sorted` ("Sorted 180 screenshots", `failedCount`, `stoppedLeft`, `undoHelp`). `RenamedToast.sortedInto` gives the label "Sorted into Chats › Slack"
     (else "Renamed" / "Moved") and `accessibilityLabel` ("Renamed and sorted into Receipts: <name>."). `ToastCountdown`: 4 s, `pause(at:)`/`resume(at:)`, `fraction(at:)`.
   - `RecentItems.make(from:)` (last 5 `done`, newest first) → `RecentItem` with `accessibilityLabel(now:time:)`.
   - `TimeLabel(calendar:locale:)`: `short` ("4:24 PM", "Yesterday", "Mon", "Nov 14"), `spoken` ("today 4:24 PM"), `timeOrDateTime`.
-  - `MenuText`: `status(queue:watchedFolderName:indexedCount:failure:notWatchingReason:skippingForConsent:readingTextLeft:now:time:)
-    -> MenuStatusSummary` (`StatusDot` + two lines), `download(fraction:totalGB:)`, `undoItem(for:)`, `screenshots(_:)`.
+  - `MenuText`: `status(queue:watchedFolderName:indexedCount:failure:notWatchingReason:skippingForConsent:readingTextLeft:sortingLeft:now:time:)
+    -> MenuStatusSummary` (`StatusDot` + two lines), `download(fraction:totalGB:)`, `undoItem(for:)` ("Undo Move:" for a
+    move-only record), `undoItem(action:)` ("Undo Sort: 180 screenshots"), `screenshots(_:)`.
+  - `SortText`: `alert(for:folderName:) -> SortAlert` (the question with counts, or one of three "Nothing to sort"),
+    `progress(_:)`, `status(left:)`, `toast(for:)` (nil when nothing moved; error toast when every try failed),
+    `result(_:)` (menu last message), `button`, `counting`, `stopButton`, `stopItem`.
     Read existing: `readExistingTextItem`, `stopReadingTextItem`, `readExistingTextConfirm(count:)`,
     `readingText(left:)`, `readExistingTextResult(_:)`.
   - `ExpiringMessage`: menu message that expires after 30 s or on `clearAfterSuccess()`.
@@ -267,11 +321,54 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     each refresh `resolveWaitingTextCopy(pasteboardChangeCount:) -> LateTextCopy?` (`.waiting`, `.dropped`,
     `.perform(outcome)`); `cancelWaitingTextCopy(id:)` drops a copy waiting for row `id` when its read will not happen
     (the request threw, or the runner did not queue the row); a copy waiting for another row is kept. `SearchKeyMap`: ⇧⌘C (`.copyText`, trigger `.shiftCommand("c")`).
+  - Edit name (wave 2 ticket 07, 2026-11-28, `Search/NameEditor.swift`): `SearchWindowState.nameEditor:
+    NameEditorState?` (`rowID`, `text`, `problem`, `isSaving`), `editingText`, `isEditingName`,
+    `beginEditing()` (false without a selection or with a picker open), `setEditingText(_:)`, `cancelEdit()`,
+    `commitEdit() -> NameEditCommit?`, `finishEdit(_:renamed:)` / `finishEdit(_:failed:) -> NameEditFeedback`
+    (`.renamed(announcement:)`, `.unchanged`, `.editorStays(message:)`, `.fileMissing`). `escape()` returns
+    `.cancelledEdit` first. Hide, a search, a chip, a filter, a tag, a batch, a picker or a selection change cancels.
+    `apply(_:for:)` keeps the selection by row id; a renamed row that no longer matches gives its place to the next
+    row (status line + `takeAnnouncement()`). Status line: `statusLines` by row id, `statusLine` for the selection,
+    `SearchStatusLine` (`symbol`, `tone`, `lead`, `detail`, `button`, `clearsWhenLeft`, `struckTitle`,
+    `detailOnOwnLine`, `showsSpinner`, `text`; factories per state; `SearchStatusLineAction` `.useSuggestedName(title)`,
+    `.fixSettings`, `.undo(recordID)`). Row indicator: `activity(for:) -> SearchRowActivity?` (`.renaming`,
+    `.waitingToAnalyze(held:)`, `.analyzing`), `rowAccessibilityLabel(_:now:)`.
+  - Analyze Again (wave 2 tickets 08–09, `Search/AnalyzeAgain.swift`):
+    `AnalyzeAgainAvailability(settings:readiness:generation:queueStatus:now:)` (UI only: `.paused(until:)` first, from
+    the queue's status or the settings' pause window (a press shows "Not analyzed: Shotkeeper is paused…"; Allow on an
+    open card grants nothing), `.available(AnalyzeAgainDestination)`,
+    `.asksFirst(AnalyzeAgainConsent)` (set up, not allowed: Settings' `ConsentRequest` and the
+    `UserUploadRequests.generation` at the press), `.unavailable(reason:)` (not set up), `.endpointUnidentified`,
+    `.noIndex(reason:)`) in `SearchWindowState.analyzeAgainAvailability`; `analyzeAgainButton` (enabled,
+    `looksDisabled`, `isPressed` while its card is open, tooltip, VoiceOver hint); `pressAnalyzeAgain() ->
+    AnalyzeAgainPress` (`.noSelection`, `.alreadyQueued`, `.unavailable(announcement:)` with the "needs a model" or
+    "is off" line, `.askConsent(AnalyzeAgainConsentCard)`, `.enqueue(rowID:announcement:)`);
+    `analyzeAgainNotQueued(rowID:reason:)`. The consent card (ticket 09): `consentCard` (`title` = the prompt plus a
+    period, `message`, `announcement`), `allowConsent(current:) -> AnalyzeAgainConsentAllow` (`.grant(rowID:request:
+    announcement:)` only when `current` is still the captured question and generation, else `.dropped` with "The
+    destination changed. Analyze again."; `.none` with no card), `cancelConsent()`, `analyzeAgainDropped(rowID:)`,
+    `consentCardKey(_:keyCode:fieldHasFocus:) -> ConsentCardKey` (↩ allow, Esc cancel, Tab and a focused button's
+    Space pass through, the rest ignored); `escape()` closes the card first (`.cancelledConsent`), and a selection
+    change, `windowHidden()` or a failed search close it as Cancel. While the card is open nothing behind it acts:
+    `beginEditing()`, the picker toggles, `useSuggestedName(_:)`, `undoFromStatusLine(_:)` and
+    `fixSettingsFromStatusLine` say no. A typed custom endpoint URL without an identity is `.endpointUnidentified`
+    even though the gate reads `.notConfigured` for it;
+    `setAnalyzeAgainJobs(_:) -> String?` (queue states: "Waiting to analyze…", "Analyzing…", held, and the selected
+    row's announcement); `finishAnalyzeAgain(rowID:_: AnalyzeAgainResult) -> AnalyzeAgainFeedback` (the outcome's
+    line, the turn-over, the announcement); `isAnalyzing(_:)`. Use This Name's own route:
+    `useSuggestedName(_:) -> SuggestedNameCommit?`, `finishUseSuggestedName(_:renamed:)` / `(_:failed:)`. The
+    not-saved line's Undo: `undoFromStatusLine(_:) -> AnalyzeAgainUndo?`, `finishUndoFromStatusLine(_:restoredTo:)` /
+    `(_:failed:)`.
+    `AnalyzeAgainTracker` (the coordinator's): `enqueued`, `notEnqueued` (the queue ignored it), `attemptFailed`, `finished`, `update(_ states:) -> [rowID:
+    problem]` (a job that left the queue without a result failed with its last attempt's problem), `update(_:
+    QueueJobUpdate) -> [rowID: AnalyzeAgainResult]` (also a job a Pause dropped: `.refused(.paused)`, not a failure). Folder line: `organizedFolder`,
+    `SearchResultItem.metadata(time:organizedFolder:)` (`SearchMetadataRow.help`, `accessibilityLabel`).
+    `SearchKeyMap`: ⌘E (`.editName`), ⇧⌘E (`.analyzeAgain`, ticket 08).
   - `SearchKeyMap` (added 2026-11-28): the search window's key table. `bindings` (`SearchKeyBinding`: a `SearchKeyTrigger`
-    `.plain(keyCode:)`, `.command(Character)` or `.shiftCommand(Character)` (⇧⌘ plus a letter; only ⇧⌘C is bound) → a
+    `.plain(keyCode:)`, `.command(Character)` or `.shiftCommand(Character)` (⇧⌘ plus a letter; ⇧⌘C and ⇧⌘E are bound) → a
     `SearchKey`: up, down, open, close, space, copyImage, reveal, quickLook, `chip(_)`, dateFilter (⌘D), sourceFilter
-    (⌘S), deleteBackward, copyText (⇧⌘C)), `plain(keyCode:modifiers:)` (no ⌘⌥⌃⇧), `command(keyCode:modifiers:characters:)` (typed ASCII
-    letter/digit, else the ANSI physical key via `physicalCharacter(_:)`), `commandShortcutText(for:)` ("⌘C"),
+    (⌘S), deleteBackward, copyText (⇧⌘C), editName (⌘E), analyzeAgain (⇧⌘E)), `plain(keyCode:modifiers:)` (no ⌘⌥⌃⇧), `command(keyCode:modifiers:characters:)` (typed ASCII
+    letter/digit, else the ANSI physical key via `physicalCharacter(_:)`; with ⇧ only a non-ASCII character falls back, so Dvorak ⇧⌘. does nothing), `commandShortcutText(for:)` ("⌘C"),
     `shortcutHint(for:)` (" (⌘D)", the tooltip ending, built from `bindings`),
     `reservedCommandCharacters` (A V X Z H M Q stay free). `SearchKeyMapTests` fail when two actions share a key. The app
     only translates `NSEvent`s (`SearchPanel.swift`) and performs the action (`SearchPanelController.handle`).
@@ -310,7 +407,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     dates (`effectiveCaptureTime(of:timeZone:)`) before and after preparing it and uses the earlier. `ScreenshotProcessor` is its
     only file-level caller: on the `AnalyzerSnapshot` read once after preparing the image, right before `analyze`.
     `UserUploadRequests` issues generation-stamped `UserUploadRequest`s and `invalidateAll()`s them on a
-    backend/endpoint/grant change; `ProcessingQueue.enqueue(_:atFront:userRequest:)` carries one with its job (either kind) for every
+    backend/endpoint/grant change; `request(forSelectedIn:madeIn:)` (Analyze Again) issues one only when the selected
+    destination is allowed at the click (local, or `grant(for:in:)` finds a grant; when it isn't, the panel asks first and Allow grants through `BackendGate.granting` before a request is issued with the new generation); `ProcessingQueue.enqueue(_:atFront:userRequest:)` carries one with its job (either kind) for every
     attempt (retries, holds) and drops it when the job ends; a running job does not take on a later request. `UploadConsent.grant(for:in:)` is the shared matching rule.
   - `BackendGate.readiness(settings:hasClairicToken:) -> BackendReadiness` (`.ready`, `.needsConsent`,
     `.notConfigured(reason)`): what the UI shows and offers (the analyzer factory's hold, `mayWatch` for the folder

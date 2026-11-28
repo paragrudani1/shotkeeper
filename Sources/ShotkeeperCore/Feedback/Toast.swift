@@ -20,23 +20,35 @@ public struct RenamedToast: Equatable, Sendable {
     public var renamed: Bool
     /// The subfolder of the organized folder it was sorted into (`["Chats", "Slack"]`); empty when none was used.
     public var sortedInto: [String]
+    /// Set when this reports Analyze Again that finished while the search panel was hidden (wave 2 design §7).
+    public var analyzedAgain: AnalyzedAgainToast?
 
     public init(originalURL: URL, currentURL: URL, undoRecordIDs: [UUID], renamed: Bool = true,
-                sortedInto: [String] = []) {
+                sortedInto: [String] = [], analyzedAgain: AnalyzedAgainToast? = nil) {
         self.originalURL = originalURL
         self.currentURL = currentURL
         self.undoRecordIDs = undoRecordIDs
         self.renamed = renamed
         self.sortedInto = sortedInto
+        self.analyzedAgain = analyzedAgain
     }
 
     /// "Sorted into Chats › Slack" when a subfolder was used (design §7: the label carries the place; the view
-    /// truncates it in the middle), else "Renamed" / "Moved".
+    /// truncates it in the middle), else "Renamed" / "Moved". Analyze Again: "Analyzed again" or "Analyzed again, now
+    /// in Receipts".
     public var label: String {
-        sortedInto.isEmpty ? (renamed ? "Renamed" : "Moved") : "Sorted into \(sortedInto.joined(separator: " › "))"
+        if let analyzedAgain {
+            if analyzedAgain.notSaved { return "Analysis not saved" }
+            return analyzedAgain.movedInto.map { "Analyzed again, now in \($0)" } ?? "Analyzed again"
+        }
+        return sortedInto.isEmpty ? (renamed ? "Renamed" : "Moved") : "Sorted into \(sortedInto.joined(separator: " › "))"
     }
     /// What VoiceOver reads for the label and name: "Renamed and sorted into Receipts: Invoice from Acme."
     public var accessibilityLabel: String {
+        if let analyzedAgain {
+            if let kept = analyzedAgain.kept { return "\(label). \(kept)" }
+            return "\(label). Renamed to \(name)."
+        }
         let what: String
         if sortedInto.isEmpty {
             what = label
@@ -47,21 +59,107 @@ public struct RenamedToast: Equatable, Sendable {
     }
     /// The new name without extension (also the text the edit field starts with, fully selected).
     public var name: String { Self.stem(currentURL) }
-    public var subline: String { "was: \(Self.stem(originalURL))" }
+    /// "was: <old name>", or for Analyze Again that kept the name, why ("Kept your name. Suggested: “…”").
+    public var subline: String { analyzedAgain?.kept ?? "was: \(Self.stem(originalURL))" }
     public var undoTitle: String { "Undo" }
     public var editTitle: String { "Edit name" }
     public var canUndo: Bool { !undoRecordIDs.isEmpty }
+    /// Edit name is offered unless Analyze Again kept the name (design §7: kept your name offers Use This Name,
+    /// kept by rule offers nothing).
+    public var canEditName: Bool { analyzedAgain?.kept == nil }
+    /// "Use This Name" with the model's title when Analyze Again kept the user's name.
+    public var suggestedTitle: String? { analyzedAgain?.suggestedTitle }
+    public var useSuggestedNameTitle: String { "Use This Name" }
 
-    /// After "Edit name" saved: the file has a new name and one more undo record.
+    /// After "Edit name" saved: the file has a new name and one more undo record. An Analyze Again toast becomes an
+    /// ordinary rename confirmation (its "kept" line no longer holds).
     public func edited(to url: URL, undoRecordID: UUID?) -> RenamedToast {
         var copy = self
         copy.currentURL = url
         copy.renamed = true
         if let undoRecordID { copy.undoRecordIDs.append(undoRecordID) }
+        copy.analyzedAgain = nil
         return copy
     }
 
     static func stem(_ url: URL) -> String { url.deletingPathExtension().lastPathComponent }
+}
+
+/// What a `RenamedToast` adds when it reports Analyze Again finished while the panel was hidden (design §7).
+public struct AnalyzedAgainToast: Equatable, Sendable {
+    /// The index row (Use This Name renames it by id).
+    public var rowID: Int64
+    /// The folder it was moved into, for "Analyzed again, now in Receipts"; nil when it stayed.
+    public var movedInto: String?
+    /// The name was kept: "Kept your name. Suggested: “…”" or "The name stays: <reason>". Nil when renamed.
+    public var kept: String?
+    /// The model's title when the user's name was kept (Use This Name).
+    public var suggestedTitle: String?
+    /// The analysis was not saved, but this run renamed or moved the file (`.notSaved`): "Analysis not saved", with
+    /// why in `kept` and Undo.
+    public var notSaved: Bool
+
+    public init(rowID: Int64, movedInto: String? = nil, kept: String? = nil, suggestedTitle: String? = nil,
+                notSaved: Bool = false) {
+        self.rowID = rowID
+        self.notSaved = notSaved
+        self.movedInto = movedInto
+        self.kept = kept
+        self.suggestedTitle = suggestedTitle
+    }
+}
+
+extension ToastContent {
+    /// The toast for an Analyze Again result while the search panel is hidden (design §7). Renamed (maybe moved):
+    /// "Analyzed again" with "was: <old name>", Undo and Edit name. Kept your name: Use This Name. Kept by rule,
+    /// same title, restored: "The name stays: …" with no button. Refused, dropped or failed: an error toast
+    /// ("Not analyzed: …", "The destination changed. Analyze again.", "Could not analyze again: …").
+    public static func analyzedAgain(rowID: Int64, _ result: AnalyzeAgainResult, time: TimeLabel = TimeLabel(),
+                                     now: Date = Date()) -> ToastContent {
+        let report: ReanalysisReport
+        switch result {
+        case .failed(let problem): return .error(ErrorToast(.analyzeAgain, problem))
+        case .finished(let finished): report = finished
+        }
+        switch report.outcome {
+        case .refused(let refusal):
+            let reason = refusal.reason(time: time, now: now)
+            return .error(ErrorToast(.notAnalyzed, UserFacingProblem(message: String(reason.dropLast(reason.hasSuffix(".") ? 1 : 0)))))
+        case .skipped(.awaitingConsent):
+            return .error(ErrorToast(.analyzeAgainDropped, UserFacingProblem(message: "the destination changed")))
+        case .notSaved(let movedTo, let renamed, let moved):
+            // The file is still there (review of PR #45): never "no longer there". Moved by this run: the rename
+            // toast with Undo, labelled "Analysis not saved"; else an error toast that says nothing changed.
+            guard let movedTo, renamed || moved else {
+                return .error(ErrorToast(.notSaved, UserFacingProblem(
+                    message: "the screenshot changed while it was analyzed. Nothing was updated")))
+            }
+            let original = report.before.map { URL(fileURLWithPath: $0.path) } ?? movedTo
+            let place = SearchStatusLine.notSavedPlace(movedTo, renamed: renamed, moved: moved)
+            return .renamed(RenamedToast(
+                originalURL: original, currentURL: movedTo, undoRecordIDs: report.undoRecordID.map { [$0] } ?? [],
+                renamed: renamed,
+                analyzedAgain: AnalyzedAgainToast(rowID: rowID, kept: "The screenshot changed while it was analyzed. "
+                                                      + "\(place), but its description and tags were not updated.",
+                                                  notSaved: true)))
+        case .updated(let finalURL, let renamed, let moved, let kept, let suggestion):
+            let original = report.before.map { URL(fileURLWithPath: $0.path) } ?? finalURL
+            let movedInto = moved ? finalURL.deletingLastPathComponent().lastPathComponent : nil
+            let keptLine: String?
+            switch kept {
+            case nil where renamed: keptLine = nil
+            case nil: keptLine = "The title is the same as before."
+            case .yourName?: keptLine = suggestion.map { "Kept your name. Suggested: “\($0)”" } ?? "Kept your name."
+            case .restoredByUndo?: keptLine = "Kept the original name because you restored it with Undo."
+            case let reason?: keptLine = "The name stays: \(reason.phrase)."
+            }
+            return .renamed(RenamedToast(
+                originalURL: original, currentURL: finalURL,
+                undoRecordIDs: report.undoRecordID.map { [$0] } ?? [], renamed: renamed,
+                analyzedAgain: AnalyzedAgainToast(rowID: rowID, movedInto: movedInto, kept: keptLine,
+                                                  suggestedTitle: kept == .yourName ? suggestion : nil)))
+        }
+    }
 }
 
 /// After Undo / Undo All.
@@ -70,57 +168,161 @@ public struct RestoredToast: Equatable, Sendable {
     public var restoredPaths: [String]
     /// Files that could not be put back (moved, renamed, or their old name is taken).
     public var failedCount: Int
+    /// "Moved back" (wave 2 design §7): the undone records came from a sort, or each only moved its file (same name,
+    /// other folder).
+    public var movedBack: Bool
+    /// The undone records came from one sort run (they share one `UndoRecord.batch`): "will not sort these files
+    /// again". A sort that hit a clash ("Invoice 2.png") is still a sort, so its toast still says "Moved back".
+    public var fromSort: Bool
 
     public init(restoredPaths: [String], failedCount: Int = 0) {
         self.restoredPaths = restoredPaths
         self.failedCount = failedCount
+        movedBack = false
+        fromSort = false
+    }
+
+    /// From the undone records: "Moved back" for a sort run, or when no name changed.
+    public init(restored: [UndoRecord], failedCount: Int = 0) {
+        self.init(restoredPaths: restored.map(\.from), failedCount: failedCount)
+        // Decided by where the records came from, not by each one's names: a sort's "Name 2" clash renamed that
+        // file, yet Undo All of the sort is still "Moved back" (review of PR #41). Until wave 4 adds an undo record
+        // kind, only a sort writes a batch.
+        let batches = Set(restored.map(\.batch))
+        fromSort = batches.count == 1 && !batches.contains(nil)
+        movedBack = fromSort || (!restored.isEmpty && restored.allSatisfy {
+            let from = URL(fileURLWithPath: $0.from), to = URL(fileURLWithPath: $0.to)
+            return from.lastPathComponent == to.lastPathComponent
+                && from.deletingLastPathComponent().path != to.deletingLastPathComponent().path
+        })
     }
 
     private var isSingle: Bool { restoredPaths.count == 1 && failedCount == 0 }
+    private var total: Int { restoredPaths.count + failedCount }
 
-    public var label: String { isSingle ? "Original name restored" : "Original names restored" }
+    public var label: String {
+        if movedBack { return "Moved back" }
+        return isSingle ? "Original name restored" : "Original names restored"
+    }
     public var title: String {
         if isSingle { return RenamedToast.stem(URL(fileURLWithPath: restoredPaths[0])) }
-        let total = restoredPaths.count + failedCount
+        if movedBack {
+            if failedCount == 0 { return "\(MenuText.screenshots(total)) are back where they were" }
+            return "\(restoredPaths.count) of \(MenuText.screenshots(total)) \(restoredPaths.count == 1 ? "is" : "are") back"
+        }
         return failedCount == 0 ? "Restored \(MenuText.screenshots(total))"
             : "Restored \(restoredPaths.count) of \(MenuText.screenshots(total))"
     }
     public var subline: String {
+        if movedBack {
+            if failedCount > 0 { return "\(failedCount) could not be moved back: moved, renamed or name taken" }
+            if isSingle {
+                let folder = URL(fileURLWithPath: restoredPaths[0]).deletingLastPathComponent().lastPathComponent
+                return "Back in “\(folder)”. Shotkeeper will not move this file again."
+            }
+            return fromSort ? "Shotkeeper will not sort these files again" : "Shotkeeper will not move these files again"
+        }
         if failedCount > 0 { return "\(failedCount) could not be restored: moved, renamed or name taken" }
         return isSingle ? "Shotkeeper will not rename this file again" : "Shotkeeper will not rename these files again"
     }
 }
 
-/// One summary for a burst (more than 3 files within 10 s) or a "Process existing screenshots" run.
+extension ToastContent {
+    /// Shown even when "Show a toast after each rename" is off. That setting is about confirmations of automatic
+    /// renames; a sort the user started always shows its result (chief of staff, 2026-11-28): the sort's summary,
+    /// "Could not sort: …", and "Moved back" after its Undo All or the menu's "Undo Sort". Errors are shown either
+    /// way, as `AppCoordinator.handle` does for pipeline errors.
+    public var showsWhenRenameToastsAreOff: Bool {
+        switch self {
+        case .error: return true
+        case .batch(let toast): return toast.kind == .sorted
+        case .restored(let toast): return toast.fromSort
+        // The user asked to analyze this one screenshot again: the answer is not an unrequested confirmation.
+        case .renamed(let toast): return toast.analyzedAgain != nil
+        }
+    }
+
+    /// What VoiceOver announces when the toast appears (design §9): "Moved back" after a sort undo, the title of a
+    /// finished sort. Nil for the others, which VoiceOver reads from the toast itself.
+    public var announcement: String? {
+        switch self {
+        case .restored(let toast) where toast.movedBack: return toast.label
+        case .batch(let toast) where toast.kind == .sorted: return toast.title
+        case .renamed(let toast) where toast.analyzedAgain != nil: return toast.accessibilityLabel
+        default: return nil
+        }
+    }
+}
+
+/// One summary for a burst (more than 3 files within 10 s) or a "Process existing screenshots" run, or for a
+/// "Sort Existing Screenshots…" run (`SortText.toast(for:)`).
 public struct BatchToast: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        /// New screenshots renamed and/or moved.
+        case renamed
+        /// Existing screenshots sorted into subfolders, names unchanged.
+        case sorted
+    }
+
+    public var kind: Kind
+    /// Files renamed, or sorted for `.sorted`.
     public var renamedCount: Int
     /// Skipped by exclude rules (privacy: never sent, renamed or indexed).
     public var excludedCount: Int
-    /// Current paths of the renamed files, in processing order ("View in Search", thumbnails).
+    /// Current paths of the renamed (or sorted) files, in processing order ("View in Search", thumbnails).
     public var renamedPaths: [String]
     /// Undo records of the renamed files, in processing order ("Undo All").
     public var undoRecordIDs: [UUID]
+    /// `.sorted`: files that could not be moved.
+    public var failedCount: Int
+    /// `.sorted`: files Stop left where they are; nil when the run was not stopped.
+    public var stoppedLeft: Int?
 
-    public init(renamedCount: Int = 0, excludedCount: Int = 0, renamedPaths: [String] = [], undoRecordIDs: [UUID] = []) {
+    public init(kind: Kind = .renamed, renamedCount: Int = 0, excludedCount: Int = 0, renamedPaths: [String] = [],
+                undoRecordIDs: [UUID] = [], failedCount: Int = 0, stoppedLeft: Int? = nil) {
+        self.kind = kind
         self.renamedCount = renamedCount
         self.excludedCount = excludedCount
         self.renamedPaths = renamedPaths
         self.undoRecordIDs = undoRecordIDs
+        self.failedCount = failedCount
+        self.stoppedLeft = stoppedLeft
     }
 
-    /// "Renamed 37 screenshots"
-    public var title: String { "Renamed \(MenuText.screenshots(renamedCount))" }
-    /// "2 skipped by your exclude rules", nil when none were skipped.
-    public var subline: String? { excludedCount > 0 ? "\(excludedCount) skipped by your exclude rules" : nil }
+    /// "Renamed 37 screenshots", "Sorted 180 screenshots"
+    public var title: String {
+        "\(kind == .sorted ? "Sorted" : "Renamed") \(MenuText.screenshots(renamedCount))"
+    }
+    /// "2 skipped by your exclude rules"; for a sort "Stopped, 120 left where they are" and/or "3 could not be
+    /// moved". Nil when there is nothing to add.
+    public var subline: String? {
+        var parts: [String] = []
+        if let stoppedLeft { parts.append("Stopped, \(stoppedLeft) left where they are") }
+        if failedCount > 0 { parts.append("\(failedCount) could not be moved") }
+        if excludedCount > 0 { parts.append("\(excludedCount) skipped by your exclude rules") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
     /// The newest three, for the stacked thumbnails (back to front).
     public var thumbnailPaths: [String] { Array(renamedPaths.suffix(3)) }
     public var primaryTitle: String { "View in Search" }
     public var undoTitle: String { "Undo All" }
+    /// Undo All's tooltip.
+    public var undoHelp: String { kind == .sorted ? "Move them all back" : "Restore the original names" }
     public var canUndo: Bool { !undoRecordIDs.isEmpty }
 }
 
 public struct ErrorToast: Equatable, Sendable {
-    public enum Action: String, Equatable, Sendable { case rename, undo }
+    public enum Action: String, Equatable, Sendable {
+        case rename, undo, sort
+        /// Analyze Again threw: "Could not analyze again: …".
+        case analyzeAgain
+        /// Analyze Again was refused: "Not analyzed: …".
+        case notAnalyzed
+        /// Analyze Again's request was dropped: "The destination changed. Analyze again." (spec copy).
+        case analyzeAgainDropped
+        /// Analyze Again's result was not saved and the file was not moved: "Not saved: …".
+        case notSaved
+    }
 
     public var action: Action
     public var problem: UserFacingProblem
@@ -135,6 +337,11 @@ public struct ErrorToast: Equatable, Sendable {
         switch action {
         case .rename: return "Could not rename: \(problem.message)"
         case .undo: return "Could not undo: \(problem.message)"
+        case .sort: return "Could not sort: \(problem.message)"
+        case .analyzeAgain: return "Could not analyze again: \(problem.message). The screenshot is unchanged."
+        case .notAnalyzed: return "Not analyzed: \(problem.message)."
+        case .analyzeAgainDropped: return "The destination changed. Analyze again."
+        case .notSaved: return "Not saved: \(problem.message). Analyze again to try once more."
         }
     }
     /// "Fix Settings…" when the fix is in Settings, else nil.

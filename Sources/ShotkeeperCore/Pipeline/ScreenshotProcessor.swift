@@ -41,15 +41,19 @@ public struct ProcessingReport: Equatable, Sendable {
     }
 }
 
-/// Result of a rename the user typed (the toast's "Edit name").
+/// Result of a rename the user typed (the toast's and the search window's "Edit name").
 public struct ManualRenameResult: Equatable, Sendable {
     public var finalURL: URL
     /// Nil when the name did not change (nothing was moved, nothing to undo).
     public var undoRecordID: UUID?
+    /// The cleaned name the user asked for when another file in the folder already had it, so the file got
+    /// "Name 2" instead (the search window says so, design §5.2). Nil when the file got the name asked for.
+    public var takenStem: String?
 
-    public init(finalURL: URL, undoRecordID: UUID?) {
+    public init(finalURL: URL, undoRecordID: UUID?, takenStem: String? = nil) {
         self.finalURL = finalURL
         self.undoRecordID = undoRecordID
+        self.takenStem = takenStem
     }
 }
 
@@ -62,6 +66,15 @@ public enum ManualRenameError: Error, Equatable, Sendable {
 public struct UndoBatchResult: Equatable, Sendable {
     public var restored: [UndoRecord]
     public var failed: [UUID]
+    /// The undo log could not be written or flushed after files were put back (`UndoLog.BatchUndo.logError`). The
+    /// files in `restored` are back and the index follows them either way; nil when the log was written.
+    public var logProblem: String?
+
+    public init(restored: [UndoRecord], failed: [UUID], logProblem: String? = nil) {
+        self.restored = restored
+        self.failed = failed
+        self.logProblem = logProblem
+    }
 }
 
 /// One screenshot through the whole pipeline:
@@ -305,12 +318,18 @@ public final class ScreenshotProcessor: Sendable {
 
     /// Undoes `ids` newest first (the reverse of the given order), so a rename made on top of an earlier one is
     /// undone before it. Keeps going after a failure; the failed ids are returned.
+    /// The log is read once for the whole list (`UndoLog.undo(ids:at:)`). Every file that is back gets its index
+    /// update (`recordRestored`), even when the log could not be written or flushed afterwards (`logProblem`).
     public func undo(ids: [UUID]) -> UndoBatchResult {
-        var result = UndoBatchResult(restored: [], failed: [])
-        for id in ids.reversed() {
-            do { result.restored.append(try undo(id: id)) } catch { result.failed.append(id) }
+        let batch: UndoLog.BatchUndo
+        do {
+            batch = try undoLog.undo(ids: ids.reversed(), at: now())
+        } catch {
+            return UndoBatchResult(restored: [], failed: ids.reversed())  // the log could not be read: nothing moved
         }
-        return result
+        batch.restored.forEach(recordRestored)
+        return UndoBatchResult(restored: batch.restored, failed: batch.failed,
+                               logProblem: batch.logError.map { String(describing: $0) })
     }
 
     /// The most recent rename/move that can still be undone (for "Undo: <title>" in the menu).
@@ -352,13 +371,24 @@ public final class ScreenshotProcessor: Sendable {
             try? organizer.move(finalURL, to: url)
             throw error
         }
-        _ = try? index.updatePath(from: url.path, to: finalURL.path)
+        // Path, title and mark in one index write: a search between two writes saw the new path with the old title
+        // (wave 2 ticket 07's open item).
         if asSuggestedTitle {
-            recordTitle(proposedName, source: .model, note: nil, at: finalURL.path)
+            _ = try? index.recordRename(from: url.path, to: finalURL.path, title: proposedName, source: .model, note: nil)
         } else {
-            recordTitle(stem, source: .user, note: ScreenshotIndex.renamedByUserNote, at: finalURL.path)
+            _ = try? index.recordRename(from: url.path, to: finalURL.path, title: stem, source: .user,
+                                        note: ScreenshotIndex.renamedByUserNote)
         }
-        return ManualRenameResult(finalURL: finalURL, undoRecordID: record.id)
+        let finalStem = finalURL.deletingPathExtension().lastPathComponent
+        return ManualRenameResult(finalURL: finalURL, undoRecordID: record.id, takenStem: finalStem == stem ? nil : stem)
+    }
+
+    /// `rename(_:to:asSuggestedTitle:)` for index row `rowID`, at the path the index has for it NOW (search window:
+    /// a sort may have moved the file after the panel's last refresh; review of PR 42). No row: the file is reported
+    /// missing (`FileOrganizerError.sourceMissing`), as for a row whose file is gone.
+    public func rename(rowID: Int64, to proposedName: String, asSuggestedTitle: Bool = false) throws -> ManualRenameResult {
+        guard let row = try index.lookup(id: rowID) else { throw FileOrganizerError.sourceMissing("row \(rowID)") }
+        return try rename(URL(fileURLWithPath: row.path), to: proposedName, asSuggestedTitle: asSuggestedTitle)
     }
 
     /// Sets the title of the row at `path` and whose it is, appending `note` (index only; no row, nothing to do).

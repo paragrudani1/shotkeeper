@@ -35,27 +35,37 @@ extension ScreenshotProcessor {
     /// else the organized folder plus `settings.subfolderRule`'s folders for this analysis. Reads the existing
     /// subfolder names (read-only) so a folder is reused in any letter case or spelling of the source.
     func destination(for analysis: ScreenshotAnalysis, settings: AppSettings) -> Destination? {
+        destination(contentType: analysis.contentType, source: analysis.sourceAppOrSite, settings: settings)
+    }
+
+    /// The same rule for a type and source the index already holds ("Sort Existing Screenshots…" passes stored
+    /// values). `facets` and `folderNames` let a caller routing many rows read the index's sources and each folder's
+    /// listing once (`SortPlanner`); by default both are read now.
+    func destination(contentType: ContentType, source: String?, settings: AppSettings, facets: [SourceFacet]? = nil,
+                     folderNames: (URL) -> [String] = ScreenshotProcessor.folderNames(in:)) -> Destination? {
         guard settings.moveEnabled, let root = settings.organizedFolder?.standardizedFileURL else { return nil }
         let rule = settings.subfolderRule
-        let spelling = rule.usesSource ? folderSpelling(for: analysis.sourceAppOrSite) : nil
-        let subfolder = rule.relativeFolder(contentType: analysis.contentType, source: spelling) { parent in
-            Self.folderNames(in: Self.folder(root, parent))
+        let spelling = rule.usesSource ? folderSpelling(for: source, facets: facets) : nil
+        let subfolder = rule.relativeFolder(contentType: contentType, source: spelling) { parent in
+            folderNames(Self.folder(root, parent))
         }
         return Destination(organizedFolder: root, subfolder: subfolder)
     }
 
     /// The spelling a new source folder is named from: `SourceFacet.displayName` (the most common spelling the index
     /// has for that source; ticket 03: never `SourceKey.rawValue`), or this screenshot's own spelling when the index
-    /// has none yet.
-    func folderSpelling(for raw: String?) -> String? {
+    /// has none yet. `facets`: `index.sources()` read beforehand, else read now.
+    func folderSpelling(for raw: String?, facets: [SourceFacet]? = nil) -> String? {
         guard let raw, let key = SourceKey(raw) else { return nil }
-        let known = (try? index.sources())?.first { $0.key == key }
+        let known = (facets ?? (try? index.sources()))?.first { $0.key == key }
         return (known ?? SourceFacet.merge([(raw: raw, count: 1)]).first)?.displayName
     }
 
     /// Renames and/or moves `url` through `FileOrganizer` (no-replace) and appends the undo record right after the
     /// move. Into the subfolder when there is one; when it can't be made or used, into the organized folder itself
-    /// (noted "subfolder not created (…)"); when that fails too, the file keeps its name and place (noted).
+    /// (noted "subfolder not created (…)"); when that fails too, the file keeps its name and place (noted). When the
+    /// undo record can't be written, the file is moved back and that counts as failed ("kept name: undo record not
+    /// written (…)"): every move has an undo record or is reverted.
     func place(_ url: URL, stem: String?, into destination: Destination?, notes: inout [String]) -> Placement {
         var placement = Placement(url: url)
         var folders: [(url: URL, subfolder: [String])] = []
@@ -80,9 +90,23 @@ extension ScreenshotProcessor {
             placement.sortedInto = []
             return placement
         }
-        placement.url = finalURL
-        do { placement.undoRecordID = try undoLog.append(from: url, to: finalURL, at: now()).id }
-        catch { notes.append("undo record not written (\(error))") }
+        do {
+            placement.undoRecordID = try undoLog.append(from: url, to: finalURL, at: now()).id
+            placement.url = finalURL
+        } catch {
+            // Never leave a move that cannot be undone (CODING_STANDARDS #1, as `rename` and `sortOne` do): put the
+            // file back (no-replace) and report it as not renamed or moved. Only if that fails too does the file stay
+            // where it went, with the note, so the row follows it.
+            do {
+                try organizer.move(finalURL, to: url)
+                notes.append("kept name: undo record not written (\(error))")
+                placement.sortedInto = []
+                placement.failed = true
+            } catch {
+                notes.append("undo record not written (\(error))")
+                placement.url = finalURL
+            }
+        }
         return placement
     }
 
@@ -100,8 +124,8 @@ extension ScreenshotProcessor {
 
     /// Creates the missing folders of `destination.subfolder` one level at a time, only below the organized folder.
     /// Throws when something that is not a folder (a file, a link) already has one of the names, or a folder can't be
-    /// made; nothing is created then beyond the levels already made.
-    private func makeSubfolder(_ destination: Destination) throws -> URL {
+    /// made; nothing is created then beyond the levels already made. Sort Existing uses it too.
+    func makeSubfolder(_ destination: Destination) throws -> URL {
         let fm = FileManager.default
         var folder = destination.organizedFolder
         do { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }  // as `organize` did before
@@ -122,6 +146,13 @@ extension ScreenshotProcessor {
             }
         }
         return folder
+    }
+
+    /// `path` is inside `folder`, at any depth (a path, standardized, compared with a trailing "/").
+    static func isInside(_ path: String, folder: URL) -> Bool {
+        let root = folder.standardizedFileURL.path
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        return URL(fileURLWithPath: path).standardizedFileURL.path.hasPrefix(prefix)
     }
 
     static func folder(_ root: URL, _ components: [String]) -> URL {

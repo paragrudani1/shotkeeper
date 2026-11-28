@@ -8,12 +8,25 @@ struct SearchViewActions {
     var copy: (URL) -> Void
     /// A click on the Copy Text badge: ⇧⌘C, or "Read text again" on a failed row.
     var clickCopyTextBadge: () -> Void
+    /// The ✎ button (⌘E), and the name editor's Save (↩) and Cancel (esc) buttons.
+    var editName: () -> Void
+    /// The ✦ button (⇧⌘E): Analyze Again, or the reason line when it is not available.
+    var analyzeAgain: () -> Void
+    /// A status line's button: Use This Name, Fix Settings….
+    var statusLineButton: (SearchStatusLineAction) -> Void
+    /// The consent card's Allow (↩) and Cancel (esc, or a click outside it) (wave 2 ticket 09).
+    var allowConsent: () -> Void = {}
+    var cancelConsent: () -> Void = {}
+    var saveName: () -> Void
+    var cancelName: () -> Void
     var reveal: (URL) -> Void
     var quickLook: () -> Void
     var processExisting: () -> Void
 
-    @MainActor static let none = SearchViewActions(open: { _ in }, copy: { _ in }, clickCopyTextBadge: {}, reveal: { _ in },
-                                                   quickLook: {}, processExisting: {})
+    @MainActor static let none = SearchViewActions(open: { _ in }, copy: { _ in }, clickCopyTextBadge: {}, editName: {},
+                                                   analyzeAgain: {}, statusLineButton: { _ in },
+                                                   saveName: {}, cancelName: {}, reveal: { _ in }, quickLook: {},
+                                                   processExisting: {})
 }
 
 /// The search window (spec PR 2): 880×540, radius 16. Row 1 field, row 2 type chips and filter pills
@@ -33,9 +46,11 @@ struct SearchView: View {
         VStack(spacing: 0) {
             searchRow
             chipRow
+                .disabled(isAskingConsent)
             Divider()
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .disabled(isAskingConsent)
             Divider()
             footer
         }
@@ -46,13 +61,40 @@ struct SearchView: View {
         .overlayPreferenceValue(FilterPillAnchorKey.self) { anchors in
             pickerOverlay(anchors)
         }
+        .overlayPreferenceValue(PreviewAreaAnchorKey.self) { area in
+            if let card = model.state.consentCard {
+                SearchConsentOverlay(card: card, previewArea: area, allow: actions.allowConsent,
+                                     cancel: actions.cancelConsent)
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
             .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
-        .onAppear { fieldFocused = !model.state.isPickerOpen }
-        .onChange(of: model.focusRequest) { _, _ in fieldFocused = !model.state.isPickerOpen }
+        .onAppear { fieldFocused = searchFieldKeepsFocus }
+        .onChange(of: model.focusRequest) { _, _ in fieldFocused = searchFieldKeepsFocus }
         // A picker takes the focus while it is open and gives it back to the field when it closes (design §6).
         .onChange(of: model.state.isPickerOpen) { _, open in fieldFocused = !open }
+        // So does the name editor (wave 2 design §9): its field takes the focus when it opens (`NameEditorView`), and
+        // the search field gets it back on Save, Cancel or anything else that closes it.
+        .onChange(of: model.state.isEditingName) { _, editing in
+            if !editing { fieldFocused = !model.state.isPickerOpen }
+        }
+        // Full Keyboard Access may have moved the focus to the card's Cancel or Allow: the field gets it back when the
+        // card closes.
+        .onChange(of: isAskingConsent) { _, asking in
+            if !asking { fieldFocused = searchFieldKeepsFocus }
+        }
+    }
+
+    /// The consent card is open (wave 2 ticket 09). Everything behind it except the search field is disabled, so
+    /// Full Keyboard Access cycles only the field, Cancel and Allow, and Space can't press a control behind the card
+    /// (review of PR #47; core ignores those controls too). The field keeps the keyboard; the panel routes ↩ and Esc to
+    /// the card and swallows typing.
+    private var isAskingConsent: Bool { model.state.consentCard != nil }
+
+    /// Neither a picker nor the name editor holds the focus.
+    private var searchFieldKeepsFocus: Bool {
+        !model.state.isPickerOpen && !model.state.isEditingName
     }
 
     // MARK: Picker
@@ -114,6 +156,7 @@ struct SearchView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .disabled(isAskingConsent)
                 .accessibilityLabel("Clear search")
                 .help("Clear search")
             }
@@ -155,11 +198,14 @@ struct SearchView: View {
                 SearchResultList(model: model, actions: actions)
                     .frame(width: Self.listWidth)
                 Divider()
-                if let item = model.selected {
-                    SearchPreview(item: item, model: model, actions: actions)
-                } else {
-                    Color.clear
+                Group {
+                    if let item = model.selected {
+                        SearchPreview(item: item, model: model, actions: actions)
+                    } else {
+                        Color.clear
+                    }
                 }
+                .anchorPreference(key: PreviewAreaAnchorKey.self, value: .bounds) { $0 }
             }
         case .noMatch(let message):
             SearchMessageView(symbol: "magnifyingglass", tint: .secondary, title: message.title, message: message.message) {
@@ -293,7 +339,9 @@ struct SearchResultList: View {
                 LazyVStack(spacing: 2) {
                     ForEach(Array(model.state.items.enumerated()), id: \.element.id) { offset, item in
                         SearchResultRow(item: item, isSelected: offset == model.state.selectedIndex,
-                                        now: model.now(), time: model.time) { clickCount in
+                                        now: model.now(), time: model.time,
+                                        indicator: indicator(for: item.id),
+                                        accessibilityText: model.state.rowAccessibilityLabel(item, now: model.now())) { clickCount in
                             // AppKit clicks: select on the first mouse-down (no double-click delay), open on the second.
                             if clickCount >= 2 { actions.open(URL(fileURLWithPath: item.path)) } else { model.select(offset) }
                         }
@@ -315,6 +363,25 @@ struct SearchResultList: View {
     }
 }
 
+extension SearchResultList {
+    /// The row's trailing indicator (design §5.4): a spinner while analyzing (or renaming, after 0.3 s), `clock`
+    /// while waiting to analyze (warning color when the queue is held).
+    func indicator(for id: Int64) -> SearchRowIndicator? {
+        switch model.state.activity(for: id) {
+        case .renaming?: return model.showsSavingSpinner ? .spinner : nil
+        case .analyzing?: return .spinner
+        case .waitingToAnalyze(let held)?: return .clock(held: held)
+        case nil: return nil
+        }
+    }
+}
+
+/// What sits at a result row's trailing edge.
+enum SearchRowIndicator: Equatable {
+    case spinner
+    case clock(held: Bool)
+}
+
 /// What the result list scrolls to follow: the selected row and where it is in the list.
 private struct SelectionPosition: Equatable {
     let id: Int64?
@@ -326,6 +393,10 @@ struct SearchResultRow: View {
     let isSelected: Bool
     let now: Date
     let time: TimeLabel
+    /// The row's end: a 12 pt spinner (renaming after 0.3 s, analyzing) or `clock` (waiting to analyze), design §5.4.
+    var indicator: SearchRowIndicator?
+    /// The VoiceOver label with the row's activity ("…, renaming"); nil reads the item's own label.
+    var accessibilityText: String?
     /// Mouse-down on the row with its click count (1 = select, 2 = open).
     var onMouseDown: (Int) -> Void = { _ in }
     @Environment(\.colorScheme) private var colorScheme
@@ -344,6 +415,19 @@ struct SearchResultRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
+            switch indicator {
+            case .spinner?:
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 12, height: 12)
+            case .clock(let held)?:
+                Image(systemName: "clock")
+                    .font(.system(size: 12))
+                    .foregroundStyle(held ? Brand.warningText : Brand.secondaryText)
+                    .frame(width: 12, height: 12)
+            case nil:
+                EmptyView()
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -357,7 +441,7 @@ struct SearchResultRow: View {
             FileDragArea(path: item.path, dragImage: { thumbnails.cached(item.path, 44) }, onMouseDown: onMouseDown)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(item.accessibilityLabel(now: now, time: time))
+        .accessibilityLabel(accessibilityText ?? item.accessibilityLabel(now: now, time: time))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
@@ -381,10 +465,8 @@ struct SearchPreview: View {
                                      badge: model.state.copyTextBadge, onCopyText: actions.clickCopyTextBadge,
                                      onDoubleClick: { actions.open(url) })
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(item.title)
-                            .font(.system(size: 18, weight: .semibold))
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
+                        // The title with ✎ and ✦, or the name editor; then the status line (SearchTitleViews.swift).
+                        SearchPreviewTitle(item: item, model: model, actions: actions)
                         if let description = item.description {
                             Text(description)
                                 .font(.system(size: 13))
@@ -430,7 +512,7 @@ struct SearchPreview: View {
 
     private var metadataGrid: some View {
         Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 2) {
-            let rows = item.metadata(time: model.time)
+            let rows = item.metadata(time: model.time, organizedFolder: model.state.organizedFolder)
             GridRow {
                 ForEach(rows, id: \.label) { row in
                     Text(row.label).font(.system(size: 11)).foregroundStyle(Brand.secondaryText)
@@ -439,7 +521,8 @@ struct SearchPreview: View {
             GridRow {
                 ForEach(rows, id: \.label) { row in
                     Text(row.value).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
-                        .accessibilityLabel("\(row.label): \(row.value)")
+                        .help(ifSet: row.help)
+                        .accessibilityLabel(row.accessibilityLabel)
                 }
             }
         }
@@ -492,6 +575,8 @@ struct PreviewImageView: View {
             switch pill {
             case .copied?:
                 pillLabel("Copied", symbol: "checkmark")
+            case .renamed?:
+                pillLabel("Renamed", symbol: "checkmark")
             case .textCopied?:
                 pillLabel("Text copied", symbol: "checkmark")
             case .noText?:

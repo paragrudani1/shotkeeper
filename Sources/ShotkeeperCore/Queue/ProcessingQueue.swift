@@ -14,7 +14,11 @@ import Foundation
 /// - Any other error fails the job at once.
 /// - A job may carry a `UserUploadRequest` (`enqueue(_:atFront:userRequest:)`): every attempt of that job gets it,
 ///   retries and holds included, and it is dropped when the job ends.
-/// - `status` summarises the queue for the menu bar; `jobStates` / `jobStateUpdates()` say where each job is.
+/// - `pause(until:)` holds `.process` jobs until the Pause ends, but drops `.reanalyze` jobs that wait (Analyze Again
+///   refuses while paused, wave 2 story 50): they are reported in `jobUpdates()` as `.droppedByPause` and never sent
+///   after the Pause ends. One whose attempt is being sent finishes that attempt; it is dropped before a retry.
+/// - `status` summarises the queue for the menu bar; `jobStates` / `jobStateUpdates()` say where each job is, and
+///   `jobUpdates()` also says which jobs the queue ended itself.
 public actor ProcessingQueue {
     public struct Configuration: Sendable, Equatable {
         public var concurrency: Int = 1
@@ -63,6 +67,11 @@ public actor ProcessingQueue {
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var subscribers: [UUID: AsyncStream<QueueStatus>.Continuation] = [:]
     private var jobSubscribers: [UUID: AsyncStream<[QueueJob: QueueJobState]>.Continuation] = [:]
+    private var jobUpdateSubscribers: [UUID: AsyncStream<QueueJobUpdate>.Continuation] = [:]
+    /// Running `.reanalyze` jobs a pause dropped: each ends before its next attempt (`run`).
+    private var pauseDrops: [QueueJob: QueueJobEnd] = [:]
+    /// Jobs that left the queue without their handler finishing them, for the next `jobUpdates()` value.
+    private var endedNotPublished: [QueueJob: QueueJobEnd] = [:]
 
     public private(set) var status: QueueStatus = .idle
     /// Every queued or running job and where it is. Jobs that ended are absent: their handler saw the result.
@@ -107,11 +116,22 @@ public actor ProcessingQueue {
     ///     waiting keeps its place.
     ///   - userRequest: the user's request to send this file (`UserUploadRequest`). A job still waiting takes it on; a
     ///     running job does not (its attempts already started without it), and nothing is kept for later.
-    public func enqueue(_ job: QueueJob, atFront: Bool = false, userRequest: UserUploadRequest? = nil) {
+    /// - Returns: false when the same job is running (or just finished and not yet removed), so this call was
+    ///   ignored; true when the queue took the job: it is waiting now (added, or already waiting), or, for a
+    ///   `.reanalyze` job while paused, it ended at once (`jobUpdates()` reports `.droppedByPause`). Analyze Again's
+    ///   tracker uses it (review of PR #45: a press right after a result was ignored and then reported as a failure).
+    @discardableResult
+    public func enqueue(_ job: QueueJob, atFront: Bool = false, userRequest: UserUploadRequest? = nil) -> Bool {
         let job = job.standardized
-        guard !inFlight.contains(job) else { return }
+        guard !inFlight.contains(job) else { return false }
+        if userPaused, job.isReanalyze {
+            // Analyze Again refuses while paused: nothing waits to be sent after the Pause ends.
+            endedNotPublished[job] = .droppedByPause(until: pausedUntil)
+            publish()
+            return true
+        }
         if let userRequest { carried[job] = userRequest }
-        guard !pending.contains(job) else { return }
+        guard !pending.contains(job) else { return true }
         if atFront {
             pending.insert(job, at: pending.prefix(while: frontJobs.contains).count)
             frontJobs.insert(job)
@@ -120,6 +140,7 @@ public actor ProcessingQueue {
         }
         spawnWorkers()
         publish()
+        return true
     }
 
     /// User upload requests carried by queued or running jobs (tests).
@@ -128,10 +149,23 @@ public actor ProcessingQueue {
     public var queuedCount: Int { pending.count + inFlight.count }
 
     /// Stops starting new jobs (the current one finishes). `until == nil` pauses until `resume()`.
+    ///
+    /// `.process` jobs wait for the Pause to end. `.reanalyze` jobs are dropped (`QueueJobEnd.droppedByPause`):
+    /// waiting ones at once, a running one before its next attempt (an attempt being sent now finishes).
     public func pause(until: Date? = nil) {
         userPaused = true
         pausedUntil = until
         pauseGeneration += 1
+        let end = QueueJobEnd.droppedByPause(until: until)
+        for job in pending where job.isReanalyze {
+            endedNotPublished[job] = end
+            carried[job] = nil
+            frontJobs.remove(job)
+        }
+        pending.removeAll(where: \.isReanalyze)
+        for job in inFlight where job.isReanalyze { pauseDrops[job] = end }
+        // Wake jobs waiting for the gate (a hold): a dropped one ends now instead of after the Pause.
+        openGate()
         if let until {
             let generation = pauseGeneration
             let clock = self.clock
@@ -183,6 +217,17 @@ public actor ProcessingQueue {
         return stream
     }
 
+    /// A new stream per caller of `jobStates` changes with the jobs that ended in each change (`QueueJobUpdate`),
+    /// starting with the current states; yields on every change.
+    public func jobUpdates() -> AsyncStream<QueueJobUpdate> {
+        let (stream, continuation) = AsyncStream.makeStream(of: QueueJobUpdate.self, bufferingPolicy: .bufferingNewest(32))
+        let id = UUID()
+        jobUpdateSubscribers[id] = continuation
+        continuation.yield(QueueJobUpdate(states: jobStates))
+        continuation.onTermination = { _ in Task { await self.removeSubscriber(id) } }
+        return stream
+    }
+
     /// Returns when nothing is queued or running. While paused or held with jobs queued, it waits for that to clear.
     public func waitUntilIdle() async {
         if pending.isEmpty && inFlight.isEmpty && activeWorkers == 0 { return }
@@ -201,14 +246,16 @@ public actor ProcessingQueue {
     private func workerLoop() async {
         while !pending.isEmpty {
             await waitForGate()
-            guard !pending.isEmpty else { break }
+            guard !pending.isEmpty else { break }  // a pause dropped the waiting jobs
             let job = pending.removeFirst()
             frontJobs.remove(job)
             inFlight.append(job)
             publish()
-            await run(job)
-            carried[job] = nil // the job ended (done, failed or given up): its request goes with it
+            let end = await run(job)
+            carried[job] = nil // the job ended (done, failed, given up or dropped): its request goes with it
+            pauseDrops[job] = nil  // a pause during its last attempt: that attempt finished it
             inFlight.removeAll { $0 == job }
+            if let end { endedNotPublished[job] = end }
             publish()
         }
         activeWorkers -= 1
@@ -220,17 +267,21 @@ public actor ProcessingQueue {
         publish()
     }
 
-    private func run(_ job: QueueJob) async {
+    /// Runs `job` until it succeeds, fails or is dropped. Returns why the queue ended it, nil when its handler did
+    /// (succeeded or failed).
+    private func run(_ job: QueueJob) async -> QueueJobEnd? {
         var failures = 0
         while true {
-            await waitForGate()
+            await waitForGate(orDropOf: job)
+            if let end = pauseDrops.removeValue(forKey: job) { return end }
             let wait = bucket.reserve(at: clock.now())
             if wait > 0 { try? await clock.sleep(seconds: wait) }
+            if let end = pauseDrops.removeValue(forKey: job) { return end }  // paused during the rate-limit wait
             do {
                 try await attempt(job)
                 offlineStreak = 0
                 succeededCount += 1
-                return
+                return nil
             } catch let error as AnalyzerError {
                 switch error {
                 case .unreachable:
@@ -243,7 +294,7 @@ public actor ProcessingQueue {
                     failures += 1
                     if failures >= configuration.maxAttempts {
                         fail(job, "gave up after \(failures) attempts: \(error)")
-                        return
+                        return nil
                     }
                     let delay: Double
                     if case .rateLimited(let retryAfter?) = error, retryAfter >= 0 {
@@ -254,11 +305,11 @@ public actor ProcessingQueue {
                     try? await clock.sleep(seconds: delay)
                 case .badRequest, .invalidResponse:
                     fail(job, "\(error)")
-                    return
+                    return nil
                 }
             } catch {
                 fail(job, "\(error)")
-                return
+                return nil
             }
         }
     }
@@ -296,8 +347,12 @@ public actor ProcessingQueue {
 
     private var gateOpen: Bool { !userPaused && holdMessage == nil && !offline }
 
-    private func waitForGate() async {
+    /// Waits until the queue is not held. With `job`, also returns once a pause dropped it; without, once a pause
+    /// dropped every waiting job (the worker then has nothing to start).
+    private func waitForGate(orDropOf job: QueueJob? = nil) async {
         while !gateOpen {
+            if let job, pauseDrops[job] != nil { return }
+            if job == nil, pending.isEmpty { return }
             await withCheckedContinuation { gateWaiters.append($0) }
         }
     }
@@ -319,6 +374,7 @@ public actor ProcessingQueue {
     private func removeSubscriber(_ id: UUID) {
         subscribers[id] = nil
         jobSubscribers[id] = nil
+        jobUpdateSubscribers[id] = nil
     }
 
     /// What holds the queue, in the order the menu shows it.
@@ -353,8 +409,13 @@ public actor ProcessingQueue {
         var next: [QueueJob: QueueJobState] = [:]
         for job in pending { next[job] = hold.map(QueueJobState.held) ?? .queued }
         for job in inFlight { next[job] = attempting.contains(job) ? .running : hold.map(QueueJobState.held) ?? .running }
-        guard next != jobStates else { return }
+        let ended = endedNotPublished
+        endedNotPublished = [:]
+        let statesChanged = next != jobStates
+        guard statesChanged || !ended.isEmpty else { return }
         jobStates = next
-        for continuation in jobSubscribers.values { continuation.yield(next) }
+        if statesChanged { for continuation in jobSubscribers.values { continuation.yield(next) } }
+        let update = QueueJobUpdate(states: next, ended: ended)
+        for continuation in jobUpdateSubscribers.values { continuation.yield(update) }
     }
 }

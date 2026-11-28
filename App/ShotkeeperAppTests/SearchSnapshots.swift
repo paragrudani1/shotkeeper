@@ -28,6 +28,26 @@ enum SearchSnapshots {
             UISnapshot("search-text-reading") { Fixtures.searchText(.pending) },
             UISnapshot("search-text-failed") { Fixtures.searchText(.failed, pill: .problem(SearchWindowState.textFailedMessage)) },
             UISnapshot("search-text-none") { Fixtures.searchText(.noText, pill: .noText) },
+            UISnapshot("search-edit-name") { Fixtures.searchEditName(.editing) },
+            UISnapshot("search-edit-name-error") { Fixtures.searchEditName(.unusableName) },
+            UISnapshot("search-edit-name-clash") { Fixtures.searchEditName(.clash) },
+            // Analyze Again (wave 2 ticket 08, design §5.3, §5.4) on the selected invoice.
+            UISnapshot("search-analyze-waiting") { Fixtures.searchAnalyze(.waiting) },
+            UISnapshot("search-analyze-analyzing") { Fixtures.searchAnalyze(.analyzing) },
+            UISnapshot("search-analyze-held") { Fixtures.searchAnalyze(.held) },
+            UISnapshot("search-analyze-renamed") { Fixtures.searchAnalyze(.renamed) },
+            UISnapshot("search-analyze-kept-your-name") { Fixtures.searchAnalyze(.keptYourName) },
+            UISnapshot("search-analyze-kept-restored") { Fixtures.searchAnalyze(.keptRestored) },
+            UISnapshot("search-analyze-excluded") { Fixtures.searchAnalyze(.excluded) },
+            UISnapshot("search-analyze-paused") { Fixtures.searchAnalyze(.paused) },
+            UISnapshot("search-analyze-failed") { Fixtures.searchAnalyze(.failed) },
+            UISnapshot("search-row-indicators") { Fixtures.searchAnalyze(.rowIndicators) },
+            // Analyze Again asks first (wave 2 ticket 09, design §5.3, §6): the consent card, a dropped request, not
+            // available.
+            UISnapshot("search-consent") { Fixtures.searchAnalyze(.consentCloudflare) },
+            UISnapshot("search-consent-custom-endpoint") { Fixtures.searchAnalyze(.consentCustomEndpoint) },
+            UISnapshot("search-analyze-dropped") { Fixtures.searchAnalyze(.dropped) },
+            UISnapshot("search-analyze-unavailable") { Fixtures.searchAnalyze(.unavailable) },
         ]
     }
 }
@@ -36,6 +56,21 @@ enum SearchSnapshots {
 final class SearchSnapshotsTests: XCTestCase {
     func testRenderSearchInLightAndDark() throws {
         try UISnapshotWriter.write(SearchSnapshots.all)
+    }
+
+    /// The fixture rows have distinct ids, so `finishEdit` renames the selected invoice in `search-edit-name-clash`,
+    /// not another row (review of PR 42: with every id 0 it renamed the Tweet row).
+    func testTheEditNameClashSnapshotRenamesTheSelectedInvoice() throws {
+        XCTAssertEqual(Set(Fixtures.searchRows.map(\.id)).count, Fixtures.searchRows.count, "distinct row ids")
+        let (state, pill) = Fixtures.searchEditNameState(.clash)
+        XCTAssertEqual(pill, .renamed)
+        XCTAssertEqual(state.selectedIndex, 1)
+        XCTAssertEqual(state.selected?.id, Fixtures.searchRows[1].id)
+        XCTAssertEqual(state.selected?.title, "Invoice from Acme 2")
+        XCTAssertEqual(state.selected?.path, "\(Fixtures.organizedFolder)/Receipts/Invoice from Acme 2.png")
+        XCTAssertEqual(state.items.first?.title, "Tweet semiconductor flashcards", "the other rows keep their names")
+        XCTAssertEqual(state.statusLine?.text,
+                       "Renamed to “Invoice from Acme 2”: “Invoice from Acme” is already in this folder.")
     }
 }
 
@@ -59,7 +94,9 @@ extension Fixtures {
         shot("Tweet semiconductor flashcards", source: "x.com", type: .tweet, minutes: -6,
              tags: ["semiconductor", "flashcards", "chips"],
              description: "A thread of flashcards that explains how chips are made, from wafers to packaging."),
-        shot("Invoice from Acme Cloud Services for November", source: "Mail", type: .receipt, minutes: -74,
+        // Sorted into a subfolder of the organized folder: the Folder line reads "Screenshots › Receipts" (wave 2).
+        shot("Invoice from Acme Cloud Services for November", folder: "\(organizedFolder)/Receipts", source: "Mail",
+             type: .receipt, minutes: -74,
              tags: ["invoice", "acme", "billing"], description: "November invoice for cloud hosting, total $248.12, due December 5."),
         shot("Swift concurrency error in Xcode", source: "Xcode", type: .code, minutes: -1_440,
              tags: ["swift", "xcode", "concurrency"], description: "Compiler error: sending 'fm' risks causing data races."),
@@ -79,6 +116,9 @@ extension Fixtures {
         return row
     }
 
+    /// The organized folder in Settings (the Figma row is in it, the invoice in its Receipts subfolder).
+    static let organizedFolder = "/Users/parag/Pictures/Screenshots"
+
     /// The source list the panel loads (`ScreenshotIndex.sources()`): many sources, one long name (design §7).
     static let searchSources: [SourceFacet] = [
         ("Slack", 64), ("X", 41), ("GitHub", 27), ("Mail", 18), ("Xcode", 12),
@@ -91,6 +131,7 @@ extension Fixtures {
                        date: DateFilter? = nil, datePicker: Bool = false, source: String? = nil,
                        sourcePicker: Bool = false) -> some View {
         var state = SearchWindowState(now: now, time: time)
+        state.organizedFolder = organizedFolder
         state.setSources(total == 0 ? [] : searchSources)  // an empty index has no source: the pill is disabled
         if batch { state.showBatch(Array(searchRows.prefix(4)).map(\.path)) }
         state.setText(text)
@@ -119,6 +160,130 @@ extension Fixtures {
         return searchView(state, copied: false, problem: nil, pill: pill)
     }
 
+    /// Edit name (wave 2 ticket 07, design §5.2) on the invoice: the editor open, the editor with the unusable-name
+    /// error, and the result of a name that was taken (the "✓ Renamed" pill and the status line).
+    enum EditNameSnapshot {
+        case editing, unusableName, clash
+    }
+
+    static func searchEditName(_ stage: EditNameSnapshot) -> some View {
+        let (state, pill) = searchEditNameState(stage)
+        return searchView(state, copied: false, problem: nil, pill: pill)
+    }
+
+    /// The state behind `searchEditName(_:)`, checked by `testTheEditNameClashSnapshotRenamesTheSelectedInvoice`.
+    static func searchEditNameState(_ stage: EditNameSnapshot) -> (SearchWindowState, SearchPill?) {
+        var state = SearchWindowState(now: now, time: time)
+        state.organizedFolder = organizedFolder
+        state.setSources(searchSources)
+        state.apply(ScreenshotSearchResult(rows: searchRows, matchCount: searchRows.count, totalCount: 214), for: state.query)
+        state.moveSelection(by: 1)
+        state.beginEditing()
+        var pill: SearchPill?
+        switch stage {
+        case .editing:
+            break
+        case .unusableName:
+            state.setEditingText("...")
+            if let commit = state.commitEdit() {
+                _ = state.finishEdit(commit, failed: ManualRenameError.unusableName("..."))
+            }
+        case .clash:
+            state.setEditingText("Invoice from Acme")
+            if let commit = state.commitEdit() {
+                let final = URL(fileURLWithPath: "\(organizedFolder)/Receipts/Invoice from Acme 2.png")
+                _ = state.finishEdit(commit, renamed: ManualRenameResult(finalURL: final, undoRecordID: UUID(),
+                                                                         takenStem: "Invoice from Acme"))
+            }
+            pill = .renamed
+        }
+        return (state, pill)
+    }
+
+    /// Analyze Again states (wave 2 ticket 08) on the selected invoice (row 2), through core's state machine.
+    enum AnalyzeSnapshot {
+        case waiting, analyzing, held, renamed, keptYourName, keptRestored, excluded, paused, failed, rowIndicators
+        case consentCloudflare, consentCustomEndpoint, dropped, unavailable
+    }
+
+    /// The question Settings asks for `backend`, not allowed yet (ticket 09's card shows it word for word).
+    static func consentAvailability(_ backend: AppSettings.Backend) -> AnalyzeAgainAvailability {
+        var settings = AppSettings()
+        settings.backend = backend
+        settings.clairicAccountID = "0123456789abcdef0123456789abcdef"
+        settings.customEndpointURL = URL(string: "http://gpu-box.lan:8080/v1")
+        settings.customModelName = "inkling-2-mini"
+        settings.uploadGrants = []
+        // The real gate's answer (a saved token for Cloudflare): set up, not allowed.
+        let readiness = BackendGate.readiness(settings: settings, hasClairicToken: true)
+        return AnalyzeAgainAvailability(settings: settings, readiness: readiness, generation: 0)
+    }
+
+    static func searchAnalyze(_ stage: AnalyzeSnapshot) -> some View {
+        searchView(searchAnalyzeState(stage), copied: false, problem: nil)
+    }
+
+    static func searchAnalyzeState(_ stage: AnalyzeSnapshot) -> SearchWindowState {
+        var state = SearchWindowState(now: now, time: time)
+        state.organizedFolder = organizedFolder
+        state.setSources(searchSources)
+        var rows = searchRows
+        if stage == .keptYourName {
+            rows[1].path = "\(organizedFolder)/Receipts/Acme March.png"
+            rows[1].titleSource = .user
+        }
+        state.apply(ScreenshotSearchResult(rows: rows, matchCount: rows.count, totalCount: 214), for: state.query)
+        state.moveSelection(by: 1)
+        state.analyzeAgainAvailability = .available(.cloudflare)
+        let invoice = rows[1]
+        let id = invoice.id
+        let receipts = "\(organizedFolder)/Receipts"
+        func finished(_ outcome: ReanalysisOutcome) {
+            _ = state.finishAnalyzeAgain(rowID: id, .finished(ReanalysisReport(outcome: outcome, before: invoice)))
+        }
+        switch stage {
+        case .waiting:
+            _ = state.pressAnalyzeAgain()
+        case .analyzing:
+            _ = state.pressAnalyzeAgain()
+            _ = state.setAnalyzeAgainJobs([id: .running])
+        case .held:
+            _ = state.pressAnalyzeAgain()
+            _ = state.setAnalyzeAgainJobs([id: .held(.needsAttention("Cloudflare API token is not set"))])
+        case .renamed:
+            finished(.updated(finalURL: URL(fileURLWithPath: "\(receipts)/Acme Cloud invoice November 2026.png"),
+                              renamed: true, moved: false, titleKept: nil, suggestedTitle: nil))
+        case .keptYourName:
+            finished(.updated(finalURL: URL(fileURLWithPath: invoice.path), renamed: false, moved: false,
+                              titleKept: .yourName, suggestedTitle: "Acme invoice for November"))
+        case .keptRestored:
+            finished(.updated(finalURL: URL(fileURLWithPath: invoice.path), renamed: false, moved: false,
+                              titleKept: .restoredByUndo, suggestedTitle: nil))
+        case .excluded:
+            finished(.refused(.excluded(ExcludeRules.Rule(.filenameContains, "1Password"))))
+        case .paused:
+            finished(.refused(.paused(until: now.addingTimeInterval(32 * 60))))
+        case .failed:
+            _ = state.finishAnalyzeAgain(rowID: id, .failed(UserFacingProblem(message: "Cloudflare API token was rejected",
+                                                                               needsSettings: true)))
+        case .rowIndicators:
+            // Design §5.4: analyzing (spinner), queued (clock) and held (clock in the warning color) on three rows.
+            _ = state.setAnalyzeAgainJobs([rows[0].id: .running, id: .queued, rows[2].id: .held(.offline)])
+        case .consentCloudflare:
+            state.analyzeAgainAvailability = consentAvailability(.clairic)
+            _ = state.pressAnalyzeAgain()
+        case .consentCustomEndpoint:
+            state.analyzeAgainAvailability = consentAvailability(.customEndpoint)
+            _ = state.pressAnalyzeAgain()
+        case .dropped:
+            finished(.skipped(.awaitingConsent))
+        case .unavailable:
+            state.analyzeAgainAvailability = .unavailable(reason: "Cloudflare API token is not set")
+            _ = state.pressAnalyzeAgain()
+        }
+        return state
+    }
+
     static func searchIndexError() -> some View {
         var state = SearchWindowState()
         let problem = UserFacingProblem(message: "the index file is damaged")  // core maps SQLITE_NOTADB to this
@@ -133,6 +298,7 @@ extension Fixtures {
         if let problem { model.showProblem(problem) }
         switch pill {
         case .copied?: model.showCopied()
+        case .renamed?: model.showRenamed()
         case .textCopied?: model.showTextCopied()
         case .noText?: model.showNoText()
         case .problem(let message)?: model.showProblem(message)
