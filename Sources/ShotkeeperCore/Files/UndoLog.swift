@@ -35,6 +35,7 @@ public enum UndoError: Error, Equatable, Sendable {
 ///   `{"kind":"move","id":…,"timestamp":…,"from":…,"to":…}` (plus `"batch":…` when one run wrote it) and, after an
 ///   undo, `{"kind":"undo","id":…,"timestamp":…}`.
 /// Survives restarts; unreadable lines (e.g. a truncated last line after a crash) are skipped. Thread-safe.
+/// Its revert never overwrites and never deletes a user file; moves to the Trash only from `FileOrganizer.trash(_:)`.
 public final class UndoLog: @unchecked Sendable {
     public let fileURL: URL
     private let organizer: FileOrganizer

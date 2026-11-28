@@ -15,21 +15,51 @@ public enum FileOrganizerError: Error, Equatable, Sendable {
     /// Cross-volume copy did not match the source size; the copy was removed and the source left in place.
     case copyVerificationFailed(String)
     case io(operation: String, path: String, errno: Int32)
+    /// Only from `trash(_:)`: the file was not moved to the Trash and is still at its path. Nothing was deleted.
+    case trashFailed(path: String, reason: TrashFailure)
+    /// Only from `trash(_:)`: the Trash call reported success but gave no location, so Undo can't find the file.
+    /// It is probably in the Trash. Apple documents no such case; this is a defensive check
+    /// (`docs/research/trash-and-last-used.md` §1 "Is `resultingItemURL` always filled in?").
+    case trashedWithoutLocation(String)
+}
+
+/// Why `FileOrganizer.trash(_:)` left a file where it was.
+public enum TrashFailure: Error, Equatable, Sendable {
+    /// The file's volume has no Trash (or this system has none: the Linux default primitive).
+    case noTrashOnVolume
+    /// The file system refused: no permission to move the file or to write to the Trash.
+    case permission
+    /// Any other error, as "<domain> <code>" (never the error's message, which can hold a path).
+    case other(String)
 }
 
 /// Renames a screenshot to `<stem>.<original ext>` in place, or moves it into another folder. Never overwrites and
-/// never deletes a user file: every rename is a no-replace rename (see `NoReplaceRename`); on a name collision it
-/// retries with "Title 2.png", "Title 3.png", …. Across volumes it copies into a hidden temp file in the destination
-/// folder, no-replace-renames that, verifies the size, and only then removes the source.
+/// never deletes a user file; moves to the Trash only from `trash(_:)`. Every rename is a no-replace rename (see
+/// `NoReplaceRename`); on a name collision it retries with "Title 2.png", "Title 3.png", …. Across volumes it copies
+/// into a hidden temp file in the destination folder, no-replace-renames that, verifies the size, and only then
+/// removes the source.
 public struct FileOrganizer: Sendable {
     /// Highest collision suffix tried before giving up.
     public var maxCollisionSuffix: Int = 9999
 
     /// Returns 0 or an errno. Injected in tests (e.g. to force EXDEV).
     let renameNoReplace: @Sendable (String, String) -> Int32
+    /// Moves one item to the Trash and returns where it went (nil if the call didn't say). Throws and leaves the
+    /// item in place on failure. Default: `systemTrash`. Injected in tests, which never use the system Trash.
+    let trashPrimitive: @Sendable (URL) throws -> URL?
 
-    public init() { self.renameNoReplace = NoReplaceRename.rename }
-    init(renameNoReplace: @escaping @Sendable (String, String) -> Int32) { self.renameNoReplace = renameNoReplace }
+    public init() {
+        self.renameNoReplace = NoReplaceRename.rename
+        self.trashPrimitive = Self.systemTrash
+    }
+    init(renameNoReplace: @escaping @Sendable (String, String) -> Int32) {
+        self.renameNoReplace = renameNoReplace
+        self.trashPrimitive = Self.systemTrash
+    }
+    init(trashPrimitive: @escaping @Sendable (URL) throws -> URL?) {
+        self.renameNoReplace = NoReplaceRename.rename
+        self.trashPrimitive = trashPrimitive
+    }
 
     /// Renames and/or moves `source`. `stem == nil` keeps the current name; `folder == nil` keeps the current folder.
     /// Returns the final URL (unchanged `source` when there was nothing to do).
@@ -60,6 +90,58 @@ public struct FileOrganizer: Sendable {
         guard try place(source, candidates: [destination.standardizedFileURL]) != nil else {
             throw FileOrganizerError.destinationExists(destination.path)
         }
+    }
+
+    /// Moves `url` to the Trash and returns the item's URL there (its name may differ after a clash in the Trash).
+    /// The only code in the repository that puts a user file in the Trash (CODING_STANDARDS #1); only Clean Up may
+    /// call it, after the user ticked the file and confirmed. It never deletes and never falls back to deleting:
+    /// a volume without a Trash, a permission error or any other error throws `.trashFailed` and the file stays at
+    /// its path. A success with no resulting URL throws `.trashedWithoutLocation`.
+    public func trash(_ url: URL) throws -> URL {
+        guard FileManager.default.fileExists(atPath: url.path) else { throw FileOrganizerError.sourceMissing(url.path) }
+        let resulting: URL?
+        do { resulting = try trashPrimitive(url) }
+        catch let error as FileOrganizerError { throw error }
+        catch { throw FileOrganizerError.trashFailed(path: url.path, reason: Self.trashFailure(for: error)) }
+        guard let resulting else { throw FileOrganizerError.trashedWithoutLocation(url.path) }
+        return resulting
+    }
+
+    /// The default Trash primitive. On macOS: `FileManager.trashItem(at:resultingItemURL:)`, chosen over
+    /// `NSWorkspace.recycle` (same Put Back behaviour per Apple DTS, synchronous, documents the resulting URL and the
+    /// rename on a clash, no AppKit). Deliberately not wrapped in an `NSFileCoordinator` block (deadlock report).
+    /// Put Back in Finder is best-effort (open Apple bug r. 23153124); Undo is the way back Shotkeeper controls.
+    /// Source: `docs/research/trash-and-last-used.md` §1. Linux Foundation has no `trashItem` ([O2] there), so on
+    /// Linux it throws `.noTrashOnVolume` ("no Trash on this system") and touches nothing.
+    static func systemTrash(_ url: URL) throws -> URL? {
+        #if canImport(Darwin)
+        var resulting: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &resulting)
+        return resulting as URL?
+        #else
+        throw TrashFailure.noTrashOnVolume
+        #endif
+    }
+
+    /// Sorts a Trash error into a reason for the user. Only changes the wording: every reason leaves the file in place.
+    /// Apple documents no error for "this volume has no Trash" (research §1, "External, network and iCloud Drive
+    /// volumes"); `featureUnsupported` is taken as that case until real-Mac checks 3 and 4 show the actual code.
+    static func trashFailure(for error: any Error) -> TrashFailure {
+        if let failure = error as? TrashFailure { return failure }
+        let ns = error as NSError
+        let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+        for e in [ns, underlying].compactMap({ $0 }) {
+            switch (e.domain, e.code) {
+            case (NSCocoaErrorDomain, CocoaError.Code.fileReadNoPermission.rawValue),
+                 (NSCocoaErrorDomain, CocoaError.Code.fileWriteNoPermission.rawValue),
+                 (NSPOSIXErrorDomain, Int(EACCES)), (NSPOSIXErrorDomain, Int(EPERM)):
+                return .permission
+            case (NSCocoaErrorDomain, CocoaError.Code.featureUnsupported.rawValue):
+                return .noTrashOnVolume
+            default: continue
+            }
+        }
+        return .other("\(ns.domain) \(ns.code)")
     }
 
     /// "Title.png" for suffix 1, else "Title 2.png", "Title 3.png", ….
