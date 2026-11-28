@@ -700,3 +700,10 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   including the rehearsal with the Sparkle fetch. Opened PR 44 (`t3/auto-update` → main, merges cleanly) and started a
   high-effort final review covering P1–P5, seams, the first release and future updatability. The `v0.2.0` tag follows
   merge.
+- 2026-11-28: Final review of PR 44 (auto-update → main): merge. P1, P2 and P4 are met, checked against live repo
+  settings. P3 is met by Parag's report. P5 waits for the 0.2.0 → 0.2.1 update. 0.2.0 → 0.3.0 stays updatable: the
+  same feed and key, build 300 > 200, and a `certificate leaf` DR. I fixed the should-fix myself in `96c4e42` on
+  `t3/auto-update`: secrets were inherited by every child process (CODING_STANDARDS #2). Each is now copied to an
+  unexported variable and unset, and the self-test fakes fail if a secret reaches their environment (shown to fail
+  with the unset removed). Other nits fixed: the "stops before signing" wording and the superseded identity line.
+  Left as-is: the `gh` error-text and asset-state citations, and the repeated SHA-1 grep.
