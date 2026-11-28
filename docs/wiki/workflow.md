@@ -715,3 +715,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   https://github.com/paragrudani1/shotkeeper/releases/tag/v0.2.0 is published, not a draft, with `Shotkeeper-0.2.0.zip`
   (4,602,303 bytes) and `appcast.xml`. The live appcast has version 200, short version 0.2.0, minimum macOS 15.0 and
   an `edSignature`. No one has run it on a real Mac yet; Parag reports problems as feedback.
+- 2026-11-28: Ticket 08 agent opened PR 45 (head `6f6b7e5`, 786 Linux tests). All five extra items are done. Rename is
+  one index write; Save resolves the path from the index. The reanalyze final write is now conditional ("row unchanged
+  since read", text columns never written, one retry), and it was not covered before. Departures: a simpler title
+  turn-over, and a disabled-looking ✦ that can still be clicked to explain. A high-effort review started.
