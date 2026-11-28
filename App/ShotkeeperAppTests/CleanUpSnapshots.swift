@@ -104,13 +104,17 @@ extension Fixtures {
 
     /// Hundreds of rows, thousands of files checked, and files skipped while listing (design §6).
     static var cleanUpManyPlan: CleanUpPlan {
-        let groups = (0..<240).map { n in
-            CleanUpGroup(id: "g\(n)", copies: [
-                cleanUpCopy(cleanUpOrganized + "/Receipts/Receipt \(n).png", .indexed, size: Int64(400_000 + n * 1_000),
-                            daysAgo: Double(n), title: "Receipt \(n) from the corner shop"),
-                cleanUpCopy(cleanUpDesktop + "/Screenshot 2026-10-\(String(format: "%02d", n % 28 + 1)) at 10.00.\(n % 60).png",
-                            size: Int64(400_000 + n * 1_000), daysAgo: Double(n)),
-            ], keepReason: .hasSearchEntry)
+        // Split into typed steps: one expression timed out the type checker in CI (PR 54, run 46199520386).
+        let groups = (0..<240).map { (n: Int) -> CleanUpGroup in
+            let size = Int64(400_000 + n * 1_000)
+            let daysAgo = Double(n)
+            let day: String = String(format: "%02d", n % 28 + 1)
+            let desktopName: String = "/Screenshot 2026-10-\(day) at 10.00.\(n % 60).png"
+            let kept: CleanUpCandidate = cleanUpCopy(cleanUpOrganized + "/Receipts/Receipt \(n).png", .indexed,
+                                                     size: size, daysAgo: daysAgo,
+                                                     title: "Receipt \(n) from the corner shop")
+            let copy: CleanUpCandidate = cleanUpCopy(cleanUpDesktop + desktopName, size: size, daysAgo: daysAgo)
+            return CleanUpGroup(id: "g\(n)", copies: [kept, copy], keepReason: .hasSearchEntry)
         }
         return cleanUpPlan(groups: groups, files: 3_512, known: 1_204,
                            skipped: .init(unreadable: 14, outsideScope: 30, stillProcessing: 6))
