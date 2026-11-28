@@ -581,12 +581,10 @@ final class ReanalyzeTests: XCTestCase {
         let row = try await indexedScreenshot()
         let feed = index.changes()
         _ = try await processor(StubAnalyzer(newAnalysis())).reanalyze(rowID: row.id)
-        var events: [IndexChange] = []
-        for await change in feed {
-            events.append(change)
-            if change.path == desktop("Acme Invoice For November.png").path, events.count == 2 { break }
-        }
         let expected = desktop("Acme Invoice For November.png").path
+        let events = await collectOrFail(feed, "the move and the save", until: { events in
+            events.count == 2 && events[1].path == expected
+        }) ?? []
         XCTAssertEqual(events, [IndexChange(.updated, id: row.id, path: expected),
                                 IndexChange(.updated, id: row.id, path: expected)], "the move, then the save")
     }

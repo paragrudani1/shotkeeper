@@ -217,3 +217,13 @@ deviations go here. Ticket 02 created this page; later tickets append dated line
   title, a second App Shortcut for Find Screenshots, a Find parameter missing, and no `Metadata.appintents`.
 - Pending: `macos-app` CI on the PR (the intent, provider and app test compile and run only there), and the real-Mac
   checks in the PR body (`SK Search`, `SK Search empty`).
+
+## Merges from main
+
+- 2026-11-28: **`origin/main` merged into `t3/wave3`** (PR 44 auto-update: Sparkle, Check for Updates…, release
+  workflow, macOS 15 settings; PR 46 test timeouts). Conflicts: `scripts/lint.sh` (core-imports keeps the
+  AppIntents/CoreSpotlight ban, self-test expects 40), `docs/wiki/index.md` (both sides' lines kept),
+  `ScreenshotIndexTests` (cancel test reads both streams through `collectOrFail`). Rule `test-await-loop` moved four
+  wave 2 loops (`ProcessingQueueTests` ×2, `ReanalyzeTests`, `ScreenshotProcessorSubfolderTests`) to `collectOrFail`.
+  The App Intents metadata check sits after the Release build and before the release rehearsal steps. Lint and Linux
+  core tests green (738 tests).

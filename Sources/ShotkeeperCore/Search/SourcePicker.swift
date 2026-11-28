@@ -74,7 +74,8 @@ extension SearchWindowState {
 
     public var sourcePillHelp: String {
         if sourcePillIsDisabled { return Self.sourceDisabledReason }
-        return sourceName.map { "\($0). Change the source (⌘S)" } ?? "Filter by app or site (⌘S)"
+        let hint = SearchKeyMap.shortcutHint(for: .sourceFilter)
+        return sourceName.map { "\($0). Change the source\(hint)" } ?? "Filter by app or site\(hint)"
     }
 
     /// The loaded list is empty (empty index, or no row has a source) and no source is chosen. Never disabled before

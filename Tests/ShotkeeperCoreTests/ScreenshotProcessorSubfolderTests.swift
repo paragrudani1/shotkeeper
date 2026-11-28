@@ -223,8 +223,7 @@ final class ScreenshotProcessorSubfolderTests: XCTestCase {
         _ = try await processor(StubAnalyzer(shot(.receipt, source: "Mail"))).process(source)
         index = nil
 
-        var received: [IndexChange] = []
-        for await change in changes { received.append(change) }
+        let received = await collectOrFail(changes, "the change feed to finish once the index is released") ?? []
         let id = try XCTUnwrap(received.first?.id)
         XCTAssertEqual(received, [IndexChange(.inserted, id: id, path: source.path),
                                   IndexChange(.updated, id: id, path: path("Receipts/Invoice From Acme.png").path),

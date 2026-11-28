@@ -99,6 +99,12 @@ public enum SearchKeyMap {
         return nil
     }
 
+    /// " (⌘D)" for `.dateFilter`, " (⇧⌘C)" for `.copyText`: the shortcut as tooltips end with it, built from
+    /// `bindings` so the text can't drift from the key. Empty for a key without a ⌘ shortcut.
+    public static func shortcutHint(for key: SearchKey) -> String {
+        commandShortcutText(for: key).map { " (\($0))" } ?? ""
+    }
+
     /// The character the ANSI (US) layout prints on the physical key `keyCode`, lower-cased: "c" for `KeyCode.c`.
     public static func physicalCharacter(_ keyCode: Int) -> Character? {
         guard KeyCode.isCharacterKey(keyCode) else { return nil }

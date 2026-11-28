@@ -208,7 +208,7 @@ final class ReadExistingTextMenuTests: XCTestCase {
         func message(_ phase: ReadExistingTextProgress.Phase, read: Int, failed: Int) -> String? {
             MenuText.readExistingTextResult(ReadExistingTextProgress(phase: phase, left: 0, read: read, failed: failed))
         }
-        XCTAssertEqual(message(.finished, read: 180, failed: 0), "Read the text in 180 screenshots")
+        XCTAssertEqual(message(.finished, read: 180, failed: 0), "Read the text in 180 screenshots.")
         XCTAssertEqual(message(.finished, read: 178, failed: 2), "Read the text in 178 screenshots. 2 could not be read.")
         XCTAssertEqual(message(.finished, read: 1, failed: 1), "Read the text in 1 screenshot. 1 could not be read.")
         XCTAssertEqual(message(.finished, read: 0, failed: 2), "The text in 2 screenshots could not be read.")

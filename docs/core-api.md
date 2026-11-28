@@ -142,7 +142,7 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     left, as Vision reports it).
   - `TextRecognitionRunner` (actor): `start()` reads the rows still `pending`, then each row that becomes `pending`
     (index `changes()`), one at a time, newest first, at utility priority; `stop()` (quit) starts no new row.
-    `drain()` reads until none is left. Missing file → `.failed` "file missing" (`fileMissingReason`); a recognizer
+    `drain()` (internal, for tests) reads until none is left. Missing file → `.failed` "file missing" (`fileMissingReason`); a recognizer
     error → `.failed` "could not read the text (<domain> <code>)", never its description. Writes go through
     `setRecognizedText`, so a row whose content changed, or that was renamed or moved back by Undo, during the read is
     read again (at its new path). A write that throws ends the pass; the row stays `pending` until the next change or
@@ -265,11 +265,14 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `accessibilityLabel`/`Hint`; nil hides it; a never-read row shows `.copyText`); late-copy rule:
     `requestCopyText(pasteboardChangeCount:)` remembers a `.wait` or `.readFirst` as `waitingTextCopy` (only the last counts; moving the selection, a new query or hiding drops it), then after
     each refresh `resolveWaitingTextCopy(pasteboardChangeCount:) -> LateTextCopy?` (`.waiting`, `.dropped`,
-    `.perform(outcome)`). `SearchKeyMap`: ⇧⌘C (`.copyText`, trigger `.shiftCommand("c")`).
+    `.perform(outcome)`); `cancelWaitingTextCopy(id:)` drops a copy waiting for row `id` when its read will not happen
+    (the request threw, or the runner did not queue the row); a copy waiting for another row is kept. `SearchKeyMap`: ⇧⌘C (`.copyText`, trigger `.shiftCommand("c")`).
   - `SearchKeyMap` (added 2026-11-28): the search window's key table. `bindings` (`SearchKeyBinding`: a `SearchKeyTrigger`
-    `.plain(keyCode:)` or `.command(Character)` → a `SearchKey`: up, down, open, close, space, copyImage, reveal,
-    quickLook, `chip(_)`), `plain(keyCode:modifiers:)` (no ⌘⌥⌃⇧), `command(keyCode:modifiers:characters:)` (typed ASCII
+    `.plain(keyCode:)`, `.command(Character)` or `.shiftCommand(Character)` (⇧⌘ plus a letter; only ⇧⌘C is bound) → a
+    `SearchKey`: up, down, open, close, space, copyImage, reveal, quickLook, `chip(_)`, dateFilter (⌘D), sourceFilter
+    (⌘S), deleteBackward, copyText (⇧⌘C)), `plain(keyCode:modifiers:)` (no ⌘⌥⌃⇧), `command(keyCode:modifiers:characters:)` (typed ASCII
     letter/digit, else the ANSI physical key via `physicalCharacter(_:)`), `commandShortcutText(for:)` ("⌘C"),
+    `shortcutHint(for:)` (" (⌘D)", the tooltip ending, built from `bindings`),
     `reservedCommandCharacters` (A V X Z H M Q stay free). `SearchKeyMapTests` fail when two actions share a key. The app
     only translates `NSEvent`s (`SearchPanel.swift`) and performs the action (`SearchPanelController.handle`).
   - Find Screenshots (wave 3 ticket 02, 2026-11-28): **`FindScreenshotsRequest`** (`Search/FindScreenshotsRequest.swift`),
@@ -334,6 +337,10 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `HotKeyRules.problem(with:)` → `HotKeyProblem?` (needs ⌘ or ⌃, plain ⌘ is left to apps, known macOS shortcuts);
     `registrationProblem(status:)` for a `RegisterEventHotKey` failure; `HotKeyProblem.message(for:)`.
   - `CredentialStore`, `CredentialKey.cloudflareAPIToken`, `.customEndpointAPIKey`, `InMemoryCredentialStore`.
+- **Release/** (release job only, not the app; called by `shotkeeper-cli release-plan`)
+  - `ReleasePlan.make(tag:previousTag:changelog:)` → `marketingVersion`, `buildNumber` (MAJOR×10000+MINOR×100+PATCH),
+    `tag`, `archiveName` (`Shotkeeper-<version>.zip`), `title`, `notesMarkdown`, `notesHTML`; `outputFiles` (`notes.md`,
+    `Shotkeeper-<version>.html`), `githubOutput(directory:)`. Throws `ReleasePlanError`, whose `message` is the log line.
 - **Runtime/**
   - `ModelCatalog.all` (4-bit, 3-bit, 2-bit `ModelVariant`s with pinned revisions, sizes, min RAM, warnings).
   - `BackendRecommender.recommend(physicalMemoryBytes:)` (use `ProcessInfo.processInfo.physicalMemory`) →

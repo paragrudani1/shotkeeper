@@ -399,9 +399,7 @@ final class ScreenshotIndexTests: XCTestCase {
         XCTAssertEqual(b.note, "renamed by the user")
         XCTAssertEqual(b.titleSource, .user)
         XCTAssertEqual(try index.search("march").map(\.path), ["/a.png"], "FTS follows the title")
-        var iterator = changes.makeAsyncIterator()
-        var seen: [IndexChange] = []
-        while seen.count < 4, let change = await iterator.next() { seen.append(change) }
+        let seen = await collectOrFail(changes, "four changes", until: { $0.count == 4 }) ?? []
         XCTAssertEqual(seen.suffix(2).map(\.path), ["/a.png", "/b.png"], "each rename publishes `.updated`")
     }
 
@@ -617,11 +615,8 @@ final class ScreenshotIndexTests: XCTestCase {
     /// Everything `stream` yields until it finishes. Free the index first: that is what finishes it.
     private func collect(_ stream: AsyncStream<IndexChange>, file: StaticString = #filePath,
                          line: UInt = #line) async -> [IndexChange] {
-        await awaitResult("the change stream to finish (it ends when the index is freed)", file: file, line: line) {
-            var changes: [IndexChange] = []
-            for await change in stream { changes.append(change) }
-            return changes
-        } ?? []
+        await collectOrFail(stream, "the change stream to finish (it ends when the index is freed)", file: file,
+                            line: line) ?? []
     }
 
     func testChangesReportInsertUpdateAndRemoveInCommitOrder() async throws {
@@ -703,12 +698,13 @@ final class ScreenshotIndexTests: XCTestCase {
         // The iterating task signals each change, so the test waits for the event rather than polling for 2 s of
         // real time, which a CPU-starved worker could outlast (2026-11-28).
         let (arrivals, arrived) = AsyncStream.makeStream(of: Void.self)
-        let iterating = Task { for await _ in changes { received.mutate { $0 += 1 }; arrived.yield() } }
-        try index.save(.testRow("/a.png"))
-        _ = await awaitResult("the iterating task to receive the change", seconds: 60) {
-            for await _ in arrivals { return true }
-            return false
+        let iterating = Task {
+            await collectOrFail(changes, "the iteration to be cancelled", until: { seen in
+                received.set(seen.count); arrived.yield(); return false
+            })
         }
+        try index.save(.testRow("/a.png"))
+        await collectOrFail(arrivals, "the iterating task to receive the change", until: { $0.count == 1 })
         XCTAssertEqual(received.get, 1, "the task is iterating")
         XCTAssertEqual(index.subscriberCount, 1)
 

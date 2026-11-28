@@ -19,10 +19,17 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
   index migration (3) for the text columns, FTS rebuild and filter indexes, a deviation from the spec's two;
   `ftsColumns` and weights; the conditional text write. Ticket 02's date filter: core `DateFilter`, picker state in
   core, Esc order, newest-taken order with a date, no-match buttons, the `screenshots_taken_at` query plan, one clock
-  and calendar for index and panel, real-Mac checks (2026-11-28). Ticket 06's Copy Text: the badge on the image
-  (a departure from a button), ⇧⌘C, the late-copy rule, the panel refreshing on index changes, the interim
-  never-read behaviour until 07 (2026-11-28). Tickets 07 and 08: read on demand, "Read Text in Existing
-  Screenshots…", column `text_status_before_run` (migration 3 amended before release), Stop and Copy Text (2026-11-28).
+  and calendar for index and panel, real-Mac checks (2026-11-28). Ticket 03's source filter: the `SourceKey`
+  normalization rule (fold case, diacritics and width, drop `www.` and a lone top-level domain, no alias table).
+  Ticket 04's text runner and its privacy rule: recognized text never leaves the Mac (never in a prompt, tags, logs or
+  CLI output). Ticket 06's Copy Text: the badge on the image (a departure from a button), ⇧⌘C, the late-copy rule,
+  the panel refreshing on index changes, the interim never-read behaviour until 07 (2026-11-28). Tickets 07 and 08:
+  read on demand, "Read Text in Existing Screenshots…", column `text_status_before_run` (migration 3 amended before
+  release), Stop and Copy Text (2026-11-28).
+- [mac-checklist-wave1](mac-checklist-wave1.md): the consolidated real-Mac checklist for wave 1 (tickets 02–08), each
+  item marked agent-checkable or needing Parag (2026-11-28).
+- 2026-11-28: story 50 of the wave 1 spec ("as a user on macOS 14") is superseded by decision D1 (minimum macOS 15);
+  see [architecture](architecture.md).
 - [subfolders-and-retitle](subfolders-and-retitle.md): wave 2 (subfolders, Edit name, Analyze Again): consent
   generalized as `UserUploadAuthorization`, CODING_STANDARDS #2 reworded; index migration 4 `title_source` with the
   note backfill, `rename(_:to:asSuggestedTitle:)` (2026-11-28).
@@ -35,6 +42,15 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
 - [ui-polish](ui-polish.md): UI polish PRs (spec `../specs/ui-polish-2026-11.md`): toast batching, restored-by-undo rule, status item menu, focus, deviations; PR 2 search window rules, Quick Look, batch view; PR 3 setup steps, consent and watch gate, computed Clairic cost, icon geometry (2026-11-21); the consent choke point `UploadConsent.decide` (2026-11-22); PR 4 Settings scene, shortcut recorder, filename style, contrast; app icon: one geometry source, SVG + asset catalog + Icon Composer `.icon` (shipped on every macOS, Parag's decision), glyph stays code-drawn (2026-11-22).
 
 - [prefactor-app](prefactor-app.md): app prefactor before the eight features: `AppCoordinator` parts (`FolderCapture`, `FileActions`), search-panel action set, search key table in core (`SearchKeyMap`), shared app test harness and row builder, snapshots per screen, `scripts/lint.sh` in CI (2026-11-28).
+
+- [auto-update](auto-update.md): auto-update spec deviations and implementation notes; Parag's decisions (no
+  approval per release, the N → N+1 test on real releases); ticket 01 `ReleasePlan` seam, error lines, file names
+  (`notes.md`, `Shotkeeper-<version>.html` from Sparkle's `generate_appcast` source) (2026-11-28); ticket 06 shared
+  `scripts/select-xcode.sh` and inside-out `scripts/sign-app.sh` (ad-hoc on every push), `deep-sign` lint (2026-11-28);
+  tickets 07/08 Sparkle and the public key; ticket 09 release workflow (`release.yml`, `import-signing-cert.sh`,
+  `make-appcast.sh`, the unsigned-item trap in `generate_appcast`, rehearsal on every push); ticket 10 README
+  (2026-11-28); PR 43 review: `publish` fetches Sparkle's tools against a pinned SHA-256 and re-derives the plan
+  from the tag, strict ed25519 signature check, signing by SHA-1, a second draft is refused (2026-11-28).
 
 ## Standards
 - [../../CODING_STANDARDS.md](../../CODING_STANDARDS.md): review checklist (2026-11-21).

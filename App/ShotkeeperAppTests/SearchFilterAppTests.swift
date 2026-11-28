@@ -95,6 +95,52 @@ final class SearchDateFilterAppTests: XCTestCase {
         controller.model.clearSearch()
         XCTAssertEqual(said, ["Date cleared", "Date cleared", "Filters cleared", "Search cleared", "Search cleared"])
     }
+
+    /// Spec story 5: with the panel open over midnight, "today" moves to the new day. The model's clock and sleep are
+    /// injected: the first wait ends at once with the clock moved past midnight; the next one waits until hidden.
+    func testAnOpenPanelSearchesAgainAtLocalMidnight() async {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Berlin")!
+        let beforeMidnight = ISO8601DateFormatter().date(from: "2026-11-28T22:59:30Z")!  // 23:59:30 in Berlin
+        let afterMidnight = beforeMidnight.addingTimeInterval(31)
+        let clock = LockedValue(beforeMidnight)
+        let waits = LockedValue<[Duration]>([])
+        let searchedAt = LockedValue<[Date]>([])
+        let (secondWait, secondWaitStarted) = AsyncStream<Void>.makeStream()
+        let (cancelled, cancelledContinuation) = AsyncStream<Void>.makeStream()
+        let model = SearchViewModel(
+            debounce: .zero, now: { clock.value }, time: TimeLabel(calendar: calendar),
+            sleep: { duration in
+                let count = waits.withValue { $0.append(duration); return $0.count }
+                if count == 1 { clock.value = afterMidnight; return }
+                secondWaitStarted.yield()
+                do { try await Task.sleep(for: .seconds(3600)) } catch {
+                    cancelledContinuation.yield()
+                    throw error
+                }
+            },
+            search: { _, _, now, _ in
+                searchedAt.withValue { $0.append(now) }
+                return ScreenshotSearchResult(rows: [], matchCount: 0, totalCount: 5)
+            })
+        model.chooseDateForTest(.today)
+        model.refresh()  // the panel is shown
+        var started = secondWait.makeAsyncIterator()
+        _ = await started.next()
+        await model.waitForPendingSearch()
+
+        XCTAssertEqual(waits.value.first, .seconds(30), "until 00:00 in the model's calendar")
+        XCTAssertEqual(searchedAt.value.last, afterMidnight, "the search after midnight resolves the new day")
+        XCTAssertEqual(model.state.date, .today, "the filter is unchanged; only the day it means moved")
+        XCTAssertEqual(waits.value.count, 2, "it waits for the next midnight again")
+
+        model.windowHidden()
+        var stopped = cancelled.makeAsyncIterator()
+        _ = await stopped.next()
+        let searches = searchedAt.value.count
+        await model.waitForPendingSearch()
+        XCTAssertEqual(searchedAt.value.count, searches, "hidden: no more searches at midnight")
+    }
 }
 
 extension SearchViewModel {

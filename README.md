@@ -9,7 +9,8 @@ account. You can also use **Inkling 2 Mini** on your Mac (Shotkeeper installs an
 Inkling 2 Mini in the cloud **through OpenRouter** with your own OpenRouter key, or any OpenAI-compatible server you
 run yourself.
 
-Status: version 0.1.0, early. Read [Known limits](#known-limits) before relying on it.
+Status: version 0.2.0, early. Read [Known limits](#known-limits) before relying on it. To install it, see
+[Install](#install).
 
 ## What it does
 
@@ -27,12 +28,25 @@ Status: version 0.1.0, early. Read [Known limits](#known-limits) before relying 
   comment. Both are written as extended attributes. You can turn this off with "Write Finder tags and comment".
 - **Search window.** Press **⌥⌘S** from anywhere, or use the menu's Search… item. It opens a floating, Spotlight-style
   panel backed by a SQLite FTS5 index of the title, description, tags, visible text (`key_text`, up to 500
-  characters), source app or site, and content type. With an empty query it shows your recent screenshots. Keys:
+  characters), source app or site, content type, and the text Shotkeeper read in the image. With an empty query it
+  shows your recent screenshots. Keys:
   - ↑ / ↓ select a result
   - Return opens it
   - ⌘C copies the image and its file URL
+  - ⇧⌘C copies the text in the screenshot (Copy Text)
   - ⌘R reveals it in Finder
-  - Esc closes the panel
+  - ⌘D opens the date filter, ⌘S the source filter
+  - Esc closes an open filter list, then clears the search and filters, then closes the panel
+- **Date and source filters.** The **Date** and **Source** pills at the end of the type chips narrow the results to
+  the day a screenshot was taken (Today, Yesterday, Last 7 days, Last 30 days, or a custom range) and to the app or
+  site it came from. Type in the source list to narrow it. ⌫ in an open list clears that filter, and **Clear
+  filters** resets type, date and source but keeps your words.
+- **Reads the text in screenshots, on your Mac.** After a new screenshot is analyzed, Shotkeeper reads the text in
+  it with Apple's on-device Vision text recognition, so the words become searchable. **Copy Text** (⇧⌘C, or the
+  badge on the preview image) puts that text on the clipboard as plain text. A screenshot whose text has not been
+  read yet is read when you ask for its text; "Read text again" retries one that could not be read.
+- **Read Text in Existing Screenshots…** (menu item) reads the text in screenshots that were indexed before, newest
+  first, on this Mac. The menu shows "Reading text: N left", and **Stop Reading Text** stops it.
 - **Undo.** Every rename or move is written to an undo log (`undo.jsonl`). The menu item **Undo Last Rename** reverses
   the most recent one and updates the index to match.
 - **Process Existing Screenshots** (menu item) queues screenshots that are already in the watched folder but are not
@@ -47,7 +61,8 @@ Status: version 0.1.0, early. Read [Known limits](#known-limits) before relying 
 - Other settings: requests per minute (default 30), longest image side sent to the model (default 1280 px), launch at
   login, and how long the local model server may sit idle before it stops (default 10 minutes).
 
-App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, `index.sqlite` and `undo.jsonl`.
+App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, `index.sqlite`, `undo.jsonl` and
+`read-existing-text.json` (the progress of a "Read Text in Existing Screenshots…" run).
 
 ## Shortcuts
 
@@ -85,6 +100,15 @@ App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, 
   Screenshots never leave the Mac. The internet is used only for the one-time install and model download.
 - **Custom endpoint:** screenshots go to the URL you enter. If that server is on another machine, they leave your Mac.
 - Screenshots that are excluded, or taken during a 10-minute pause, are not written to the index.
+- **Updates:** Shotkeeper never checks for updates by itself. When you choose **Check for Updates…**, it downloads
+  `appcast.xml` from this repository's GitHub Releases, and if you then choose to install, the update's zip, also from
+  github.com. GitHub sees an ordinary HTTPS request from your Mac. Nothing else is sent, and nothing happens without
+  the click. Sparkle's optional system profile (anonymous Mac and macOS details) stays off: Shotkeeper doesn't turn it
+  on, and Sparkle sends it only when it is enabled (Sparkle 2.10.1 `SPUUpdaterSettings.m`, `currentSendsSystemProfile`;
+  [Customizing Sparkle](https://sparkle-project.org/documentation/customization/), `SUEnableSystemProfiling`).
+- **Recognized text never leaves the Mac.** The text in your screenshots is read by Apple Vision on the Mac, with
+  every backend. It is stored only in `index.sqlite` and reaches the clipboard only when you use Copy Text. It is
+  never sent to a model, written into Finder tags or comments, or logged.
 
 **Which backend to use** (the setup window recommends one based on your Mac's memory, following the rules in
 `BackendRecommender`):
@@ -165,9 +189,33 @@ part. The request format was researched for `llama-server` and `mlx_lm.server`
 ([notes](docs/research/openai-compatible-chat.md)). LM Studio and Ollama also offer OpenAI-compatible endpoints, but
 Shotkeeper has not been tested against them.
 
-## Install the CI build
+## Install
 
-CI builds the app on every push. It needs macOS 15 or later. To install it:
+Needs macOS 15 or later.
+
+1. Download `Shotkeeper-<version>.zip` from the [latest release](https://github.com/paragrudani1/shotkeeper/releases/latest)
+   and double-click it to unzip.
+2. Move `Shotkeeper.app` to `/Applications` **before you open it**. Launch at login only works from there, and
+   updates replace the app where it is.
+3. Open it. Shotkeeper is signed with its own certificate but not notarized by Apple, so macOS blocks it the
+   first time. Open **System Settings → Privacy & Security**, scroll to the message about Shotkeeper, choose
+   **Open Anyway** and confirm. Or, in Terminal, run `xattr -dr com.apple.quarantine /Applications/Shotkeeper.app`
+   and open it again. You only do this once.
+4. It has no Dock icon; look for its icon in the menu bar.
+
+## Update
+
+Shotkeeper never checks for updates by itself. To check, open the Shotkeeper menu and choose **Check for
+Updates…**. If a newer version exists, you see what changed. Choose **Install Update**, and Shotkeeper
+replaces itself and relaunches. Updates are verified with the project's signing key before they are installed.
+
+[After an update, macOS may ask for permissions again. Which dialogs appear, if any, is measured in the first two
+releases (0.2.0 → 0.2.1) and written here then.]
+
+### Install a CI build (testers)
+
+CI builds the app on every push. It needs macOS 15 or later. A CI build counts as older than every release (its
+build number is 1), so **Check for Updates…** moves it to the latest release. To install it:
 
 1. In the repository's GitHub **Actions** tab, open a green **CI** run and download the `Shotkeeper-unsigned`
    artifact. Artifacts are kept for 14 days.
@@ -180,6 +228,15 @@ CI builds the app on every push. It needs macOS 15 or later. To install it:
 4. Move `Shotkeeper.app` to `/Applications`. **Launch at login** only works from there: `SMAppService` reports
    `notFound` for an app in any other location.
 5. Open it. It has no Dock icon; look for its icon in the menu bar.
+
+### Releases (maintainers)
+
+Pushing a tag `vMAJOR.MINOR.PATCH` runs `.github/workflows/release.yml`: it builds the app without secrets, signs
+it with the "Shotkeeper Release" certificate, and publishes `Shotkeeper-<version>.zip` and `appcast.xml` as the
+latest GitHub Release. `CHANGELOG.md` must have a `## <version> (<date>)` section first; it becomes the release
+notes. A run that fails before publishing leaves at most a draft release; delete that draft before re-running (the
+workflow stops before signing while a release or draft for the tag exists). Details:
+[docs/wiki/auto-update.md](docs/wiki/auto-update.md).
 
 ## Build from source
 
@@ -197,6 +254,9 @@ To build from the command line, use the same command as CI:
 xcodebuild build -project App/Shotkeeper.xcodeproj -scheme Shotkeeper -configuration Release \
   -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
 ```
+
+Source builds include the updater. They count as build 1, older than every release, so **Check for Updates…**
+offers the latest release.
 
 Core library tests: run `swift test` at the repository root. This works on macOS and on Linux.
 
@@ -286,8 +346,8 @@ charged in `usage.cost` (US dollars); `shotkeeper-cli analyze --backend openrout
   unit-tested in CI (`macos-latest`); that first run was a look, not a full check of every path.
 - **The local runtime depends on an unmerged mlx-lm pull request** (#2086). The 2-bit and 3-bit builds are in
   mlx-vlm format and may need mlx-vlm instead of mlx-lm.
-- **The build is unsigned and not notarized.** It is ad-hoc signed, and you have to remove the quarantine flag
-  yourself.
+- **Signed with a self-signed certificate, not notarized.** The first open needs **Open Anyway** in System Settings →
+  Privacy & Security (see [Install](#install)). CI builds are only ad-hoc signed.
 - **The Finder comment may not show in Get Info.** It is written as an extended attribute, while Get Info reads
   comments from `.DS_Store`. Spotlight does index it.
 - The index's content hash is size + modification time + the first 64 KiB of the file. It detects files Shotkeeper
@@ -305,14 +365,16 @@ charged in `usage.cost` (US dollars); `shotkeeper-cli analyze --backend openrout
   catalog, backend recommender, install/download/server command lines). It has no third-party dependencies.
 - **`App/`**: the macOS app, defined in `App/project.yml` for XcodeGen and written in Swift 6 language mode. It
   contains `AppCoordinator`, the FSEvents folder watcher, ImageIO downscaling, the extended-attribute writer, Keychain
-  storage, the global hotkey, the search panel, `SMAppService` launch at login, and the `mlx_lm.server` process
-  manager.
+  storage, the global hotkey, the search panel, `SMAppService` launch at login, the `mlx_lm.server` process
+  manager, and Check for Updates… through [Sparkle](https://sparkle-project.org) 2.10.1, the app's only third-party
+  dependency.
 - **Seams:** the core defines protocols that the app implements. The main one is `ScreenshotAnalyzer`, which turns an
   image into a title, description, tags and text. Clairic, OpenRouter, local Inkling and a custom endpoint all sit
   behind it (OpenRouter, local Inkling and a custom endpoint share one OpenAI-compatible client), and
   the pipeline reads the current analyzer for each screenshot, so switching backends takes effect immediately. The
   others are `ImagePreparer`, `FileMetadataWriter` and `CredentialStore`.
-- **`Sources/shotkeeper-cli`**: a command-line tool for making one live analyzer call.
+- **`Sources/shotkeeper-cli`**: a command-line tool for making one live analyzer call, and `release-plan`, which the
+  release workflow uses for the version, build number and release notes.
 
 More detail:
 
