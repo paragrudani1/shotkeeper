@@ -436,3 +436,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
     fully.
   - Next for Shortcuts: build the probe in the `macos-app` CI job (it has Xcode), then the Mac agent installs the
     artifact and Parag does one check by hand in Shortcuts → Apps. Or Parag installs Xcode. This went to Parag.
+- 2026-11-28: Parag chose: **CI builds the Shortcuts probe, the Mac agent installs it, and Parag checks Shortcuts →
+  Apps once**. Also: **no README claim about image text in Spotlight until an overnight check**. Throwaway branch
+  `t3/probe-shortcuts` has its own `probe.yml`; it is never merged. The overnight check: two generated PNGs in
+  `~/Projects/shotkeeper/build/spotlight-overnight/` on the Mac, and a one-off T3 scheduled task for
+  2026-11-29 08:00 UTC that checks `mdfind` through the Mac agent and then deletes the folder.
