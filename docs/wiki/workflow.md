@@ -622,3 +622,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
     tightening it would cost them time.
 - 2026-11-28: **PR #39 merged into `t3/wave1-search`** (`b6f9f8a`). **PR #40 (wave 1 → main)** opened; it merges once
   CI is green. After that, main goes into `t3/wave2`, `t3/wave3` and `t3/auto-update`.
+- 2026-11-28: PR #29 now carries auto-update 07 and 08 (`7a18c2d`). `SUPublicEDKey` is in, CI requires it, and a key
+  that isn't 32 bytes fails the build (per Sparkle 2.10.1 `SUSignatures.m:147-172`). The secret names match the spec;
+  ticket 09's release workflow imports the .p12 itself. #29 had never been reviewed, so a review started.
