@@ -668,11 +668,8 @@ final class ReanalyzeTests: XCTestCase {
         let feed = index.changes()
         _ = try await processor(StubAnalyzer(newAnalysis())).reanalyze(rowID: row.id)
         try index.save(.testRow("/sentinel.png"))  // marks the end of the re-analysis's changes
-        var events: [IndexChange] = []
-        for await change in feed {
-            if change.path == "/sentinel.png" { break }
-            events.append(change)
-        }
+        let events = (await collectOrFail(feed, "the sentinel change", until: { $0.last?.path == "/sentinel.png" }) ?? [])
+            .filter { $0.path != "/sentinel.png" }
         let expected = desktop("Acme Invoice For November.png").path
         // Ticket 08: the move and the analysis are one conditional write (`saveAnalyzedAgain`), so one change.
         XCTAssertEqual(events, [IndexChange(.updated, id: row.id, path: expected)], "one write: path and analysis")

@@ -37,6 +37,9 @@ struct MenuViewState {
     /// Files left in a "Sort Existing Screenshots…" run; nil when none runs. While set, the status line reads
     /// "Sorting into subfolders: N left" and "Stop Sorting" shows under Process Existing Screenshots… (design §4).
     var sortingLeft: Int?
+    /// "Check for Updates…" is enabled (Sparkle's `canCheckForUpdates`): false until the updater started and while a
+    /// check or an install runs. The row is always shown, also before setup.
+    var canCheckForUpdates = false
 
     /// Selectable rows in display order (keyboard ↑/↓ walks these).
     var rows: [MenuRowID] {
@@ -53,7 +56,9 @@ struct MenuViewState {
         } else if showsReadExistingText {
             rows.append(.readExistingText)
         }
-        rows += [.search, .settings, .about, .quit]
+        rows += [.search, .settings, .about]
+        if canCheckForUpdates { rows.append(.checkForUpdates) }
+        rows.append(.quit)
         return rows
     }
 
@@ -92,7 +97,8 @@ struct MenuViewState {
             showsProcessExisting: coordinator.readiness == .ready,
             showsReadExistingText: coordinator.existingText.countToRead > 0,
             readingTextLeft: coordinator.existingText.progress?.left,
-            sortingLeft: coordinator.fileActions.sorting.progress?.left)
+            sortingLeft: coordinator.fileActions.sorting.progress?.left,
+            canCheckForUpdates: coordinator.updates.canCheckForUpdates)
     }
 
     static var appVersion: String {
@@ -103,7 +109,7 @@ struct MenuViewState {
 enum MenuRowID: Hashable {
     case fixSettings, finishSetup, recent(Int64), undo, pause, resume, processExisting, stopSorting, readExistingText
     case stopReadingText
-    case search, settings, about, quit
+    case search, settings, about, checkForUpdates, quit
 }
 
 /// What the rows do. `reveal` is true for ⌥-click / ⌥-Return on a recent row.
@@ -187,6 +193,7 @@ struct MenuContentView: View {
             row(.settings, "Settings…", shortcut: "⌘,")
             MenuDivider()
             row(.about, "About Shotkeeper", shortcut: state.version)
+            row(.checkForUpdates, "Check for Updates…", enabled: state.canCheckForUpdates)
             row(.quit, "Quit Shotkeeper", shortcut: "⌘Q")
         }
         .padding(5)

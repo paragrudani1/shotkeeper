@@ -223,8 +223,8 @@ final class ScreenshotProcessorSubfolderTests: XCTestCase {
         _ = try await processor(StubAnalyzer(shot(.receipt, source: "Mail"))).process(source)
         index = nil
 
-        var received: [IndexChange] = []
-        for await change in changes { received.append(change) }
+        // Releasing the index finishes the feed, so the read returns everything it published.
+        let received = await collectOrFail(changes, "the change feed to finish") ?? []
         let id = try XCTUnwrap(received.first?.id)
         XCTAssertEqual(received, [IndexChange(.inserted, id: id, path: source.path),
                                   IndexChange(.updated, id: id, path: path("Receipts/Invoice From Acme.png").path),
@@ -284,11 +284,8 @@ final class ScreenshotProcessorSubfolderTests: XCTestCase {
         let result = try processor.rename(sorted, to: "Acme invoice")
         try index.save(.testRow("/sentinel.png"))  // marks the end of the rename's changes
 
-        var seen: [IndexChange] = []
-        for await change in changes {
-            if change.path == "/sentinel.png" { break }
-            seen.append(change)
-        }
+        let seen = (await collectOrFail(changes, "the sentinel change", until: { $0.last?.path == "/sentinel.png" }) ?? [])
+            .filter { $0.path != "/sentinel.png" }
         XCTAssertEqual(seen, [IndexChange(.updated, id: id, path: result.finalURL.path)], "one write, not two")
         let row = try XCTUnwrap(index.lookup(id: id))
         XCTAssertEqual(row.title, "Acme invoice")
@@ -308,11 +305,8 @@ final class ScreenshotProcessorSubfolderTests: XCTestCase {
         let result = try processor.rename(rowID: id, to: "Acme Invoice For November", asSuggestedTitle: true)
         try index.save(.testRow("/sentinel.png"))
 
-        var seen: [IndexChange] = []
-        for await change in changes {
-            if change.path == "/sentinel.png" { break }
-            seen.append(change)
-        }
+        let seen = (await collectOrFail(changes, "the sentinel change", until: { $0.last?.path == "/sentinel.png" }) ?? [])
+            .filter { $0.path != "/sentinel.png" }
         XCTAssertEqual(seen, [IndexChange(.updated, id: id, path: result.finalURL.path)])
         let row = try XCTUnwrap(index.lookup(id: id))
         XCTAssertEqual(row.title, "Acme Invoice For November")

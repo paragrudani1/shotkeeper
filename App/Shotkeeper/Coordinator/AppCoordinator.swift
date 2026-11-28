@@ -9,6 +9,7 @@ import ShotkeeperCore
 /// - `capture` (`FolderCapture`): the watched folder and Process Existing.
 /// - `fileActions` (`FileActions`): undo and rename of processed files, "Sort Existing Screenshots…"
 ///   (`fileActions.sorting`), Analyze Again (`FileActions+Retitle.swift`); the Bin goes there.
+/// - `updates` (`UpdateChecks`): "Check for Updates…" through Sparkle; started with the services.
 /// - `textRunner` (core `TextRecognitionRunner` with `VisionTextRecognizer`): reads the text of analysed screenshots.
 /// - `existingText` (`ExistingTextReading`): "Read Text in Existing Screenshots…" and "Stop Reading Text".
 /// - Test Connection is in `ConnectionTest.swift`.
@@ -104,6 +105,8 @@ final class AppCoordinator {
     let capture: FolderCapture
     /// Undo and rename of processed files.
     @ObservationIgnored let fileActions: FileActions
+    /// "Check for Updates…" (observable: the menu reads `canCheckForUpdates`).
+    let updates: UpdateChecks
     /// "Read Text in Existing Screenshots…" (observable: the menu reads its progress and count).
     let existingText: ExistingTextReading
     /// Extra listeners for pipeline events (setup's "Try it now" step), keyed by the id `addEventObserver` returned.
@@ -128,6 +131,7 @@ final class AppCoordinator {
                                                         settings: store.current))
         self.capture = FolderCapture()
         self.fileActions = FileActions()
+        self.updates = UpdateChecks()
         self.existingText = ExistingTextReading()
 
         let phaseSink = LockedValue<(@MainActor @Sendable (RuntimePhase) -> Void)?>(nil)
@@ -248,10 +252,12 @@ final class AppCoordinator {
         }
     }
 
-    /// Watching, login item, leftover-server cleanup, and re-queueing interrupted work. Not called by unit tests.
+    /// Watching, login item, leftover-server cleanup, re-queueing interrupted work, and the updater (which does not
+    /// start under unit tests, some of which call this).
     func startServices() {
         guard !servicesStarted else { return }
         servicesStarted = true
+        updates.start()
         Task { await localRuntime.cleanUpAfterPreviousRun() }
         // Not gated on the backend or Pause: reading is local, and rows are only `pending` after an analysis or the
         // user's "Read Text in Existing Screenshots…". A run of that left at quit resumes first, so it counts every read.

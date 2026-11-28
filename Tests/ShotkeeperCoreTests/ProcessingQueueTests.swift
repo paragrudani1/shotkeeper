@@ -57,11 +57,9 @@ final class ProcessingQueueTests: XCTestCase {
     private func waitForStatus(_ queue: ProcessingQueue, file: StaticString = #filePath, line: UInt = #line,
                                _ predicate: @escaping @Sendable (QueueStatus) -> Bool) async -> QueueStatus {
         let updates = await queue.statusUpdates()
-        let matched = await awaitOrFail("the queue never published the expected status", file: file, line: line) {
-            for await status in updates where predicate(status) { return Optional(status) }
-            return nil // the queue never finishes a status stream
-        }
-        if let status = matched ?? nil { return status }
+        let seen = await collectOrFail(updates, "the queue never published the expected status", file: file, line: line,
+                                       until: { predicate($0[$0.count - 1]) })
+        if let status = seen?.last, predicate(status) { return status }
         return await queue.status
     }
 
@@ -176,17 +174,14 @@ final class ProcessingQueueTests: XCTestCase {
         let updates = await queue.statusUpdates()
         // Read the stream until the job is over, rather than cancelling the reader after a few yields. Cancelling
         // throws away whatever it has not read yet, so under CPU load it saw [] (2026-11-28).
-        let watcher = Task { () -> [QueueStatus] in
-            var seen: [QueueStatus] = []
-            for await status in updates {
-                seen.append(status)
-                if status == .idle, seen.contains(.offline) { break }
-            }
-            return seen
+        let watcher = Task {
+            await collectOrFail(updates, "no .idle status after .offline") { seen in
+                seen.last == .idle && seen.contains(.offline)
+            } ?? []
         }
         await queue.enqueue(.process(a))
         await awaitOrFail("the queue never became idle") { await queue.waitUntilIdle() }
-        let seen = await awaitOrFail("no .idle status after .offline") { await watcher.value } ?? []
+        let seen = await watcher.value
         XCTAssertEqual(calls.get.count, 3, "offline retries do not count against maxAttempts=1")
         XCTAssertEqual(clock.sleeps, [5, 10], "offline backoff")
         let failed = await queue.failedCount
@@ -473,9 +468,8 @@ final class ProcessingQueueTests: XCTestCase {
     private func waitForJobStates(_ queue: ProcessingQueue, file: StaticString = #filePath, line: UInt = #line,
                                   _ predicate: @escaping @Sendable ([QueueJob: QueueJobState]) -> Bool) async {
         let updates = await queue.jobStateUpdates()
-        await awaitOrFail("the queue never published the expected job states", file: file, line: line) {
-            for await states in updates where predicate(states) { return }
-        }
+        await collectOrFail(updates, "the queue never published the expected job states", file: file, line: line,
+                            until: { predicate($0[$0.count - 1]) })
     }
 
     func testAProcessJobAndAReanalyzeJobOfTheRowAtThatURLAreDifferentJobs() async {
@@ -699,15 +693,20 @@ final class ProcessingQueueTests: XCTestCase {
         let recorder = JobRecorder(blocking: .reanalyze(rowID: 7))
         let queue = jobQueue(recorder)
         let updates = await queue.jobStateUpdates()
-        // Reads until the job is gone again, instead of polling `seen` and then cancelling the reader.
-        let watcher = Task { () -> [QueueJobState?] in
+        // The job's state over time, with repeats dropped.
+        let history: @Sendable ([[QueueJob: QueueJobState]]) -> [QueueJobState?] = { updates in
             var seen: [QueueJobState?] = []
-            for await states in updates {
-                let state = states[.reanalyze(rowID: 7)]
-                if seen.last != state { seen.append(state) }
-                if seen.count > 1, state == nil { break }
+            for states in updates where seen.last != states[.reanalyze(rowID: 7)] {
+                seen.append(states[.reanalyze(rowID: 7)])
             }
             return seen
+        }
+        // Reads until the job is gone again, instead of polling `seen` and then cancelling the reader.
+        let watcher = Task { () -> [QueueJobState?] in
+            let updates = await collectOrFail(updates, "the job to come and go", until: { all in
+                history(all).count > 1 && all[all.count - 1][.reanalyze(rowID: 7)] == nil
+            })
+            return history(updates ?? [])
         }
         await queue.pause()
         await queue.enqueue(.reanalyze(rowID: 7), atFront: true)
