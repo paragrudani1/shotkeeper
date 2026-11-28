@@ -28,6 +28,9 @@ enum SearchSnapshots {
             UISnapshot("search-text-reading") { Fixtures.searchText(.pending) },
             UISnapshot("search-text-failed") { Fixtures.searchText(.failed, pill: .problem(SearchWindowState.textFailedMessage)) },
             UISnapshot("search-text-none") { Fixtures.searchText(.noText, pill: .noText) },
+            UISnapshot("search-edit-name") { Fixtures.searchEditName(.editing) },
+            UISnapshot("search-edit-name-error") { Fixtures.searchEditName(.unusableName) },
+            UISnapshot("search-edit-name-clash") { Fixtures.searchEditName(.clash) },
         ]
     }
 }
@@ -59,7 +62,9 @@ extension Fixtures {
         shot("Tweet semiconductor flashcards", source: "x.com", type: .tweet, minutes: -6,
              tags: ["semiconductor", "flashcards", "chips"],
              description: "A thread of flashcards that explains how chips are made, from wafers to packaging."),
-        shot("Invoice from Acme Cloud Services for November", source: "Mail", type: .receipt, minutes: -74,
+        // Sorted into a subfolder of the organized folder: the Folder line reads "Screenshots › Receipts" (wave 2).
+        shot("Invoice from Acme Cloud Services for November", folder: "\(organizedFolder)/Receipts", source: "Mail",
+             type: .receipt, minutes: -74,
              tags: ["invoice", "acme", "billing"], description: "November invoice for cloud hosting, total $248.12, due December 5."),
         shot("Swift concurrency error in Xcode", source: "Xcode", type: .code, minutes: -1_440,
              tags: ["swift", "xcode", "concurrency"], description: "Compiler error: sending 'fm' risks causing data races."),
@@ -79,6 +84,9 @@ extension Fixtures {
         return row
     }
 
+    /// The organized folder in Settings (the Figma row is in it, the invoice in its Receipts subfolder).
+    static let organizedFolder = "/Users/parag/Pictures/Screenshots"
+
     /// The source list the panel loads (`ScreenshotIndex.sources()`): many sources, one long name (design §7).
     static let searchSources: [SourceFacet] = [
         ("Slack", 64), ("X", 41), ("GitHub", 27), ("Mail", 18), ("Xcode", 12),
@@ -91,6 +99,7 @@ extension Fixtures {
                        date: DateFilter? = nil, datePicker: Bool = false, source: String? = nil,
                        sourcePicker: Bool = false) -> some View {
         var state = SearchWindowState(now: now, time: time)
+        state.organizedFolder = organizedFolder
         state.setSources(total == 0 ? [] : searchSources)  // an empty index has no source: the pill is disabled
         if batch { state.showBatch(Array(searchRows.prefix(4)).map(\.path)) }
         state.setText(text)
@@ -119,6 +128,40 @@ extension Fixtures {
         return searchView(state, copied: false, problem: nil, pill: pill)
     }
 
+    /// Edit name (wave 2 ticket 07, design §5.2) on the invoice: the editor open, the editor with the unusable-name
+    /// error, and the result of a name that was taken (the "✓ Renamed" pill and the status line).
+    enum EditNameSnapshot {
+        case editing, unusableName, clash
+    }
+
+    static func searchEditName(_ stage: EditNameSnapshot) -> some View {
+        var state = SearchWindowState(now: now, time: time)
+        state.organizedFolder = organizedFolder
+        state.setSources(searchSources)
+        state.apply(ScreenshotSearchResult(rows: searchRows, matchCount: searchRows.count, totalCount: 214), for: state.query)
+        state.moveSelection(by: 1)
+        state.beginEditing()
+        var pill: SearchPill?
+        switch stage {
+        case .editing:
+            break
+        case .unusableName:
+            state.setEditingText("...")
+            if let commit = state.commitEdit() {
+                _ = state.finishEdit(commit, failed: ManualRenameError.unusableName("..."))
+            }
+        case .clash:
+            state.setEditingText("Invoice from Acme")
+            if let commit = state.commitEdit() {
+                let final = URL(fileURLWithPath: "\(organizedFolder)/Receipts/Invoice from Acme 2.png")
+                _ = state.finishEdit(commit, renamed: ManualRenameResult(finalURL: final, undoRecordID: UUID(),
+                                                                         takenStem: "Invoice from Acme"))
+            }
+            pill = .renamed
+        }
+        return searchView(state, copied: false, problem: nil, pill: pill)
+    }
+
     static func searchIndexError() -> some View {
         var state = SearchWindowState()
         let problem = UserFacingProblem(message: "the index file is damaged")  // core maps SQLITE_NOTADB to this
@@ -133,6 +176,7 @@ extension Fixtures {
         if let problem { model.showProblem(problem) }
         switch pill {
         case .copied?: model.showCopied()
+        case .renamed?: model.showRenamed()
         case .textCopied?: model.showTextCopied()
         case .noText?: model.showNoText()
         case .problem(let message)?: model.showProblem(message)

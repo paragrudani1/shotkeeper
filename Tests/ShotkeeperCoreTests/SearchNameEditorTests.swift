@@ -349,4 +349,39 @@ final class SearchNameEditorTests: XCTestCase {
         _ = failed.finishEdit(late, failed: FileOrganizerError.sourceMissing(""))
         XCTAssertNotNil(failed.nameEditor, "the new editor stays open")
     }
+
+    // MARK: Folder line (design §5.1)
+
+    private func folderRow(_ path: String, organized: String?) -> SearchMetadataRow? {
+        let item = SearchResultItem(IndexedScreenshot.testRow(path))
+        return item.metadata(organizedFolder: organized).first { $0.label == "Folder" }
+    }
+
+    /// Inside the organized folder: the path from the organized folder down, joined with " › ", the full path in
+    /// the tooltip, and VoiceOver "Folder: Screenshots, Chats, Slack". Anywhere else: the folder name, as before.
+    func testTheFolderLineShowsThePathInsideTheOrganizedFolder() throws {
+        let organized = "/Users/parag/Pictures/Screenshots"
+        let nested = try XCTUnwrap(folderRow("\(organized)/Chats/Slack/Launch plan.png", organized: organized))
+        XCTAssertEqual(nested.value, "Screenshots › Chats › Slack")
+        XCTAssertEqual(nested.help, "\(organized)/Chats/Slack")
+        XCTAssertEqual(nested.accessibilityLabel, "Folder: Screenshots, Chats, Slack")
+
+        let sorted = try XCTUnwrap(folderRow("\(organized)/Receipts/Invoice.png", organized: organized + "/"))
+        XCTAssertEqual(sorted.value, "Screenshots › Receipts", "a trailing slash in the setting changes nothing")
+
+        let top = try XCTUnwrap(folderRow("\(organized)/Invoice.png", organized: organized))
+        XCTAssertEqual(top.value, "Screenshots")
+        XCTAssertEqual(top.accessibilityLabel, "Folder: Screenshots")
+
+        let elsewhere = try XCTUnwrap(folderRow("/Users/parag/Desktop/Invoice.png", organized: organized))
+        XCTAssertEqual(elsewhere.value, "Desktop")
+        XCTAssertNil(elsewhere.help)
+        XCTAssertEqual(elsewhere.accessibilityLabel, "Folder: Desktop")
+
+        let lookalike = try XCTUnwrap(folderRow("\(organized) Old/Receipts/Invoice.png", organized: organized))
+        XCTAssertEqual(lookalike.value, "Receipts", "a sibling whose name starts the same is not inside")
+
+        XCTAssertEqual(folderRow("/Users/parag/Desktop/Invoice.png", organized: nil)?.value, "Desktop")
+        XCTAssertEqual(folderRow("/x.png", organized: organized)?.value, "/")
+    }
 }

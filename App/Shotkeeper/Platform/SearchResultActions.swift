@@ -3,7 +3,7 @@ import ShotkeeperCore
 
 /// The search panel's action set: what the buttons and keys do to the selected result. `SearchPanelController` maps
 /// keys (core `SearchKeyMap`) to these; `SearchView` calls them through `SearchViewActions`. A new result action
-/// (copy text, rename, re-analyse, move to Bin) goes here, so it does not touch the panel's window and Quick Look code.
+/// (copy text, rename, re-analyze, move to Bin) goes here, so it does not touch the panel's window and Quick Look code.
 @MainActor
 final class SearchResultActions {
     let model: SearchViewModel
@@ -16,6 +16,11 @@ final class SearchResultActions {
     var readText: @MainActor (Int64) async throws -> Bool = { _ in false }
     /// The last read request (tests await it).
     private(set) var readRequest: Task<Void, Never>?
+    /// Renames a file to a typed name: `FileActions.renameFromSearch` (`ScreenshotProcessor.rename(_:to:)`), set by
+    /// the app delegate. The default renames nothing.
+    var rename: @MainActor (URL, String) async throws -> ManualRenameResult = { _, _ in throw FileActions.indexNotOpen }
+    /// The last rename (tests await it).
+    private(set) var renameRequest: Task<Void, Never>?
     /// Where Copy Image and Copy Text write (tests use a private one).
     var pasteboard: NSPasteboard = .general
 
@@ -130,6 +135,54 @@ final class SearchResultActions {
     /// Copy Text waiting for one of them is dropped, so it does not wait for ever. Other waiting copies are kept.
     func readsCancelled(_ ids: [Int64]) {
         for id in ids { model.cancelWaitingTextCopy(id: id) }
+    }
+
+    // MARK: Edit name (wave 2 ticket 07; core `SearchWindowState` decides, design §5.2)
+
+    /// ⌘E or the ✎ button: the selected title becomes a field (it takes the focus, `SearchView`). Returns false when
+    /// nothing opened (no selection).
+    @discardableResult
+    func editName() -> Bool {
+        model.beginEditing()
+    }
+
+    /// ↩ or Save in the editor: renames the file, then shows the result: "✓ Renamed" (with a status line for a taken
+    /// name), the error line in the editor, or the missing-file pill. Each result is announced.
+    func saveName() {
+        guard let commit = model.commitEdit() else { return }
+        let rename = rename
+        renameRequest = Task { [weak self] in
+            let url = URL(fileURLWithPath: commit.path)
+            let feedback: NameEditFeedback
+            do {
+                let result = try await rename(url, commit.name)
+                guard let self else { return }
+                feedback = self.model.finishEdit(commit, renamed: result)
+            } catch {
+                guard let self else { return }
+                feedback = self.model.finishEdit(commit, failed: error)
+            }
+            self?.perform(feedback)
+        }
+    }
+
+    /// Esc (core's Esc order) or the Cancel button: nothing is saved.
+    func cancelName() {
+        model.cancelEdit()
+    }
+
+    private func perform(_ feedback: NameEditFeedback) {
+        switch feedback {
+        case .renamed(let announcement):
+            model.showRenamed()
+            announce(announcement)
+        case .unchanged:
+            break
+        case .editorStays(let message):
+            announce(message)  // the editor shows it in place of the key hint
+        case .fileMissing:
+            report(SearchWindowState.missingFileMessage)
+        }
     }
 
     /// A file moved or deleted after it was indexed: say so instead of failing silently; the panel stays open.

@@ -58,6 +58,17 @@ extension ContentType {
 public struct SearchMetadataRow: Equatable, Sendable {
     public var label: String
     public var value: String
+    /// The tooltip; nil for none (the Folder line inside the organized folder shows its full path).
+    public var help: String?
+    /// What VoiceOver reads: "Folder: Screenshots, Receipts".
+    public var accessibilityLabel: String
+
+    init(label: String, value: String, help: String? = nil, spokenValue: String? = nil) {
+        self.label = label
+        self.value = value
+        self.help = help
+        accessibilityLabel = "\(label): \(spokenValue ?? value)"
+    }
 }
 
 /// One search result as the window shows it. Built from an index row; all wording is here so it is tested on Linux.
@@ -121,15 +132,33 @@ public struct SearchResultItem: Equatable, Sendable, Identifiable {
     /// Tag chips: "#receipt".
     public var hashtags: [String] { tags.map { "#\($0)" } }
 
-    /// The preview's metadata grid.
-    public func metadata(time: TimeLabel = TimeLabel()) -> [SearchMetadataRow] {
-        let folder = URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent
-        return [
+    /// The preview's metadata grid. `organizedFolder` is the Settings folder: inside it, the Folder line shows the path
+    /// down from it (wave 2 design §5.1).
+    public func metadata(time: TimeLabel = TimeLabel(), organizedFolder: String? = nil) -> [SearchMetadataRow] {
+        [
             SearchMetadataRow(label: "Source", value: source ?? "Unknown"),
             SearchMetadataRow(label: "Type", value: contentType?.displayName ?? "Unknown"),
             SearchMetadataRow(label: "Taken", value: date.map { time.dateTime($0) } ?? "Unknown"),
-            SearchMetadataRow(label: "Folder", value: folder.isEmpty ? "/" : folder),
+            folderRow(organizedFolder: organizedFolder),
         ]
+    }
+
+    /// "Screenshots › Chats › Slack" inside the organized folder (the full path in the tooltip, VoiceOver "Folder:
+    /// Screenshots, Chats, Slack"); elsewhere the folder's own name, as before.
+    private func folderRow(organizedFolder: String?) -> SearchMetadataRow {
+        let folder = URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL
+        if let organizedFolder {
+            let organized = URL(fileURLWithPath: organizedFolder).standardizedFileURL.pathComponents
+            let components = folder.pathComponents
+            if organized.count > 1, components.count >= organized.count,
+               Array(components.prefix(organized.count)) == organized {
+                let names = components.suffix(from: organized.count - 1)
+                return SearchMetadataRow(label: "Folder", value: names.joined(separator: " › "), help: folder.path,
+                                         spokenValue: names.joined(separator: ", "))
+            }
+        }
+        let name = folder.lastPathComponent
+        return SearchMetadataRow(label: "Folder", value: name.isEmpty ? "/" : name)
     }
 }
 
