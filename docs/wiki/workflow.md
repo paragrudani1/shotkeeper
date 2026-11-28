@@ -894,3 +894,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   - The type-checker timeout in `CleanUpSnapshots` is fixed.
 
   It started no CI while the branch conflicted. Waiting on CI.
+- 2026-11-29: The clean-up 04 agent opened PR 55 (head `42aa9e0`, 875 Linux tests). Core `ScreenshotAction` decides
+  which actions count as an open, with one entry point, `ScreenshotProcessor.recordOpened`. `opensRecordedSince` is
+  set once. Its docs commit `7876168` is held. It counts Quick Look and Reveal from the search panel, following the
+  spec. My brief had wrongly said they never count, carrying over ticket 05's Clean Up window decision. A high-effort
+  review is checking the spec wording. Lesson: quote the spec in briefs rather than paraphrasing another ticket's
+  decision.
