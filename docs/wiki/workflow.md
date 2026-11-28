@@ -814,3 +814,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   Trashed rows are filtered from search, counts, Recent, hash lookup, OCR and Analyze Again. Both 01 and 02 create
   `docs/wiki/clean-up.md`, so the second to merge appends. A high-effort review started, which also checks whether
   wave 3's Shortcuts search needs the trashed filter.
+- 2026-11-28: PR 49 review (high): fix first. The rule text and `FileOrganizer.trash` are correct. Blocker: the `trash`
+  lint rule matched only `name(` on one line, so split calls, method references, `NSWorkspace.recycle` without a call,
+  backticked names and code after a leading `/* */` all passed. I fixed it myself in `ee570ea`: the rule matches the
+  bare words `trashItem`, `recycle` and `trashDirectory` on every line, comments included, with 6 new self-test cases
+  (49 violations). Nits for ticket 07: `trash` on a symlink moves the link, and the `featureUnsupported` wording.
+  Clean-up 03 (undo batches) started.
