@@ -84,7 +84,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `logError`; throws only before anything moved), `undoLast()`, `markGone(id:at:)` (a `gone` line: the file is gone
     for good, so the record leaves `records()` like an undone one and its undo throws `fileNotAtDestination`; no-op
     when already undone or gone, `notFound` for an unknown id; moves nothing). `UndoRecord.kind`: `.move` (renames
-    and moves; the decode default for lines without a kind) or `.trash`, both undone by the same no-replace move back.
+    and moves; the decode default for lines without a kind) or `.trash`, both undone by the same no-replace move back
+    until clean-up ticket 07 gives `.trash` its own undo (`renameNoReplace` from the Trash URL).
     `UndoRecord.batch`: shared by one run (a sort, a clean-up Move to Trash; optional in the JSONL, old lines have
     none). JSONL lines: `move` and `trash` records (`id`, `timestamp`, `from`, `to`, optional `batch`), `undo` and
     `gone` (`id`, `timestamp`); 0.3.0's lines read unchanged. Errors: `UndoError`

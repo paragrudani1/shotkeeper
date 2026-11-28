@@ -1,6 +1,8 @@
 import Foundation
 
-/// What an `UndoRecord` did to its file. Both are undone the same way: the no-replace move from `to` back to `from`.
+/// What an `UndoRecord` did to its file. Until clean-up ticket 07, both are undone by the same no-replace move from `to`
+/// back to `from`; 07 gives `.trash` its own undo (`renameNoReplace` from the Trash URL: no folder recreation, no copy
+/// across volumes, `EXDEV` reported). Nothing writes a trash record before 07 (review of PR 53).
 public enum UndoKind: String, Codable, Equatable, Sendable {
     /// A rename or move into a folder (every record before clean-up; the decode default for lines without a kind).
     case move
@@ -60,7 +62,8 @@ public enum UndoError: Error, Equatable, Sendable {
 ///     `{"kind":"trash",…}` with the same fields; either has `"batch":…` when one run wrote it;
 ///   - after an undo, `{"kind":"undo","id":…,"timestamp":…}`;
 ///   - when the file is gone for good (the Trash was emptied), `{"kind":"gone","id":…,"timestamp":…}` (`markGone`).
-/// A line without a kind is a move. Lines written by 0.3.0 and earlier (`move` without `batch`, `undo`) read as before;
+/// A line without a kind is a move. Lines written by 0.3.0 and earlier (`move`, with `batch` for a sort run, and
+/// `undo`) read as before;
 /// 0.3.0 skips `trash` and `gone` lines as unreadable, so it never offers a trash record.
 /// Survives restarts; unreadable lines (e.g. a truncated last line after a crash) are skipped. Thread-safe.
 public final class UndoLog: @unchecked Sendable {

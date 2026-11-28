@@ -161,8 +161,8 @@ final class UndoLogTests: XCTestCase {
 
     // MARK: Kinds, batches and gone lines (clean-up ticket 03)
 
-    /// Lines exactly as 0.3.0 wrote them (a move without a batch, an undo), plus a line without a kind: they still
-    /// read as moves, the undone one stays hidden, and the old record can still be undone.
+    /// Lines exactly as 0.3.0 wrote them (a move without a batch, an undo, a sort run's move with a batch), plus a line
+    /// without a kind: they still read as moves, the undone one stays hidden, and the old record can still be undone.
     func testLinesWrittenBy030StillReadAsMoves() throws {
         let from = dir.url.appendingPathComponent("Screenshot 1.png").standardizedFileURL.path
         let to = try dir.file("Invoice.png", contents: "Screenshot 1.png").standardizedFileURL.path
@@ -171,15 +171,16 @@ final class UndoLogTests: XCTestCase {
             #"{"id":"6F1A0D8E-35A2-4C8B-9C55-8D3E5A1B7C01","kind":"undo","timestamp":"2026-11-21T10:01:00Z"}"#,
             #"{"from":"\#(from)","id":"6F1A0D8E-35A2-4C8B-9C55-8D3E5A1B7C02","kind":"move","timestamp":"2026-11-21T10:02:00Z","to":"\#(to)"}"#,
             #"{"from":"/d/c.png","id":"6F1A0D8E-35A2-4C8B-9C55-8D3E5A1B7C03","timestamp":"2026-11-21T10:03:00Z","to":"/d/e.png"}"#,
+            #"{"batch":"0B5C1E2D-7A3F-4E61-9D08-2C4B6A8E1F04","from":"/d/f.png","id":"6F1A0D8E-35A2-4C8B-9C55-8D3E5A1B7C04","kind":"move","timestamp":"2026-11-21T10:04:00Z","to":"/d/Receipts/f.png"}"#,
         ]
         try FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: logURL)
         let log = UndoLog(fileURL: logURL)
 
         let records = try log.records()
-        XCTAssertEqual(records.map { $0.id.uuidString.suffix(2) }, ["02", "03"])
-        XCTAssertEqual(records.map(\.kind), [.move, .move])
-        XCTAssertEqual(records.map(\.batch), [nil, nil])
+        XCTAssertEqual(records.map { $0.id.uuidString.suffix(2) }, ["02", "03", "04"])
+        XCTAssertEqual(records.map(\.kind), [.move, .move, .move])
+        XCTAssertEqual(records.map(\.batch), [nil, nil, UUID(uuidString: "0B5C1E2D-7A3F-4E61-9D08-2C4B6A8E1F04")])
 
         let restored = try log.undo(id: records[0].id)
         XCTAssertEqual(restored.kind, .move)
@@ -204,7 +205,7 @@ final class UndoLogTests: XCTestCase {
         return (from, to, try log.appendTrash(from: from, to: to, at: t0, batch: batch))
     }
 
-    func testATrashRecordRoundTripsAndIsUndoneWithTheNoReplaceMove() throws {
+    func testATrashRecordRoundTripsAndIsUndoneByTheMoveBackUntilTicket07() throws {
         let batch = UUID()
         let move = try trashed("Invoice.png", log: UndoLog(fileURL: logURL), batch: batch)
 
