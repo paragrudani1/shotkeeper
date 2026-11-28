@@ -759,3 +759,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   Analyze Again; the gate is unchanged. A high-effort re-check started because the blocker was a consent hole.
   Lesson: a second push cancels the first push's macos-app run, so pushing app code early only helps if later pushes
   wait for that run.
+- 2026-11-28: PR 47 re-check of `8595d1f`: fix first. One blocker remained: with the card open, keys reached it while
+  an input method was composing, so ↩ meant to commit Japanese or Chinese text granted uploads. The guards, the
+  endpoint mapping and the fake host are OK. I fixed it myself in `3fc7f37`: `consentCardKey(isComposing:)` ignores ↩
+  while composing, with a core test (15 consent tests and lint pass). Waiting on CI.
