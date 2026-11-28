@@ -649,3 +649,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   restored file; Analyze Again re-reads by id before writing and retries once at the new path (three race tests, the
   sort injected at exact moments); "Moved back" wording keyed by the sort batch; `rowsNotUpdated` counted. The fixes
   were mutation-checked. It merges once `macos-app` is green; no re-check, since every fix has a failing-first test.
+- 2026-11-28: **PR #42 review (Edit name): fix first**, no blockers. The rename path, keys, focus and core state are
+  sound, and no production rows share id 0. Should-fix: the clash snapshot fixture (all ids 0) renames the wrong row;
+  the main app test doesn't exercise the refresh; the editor saves to the path it saw when it opened (it breaks once
+  Analyze Again renames mid-edit); and Dvorak ⇧⌘. would fire Analyze Again, which uploads in ticket 08. A fix agent
+  started.
