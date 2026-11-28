@@ -136,4 +136,26 @@ final class UndoLogTests: XCTestCase {
         XCTAssertEqual(read(b.from), "Screenshot B.png")
         XCTAssertEqual(try UndoLog(fileURL: logURL).records(), [a.record], "B's undo line was written")
     }
+
+    /// The final flush of a batch undo fails after the files are back: they are still reported as restored (the
+    /// index must follow them), and the problem comes back separately (review of PR #41).
+    func testABatchUndoWhoseFlushFailsStillReportsTheRestoredFiles() throws {
+        let failing = Locked(false)
+        let log = UndoLog(fileURL: logURL, organizer: FileOrganizer()) { handle in
+            if failing.get { throw CocoaError(.fileWriteUnknown) }
+            try handle.synchronize()
+        }
+        let a = try renamed("Screenshot A.png", to: "Invoice A", log: log)
+        let b = try renamed("Screenshot B.png", to: "Invoice B", log: log)
+        failing.set(true)
+
+        let result = try log.undo(ids: [b.record.id, a.record.id])
+
+        XCTAssertEqual(result.restored, [b.record, a.record])
+        XCTAssertEqual(result.failed, [])
+        XCTAssertNotNil(result.logError)
+        XCTAssertEqual(read(a.from), "Screenshot A.png")
+        XCTAssertEqual(read(b.from), "Screenshot B.png")
+        XCTAssertEqual(try UndoLog(fileURL: logURL).records(), [], "the undo lines were written, only not flushed")
+    }
 }

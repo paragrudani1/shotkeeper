@@ -62,6 +62,15 @@ public enum ManualRenameError: Error, Equatable, Sendable {
 public struct UndoBatchResult: Equatable, Sendable {
     public var restored: [UndoRecord]
     public var failed: [UUID]
+    /// The undo log could not be written or flushed after files were put back (`UndoLog.BatchUndo.logError`). The
+    /// files in `restored` are back and the index follows them either way; nil when the log was written.
+    public var logProblem: String?
+
+    public init(restored: [UndoRecord], failed: [UUID], logProblem: String? = nil) {
+        self.restored = restored
+        self.failed = failed
+        self.logProblem = logProblem
+    }
 }
 
 /// One screenshot through the whole pipeline:
@@ -305,13 +314,18 @@ public final class ScreenshotProcessor: Sendable {
 
     /// Undoes `ids` newest first (the reverse of the given order), so a rename made on top of an earlier one is
     /// undone before it. Keeps going after a failure; the failed ids are returned.
-    /// The log is read once for the whole list (`UndoLog.undo(ids:at:)`).
+    /// The log is read once for the whole list (`UndoLog.undo(ids:at:)`). Every file that is back gets its index
+    /// update (`recordRestored`), even when the log could not be written or flushed afterwards (`logProblem`).
     public func undo(ids: [UUID]) -> UndoBatchResult {
-        guard let (restored, failed) = try? undoLog.undo(ids: ids.reversed(), at: now()) else {
-            return UndoBatchResult(restored: [], failed: ids.reversed())
+        let batch: UndoLog.BatchUndo
+        do {
+            batch = try undoLog.undo(ids: ids.reversed(), at: now())
+        } catch {
+            return UndoBatchResult(restored: [], failed: ids.reversed())  // the log could not be read: nothing moved
         }
-        restored.forEach(recordRestored)
-        return UndoBatchResult(restored: restored, failed: failed)
+        batch.restored.forEach(recordRestored)
+        return UndoBatchResult(restored: batch.restored, failed: batch.failed,
+                               logProblem: batch.logError.map { String(describing: $0) })
     }
 
     /// The most recent rename/move that can still be undone (for "Undo: <title>" in the menu).

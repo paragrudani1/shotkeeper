@@ -70,6 +70,53 @@ final class SortTextTests: XCTestCase {
         XCTAssertEqual(movedOnly.subline, "Shotkeeper will not move these files again", "a move that was not a sort")
     }
 
+    /// A clash during the sort ("Invoice.png" taken in Receipts) gives "Invoice 2.png": that record renamed its file.
+    /// Undo All of the sort is still "Moved back", decided by the batch, not by each record's names (review of PR #41).
+    func testUndoAllOfASortWithANameClashStillSaysMovedBack() {
+        let batch = UUID()
+        let records = [record("/u/S/Invoice.png", "/u/S/Receipts/Invoice 2.png", batch: batch),
+                       record("/u/S/Chat.png", "/u/S/Chats/Chat.png", batch: batch)]
+        let all = RestoredToast(restored: records)
+        XCTAssertTrue(all.fromSort)
+        XCTAssertEqual(all.label, "Moved back")
+        XCTAssertEqual(all.title, "2 screenshots are back where they were")
+        XCTAssertEqual(all.subline, "Shotkeeper will not sort these files again")
+        XCTAssertEqual(ToastContent.restored(all).announcement, "Moved back")
+
+        let clashOnly = RestoredToast(restored: [records[0]])
+        XCTAssertEqual(clashOnly.label, "Moved back", "the one clashing file of a sort, undone alone")
+        XCTAssertEqual(clashOnly.title, "Invoice")
+
+        let twoRuns = RestoredToast(restored: [records[0], record("/u/S/A.png", "/u/S/Code/A 2.png", batch: UUID())])
+        XCTAssertFalse(twoRuns.fromSort, "records of two batches are not one sort")
+        XCTAssertEqual(twoRuns.label, "Original names restored")
+    }
+
+    // MARK: Toasts with "Show a toast after each rename" off (chief of staff, 2026-11-28)
+
+    func testASortsToastsShowEvenWithRenameToastsOff() throws {
+        let batchToast = try XCTUnwrap(SortText.toast(for: report(moved: 2)))
+        XCTAssertTrue(batchToast.showsWhenRenameToastsAreOff, "the sort's summary")
+        let errorToast = try XCTUnwrap(SortText.toast(for: report(moved: 0, failed: 2)))
+        XCTAssertTrue(errorToast.showsWhenRenameToastsAreOff, "“Could not sort: …”")
+        let batch = UUID()
+        let movedBack = ToastContent.restored(RestoredToast(restored: [
+            record("/u/S/A.png", "/u/S/Receipts/A.png", batch: batch), record("/u/S/B.png", "/u/S/Receipts/B 2.png", batch: batch),
+        ]))
+        XCTAssertTrue(movedBack.showsWhenRenameToastsAreOff, "“Moved back” after Undo All or Undo Sort")
+    }
+
+    func testRenameConfirmationsStillFollowTheSetting() {
+        XCTAssertFalse(ToastContent.batch(BatchToast(renamedCount: 4)).showsWhenRenameToastsAreOff)
+        XCTAssertFalse(ToastContent.renamed(RenamedToast(originalURL: URL(fileURLWithPath: "/d/S.png"),
+                                                         currentURL: URL(fileURLWithPath: "/d/Invoice.png"),
+                                                         undoRecordIDs: [UUID()])).showsWhenRenameToastsAreOff)
+        XCTAssertFalse(ToastContent.restored(RestoredToast(restored: [record("/d/S.png", "/d/Invoice.png")]))
+            .showsWhenRenameToastsAreOff, "an undone rename")
+        XCTAssertFalse(ToastContent.restored(RestoredToast(restored: [record("/d/A.png", "/o/A.png")]))
+            .showsWhenRenameToastsAreOff, "an undone move that was not a sort")
+    }
+
     // MARK: Sort finished: toast (design §4 step 5, §7 "Batch")
 
     private func report(moved: Int, failed: Int = 0, skipped: Int = 0, stoppedLeft: Int? = nil,

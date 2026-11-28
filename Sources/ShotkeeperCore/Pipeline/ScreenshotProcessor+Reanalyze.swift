@@ -114,17 +114,32 @@ extension ScreenshotProcessor {
         // rename, or a `process` run may have taken the path. `save` upserts by path, so writing the row read before
         // `send` would leave a second row at the old path with no file (review of PR #27). Everything below uses
         // only this fresh row; when it is gone, no longer `done`, or its file is gone, nothing is written.
+        return try updateFreshRow(rowID, with: analysis, hash: hash, capturedAt: capturedAt, settings: job.settings,
+                                  attemptsLeft: 2)
+    }
+
+    /// Looks the row up by id and runs `update` on it; refused (nothing written) when it is gone, no longer `done`,
+    /// or has no file.
+    private func updateFreshRow(_ rowID: Int64, with analysis: ScreenshotAnalysis, hash: String, capturedAt: Date,
+                                settings: AppSettings, attemptsLeft: Int) throws -> ReanalysisOutcome {
         guard let current = try index.lookup(id: rowID) else { return .refused(.missing) }
         guard current.status == .done else { return .refused(.notDone(current.status)) }
-        guard fm.fileExists(atPath: URL(fileURLWithPath: current.path).standardizedFileURL.path)
+        guard FileManager.default.fileExists(atPath: URL(fileURLWithPath: current.path).standardizedFileURL.path)
         else { return .refused(.missing) }
-        return try update(current, with: analysis, hash: hash, capturedAt: capturedAt, settings: job.settings)
+        return try update(current, with: analysis, hash: hash, capturedAt: capturedAt, settings: settings,
+                          attemptsLeft: attemptsLeft)
     }
 
     /// Steps 6–9 on `row`, the row as it is after `analyze`: apply, name, place, undo record, Finder, `updatePath`,
     /// `save`. The name rules read this row, so a name typed or restored while the model worked is respected.
+    ///
+    /// Another action (a sort, Edit name) can still move the file after `row` was read and before `save`: `place`
+    /// then fails or finds nothing to do, and `save`, which upserts by path, would add a second row at the old path
+    /// with no file (review of PR #41). So before writing, the row is read again; if it moved and this run did not
+    /// move the file, nothing is written here and the whole step runs again on the row at its new path, once
+    /// (`attemptsLeft`); a second move in that window refuses it as `.missing`.
     private func update(_ row: IndexedScreenshot, with analysis: ScreenshotAnalysis, hash: String, capturedAt: Date,
-                        settings: AppSettings) throws -> ReanalysisOutcome {
+                        settings: AppSettings, attemptsLeft: Int) throws -> ReanalysisOutcome {
         let url = URL(fileURLWithPath: row.path).standardizedFileURL
 
         // 6. Apply to a copy of the row. A content change keeps `title_source` (unlike `process`): the user asked to
@@ -181,6 +196,12 @@ extension ScreenshotProcessor {
                 entry.titleConfidence = row.titleConfidence
             }
             writeFinderMetadata(analysis, to: finalURL, settings: settings, notes: &notes)
+        }
+
+        if finalURL == url, let moved = try index.lookup(id: row.id), moved.path != row.path {
+            guard attemptsLeft > 1 else { return .refused(.missing) }
+            return try updateFreshRow(row.id, with: analysis, hash: hash, capturedAt: capturedAt, settings: settings,
+                                      attemptsLeft: attemptsLeft - 1)
         }
 
         entry.note = Self.note(after: row.note, adding: notes, touchedFile: !row.restoredByUndo)

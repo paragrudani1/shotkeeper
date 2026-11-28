@@ -119,6 +119,9 @@ public struct SortReport: Equatable, Sendable {
     public var stopped = false
     /// Files not tried because of Stop; they stay where they are.
     public var left = 0
+    /// Moved files whose index row could not be pointed at the new path (`index.updatePath` threw or found no row).
+    /// They are in `movedPaths` with their undo record; search may show them at the old path until the next scan.
+    public var rowsNotUpdated = 0
 
     public var moved: Int { movedPaths.count }
 
@@ -157,7 +160,8 @@ extension ScreenshotProcessor {
         return report
     }
 
-    private func sortOne(_ move: SortPlan.Move, root: URL, batch: UUID, into report: inout SortReport) {
+    /// One file of `sort`. Internal so tests can run a sort step at an exact moment (Analyze Again racing a sort).
+    func sortOne(_ move: SortPlan.Move, root: URL, batch: UUID, into report: inout SortReport) {
         let source = move.from.standardizedFileURL
         guard FileManager.default.fileExists(atPath: source.path), let row = try? index.lookup(id: move.rowID),
               row.path == source.path, row.status == .done, !row.restoredByUndo else {
@@ -188,7 +192,7 @@ extension ScreenshotProcessor {
             }
             return fail(Self.undoRecordNotWritten)
         }
-        _ = try? index.updatePath(from: source.path, to: finalURL.path)
+        if (try? index.updatePath(from: source.path, to: finalURL.path)) != true { report.rowsNotUpdated += 1 }
         report.movedPaths.append(finalURL.path)
         report.undoRecordIDs.append(record.id)
     }
@@ -204,6 +208,8 @@ public struct UndoAction: Equatable, Sendable {
 
     public init(records: [UndoRecord]) { self.records = records }
 
+    /// The newest record belongs to a batch. Until wave 4 adds an undo record kind, only a sort writes batches, so
+    /// `isBatch` means "a sort run" ("Undo Sort: …"); wave 4 must add the kind before its trash batches reach the menu.
     public var isBatch: Bool { records.last?.batch != nil }
 }
 

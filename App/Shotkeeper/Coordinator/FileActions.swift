@@ -10,7 +10,7 @@ protocol FileActionsHost: AnyObject {
     func clearMessageAfterSuccess()
     /// Re-reads the menu's recents, the "Undo: <title>" target and the index count.
     func refreshHistory()
-    /// Shows a toast, or the menu message when rename toasts are off.
+    /// Shows a toast, or the menu message when rename toasts are off (a sort's toasts and errors show either way).
     func showToast(_ content: ToastContent)
 }
 

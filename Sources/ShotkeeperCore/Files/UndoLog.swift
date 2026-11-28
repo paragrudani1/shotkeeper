@@ -40,9 +40,18 @@ public final class UndoLog: @unchecked Sendable {
     private let organizer: FileOrganizer
     private let lock = NSLock()
 
-    public init(fileURL: URL, organizer: FileOrganizer = FileOrganizer()) {
+    /// Writes the log to disk (`FileHandle.synchronize`). A seam only so tests can make the batch undo's final
+    /// flush fail.
+    let synchronize: @Sendable (FileHandle) throws -> Void
+
+    public convenience init(fileURL: URL, organizer: FileOrganizer = FileOrganizer()) {
+        self.init(fileURL: fileURL, organizer: organizer, synchronize: { try $0.synchronize() })
+    }
+
+    init(fileURL: URL, organizer: FileOrganizer, synchronize: @escaping @Sendable (FileHandle) throws -> Void) {
         self.fileURL = fileURL
         self.organizer = organizer
+        self.synchronize = synchronize
     }
 
     @discardableResult
@@ -74,33 +83,50 @@ public final class UndoLog: @unchecked Sendable {
         }
     }
 
+    /// What `undo(ids:at:)` did. `restored` and `failed` are what happened on disk; `logError` is a problem with the
+    /// log itself after files were already put back (an undo line not written, or the final flush), reported
+    /// separately so the caller still updates the index for every restored file.
+    public struct BatchUndo {
+        public var restored: [UndoRecord]
+        public var failed: [UUID]
+        /// The first error writing or flushing undo lines; the files in `restored` are back either way. Such a record
+        /// may still look undoable after a crash, and undoing it then fails without touching anything.
+        public var logError: (any Error)?
+    }
+
     /// Undoes `ids` in the given order with the same no-replace revert as `undo(id:)`, reading the log once (Undo
     /// All of a 1,000-file sort read it 1,000 times: 25 s on the Linux test box, ticket 05). Keeps going after a
     /// failure. Each undo line is written right after its move; the log is flushed to disk once at the end, so a
     /// crash in between can only leave a record that looks undoable while its file is already back, and undoing it
     /// then fails with `fileNotAtDestination` without touching anything.
-    public func undo(ids: [UUID], at timestamp: Date = Date()) throws -> (restored: [UndoRecord], failed: [UUID]) {
+    ///
+    /// Throws only when the log cannot be read, before anything moved. Once a file is back, its record is in
+    /// `restored` even if its undo line or the flush failed (`logError`, best effort): the index must follow the file.
+    public func undo(ids: [UUID], at timestamp: Date = Date()) throws -> BatchUndo {
         try lock.withLock {
             let state = try state()
             let active = Dictionary(state.active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var done = state.undone
-            var restored: [UndoRecord] = []
-            var failed: [UUID] = []
+            var result = BatchUndo(restored: [], failed: [], logError: nil)
             for id in ids {
                 guard !done.contains(id), let record = active[id] else {
-                    failed.append(id)
+                    result.failed.append(id)
                     continue
                 }
                 do {
-                    try revert(record, moves: state.moves, at: timestamp, flush: false)
-                    done.insert(id)
-                    restored.append(record)
+                    try moveBack(record, moves: state.moves)
                 } catch {
-                    failed.append(id)
+                    result.failed.append(id)
+                    continue
                 }
+                done.insert(id)
+                result.restored.append(record)
+                do { try markUndone(record, at: timestamp, flush: false) } catch { result.logError = result.logError ?? error }
             }
-            if !restored.isEmpty { try flush() }
-            return (restored, failed)
+            if !result.restored.isEmpty {
+                do { try flush() } catch { result.logError = result.logError ?? error }
+            }
+            return result
         }
     }
 
@@ -126,7 +152,13 @@ public final class UndoLog: @unchecked Sendable {
         var batch: UUID?  // absent in lines written before ticket 05, and in single moves
     }
 
-    private func revert(_ record: UndoRecord, moves: [UndoRecord], at timestamp: Date, flush: Bool = true) throws {
+    private func revert(_ record: UndoRecord, moves: [UndoRecord], at timestamp: Date) throws {
+        try moveBack(record, moves: moves)
+        try markUndone(record, at: timestamp, flush: true)
+    }
+
+    /// The no-replace move from `to` back to `from`; nothing is written to the log.
+    private func moveBack(_ record: UndoRecord, moves: [UndoRecord]) throws {
         // A later move put another file at the same path (ours was deleted or moved away in between): the file
         // there now is not the one this record moved, so it must not be "put back".
         if let position = moves.firstIndex(where: { $0.id == record.id }),
@@ -141,6 +173,9 @@ public final class UndoLog: @unchecked Sendable {
         } catch FileOrganizerError.destinationExists {
             throw UndoError.originalPathOccupied(record.from)  // appeared between the check and the rename
         }
+    }
+
+    private func markUndone(_ record: UndoRecord, at timestamp: Date, flush: Bool) throws {
         try write(Line(kind: .undo, id: record.id, timestamp: timestamp, from: nil, to: nil, batch: nil), flush: flush)
     }
 
@@ -182,13 +217,13 @@ public final class UndoLog: @unchecked Sendable {
         data.append(try Self.encoder.encode(line))
         data.append(UInt8(ascii: "\n"))
         try handle.write(contentsOf: data)
-        if flush { try handle.synchronize() }
+        if flush { try synchronize(handle) }
     }
 
     private func flush() throws {
         let handle = try FileHandle(forUpdating: fileURL)
         defer { try? handle.close() }
-        try handle.synchronize()
+        try synchronize(handle)
     }
 
     private static var encoder: JSONEncoder {

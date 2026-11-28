@@ -70,9 +70,11 @@ public struct RestoredToast: Equatable, Sendable {
     public var restoredPaths: [String]
     /// Files that could not be put back (moved, renamed, or their old name is taken).
     public var failedCount: Int
-    /// Every undone record only moved its file (same name, other folder): "Moved back" (wave 2 design §7).
+    /// "Moved back" (wave 2 design §7): the undone records came from a sort, or each only moved its file (same name,
+    /// other folder).
     public var movedBack: Bool
-    /// Every undone record came from a sort run (`UndoRecord.batch`): "will not sort these files again".
+    /// The undone records came from one sort run (they share one `UndoRecord.batch`): "will not sort these files
+    /// again". A sort that hit a clash ("Invoice 2.png") is still a sort, so its toast still says "Moved back".
     public var fromSort: Bool
 
     public init(restoredPaths: [String], failedCount: Int = 0) {
@@ -82,15 +84,19 @@ public struct RestoredToast: Equatable, Sendable {
         fromSort = false
     }
 
-    /// From the undone records: says "Moved back" when no name changed.
+    /// From the undone records: "Moved back" for a sort run, or when no name changed.
     public init(restored: [UndoRecord], failedCount: Int = 0) {
         self.init(restoredPaths: restored.map(\.from), failedCount: failedCount)
-        movedBack = !restored.isEmpty && restored.allSatisfy {
+        // Decided by where the records came from, not by each one's names: a sort's "Name 2" clash renamed that
+        // file, yet Undo All of the sort is still "Moved back" (review of PR #41). Until wave 4 adds an undo record
+        // kind, only a sort writes a batch.
+        let batches = Set(restored.map(\.batch))
+        fromSort = batches.count == 1 && !batches.contains(nil)
+        movedBack = fromSort || (!restored.isEmpty && restored.allSatisfy {
             let from = URL(fileURLWithPath: $0.from), to = URL(fileURLWithPath: $0.to)
             return from.lastPathComponent == to.lastPathComponent
                 && from.deletingLastPathComponent().path != to.deletingLastPathComponent().path
-        }
-        fromSort = !restored.isEmpty && restored.allSatisfy { $0.batch != nil }
+        })
     }
 
     private var isSingle: Bool { restoredPaths.count == 1 && failedCount == 0 }
@@ -124,6 +130,19 @@ public struct RestoredToast: Equatable, Sendable {
 }
 
 extension ToastContent {
+    /// Shown even when "Show a toast after each rename" is off. That setting is about confirmations of automatic
+    /// renames; a sort the user started always shows its result (chief of staff, 2026-11-28): the sort's summary,
+    /// "Could not sort: …", and "Moved back" after its Undo All or the menu's "Undo Sort". Errors are shown either
+    /// way, as `AppCoordinator.handle` does for pipeline errors.
+    public var showsWhenRenameToastsAreOff: Bool {
+        switch self {
+        case .error: return true
+        case .batch(let toast): return toast.kind == .sorted
+        case .restored(let toast): return toast.fromSort
+        case .renamed: return false
+        }
+    }
+
     /// What VoiceOver announces when the toast appears (design §9): "Moved back" after a sort undo, the title of a
     /// finished sort. Nil for the others, which VoiceOver reads from the toast itself.
     public var announcement: String? {

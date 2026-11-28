@@ -220,6 +220,55 @@ final class SortExistingTests: XCTestCase {
         XCTAssertEqual(next.inPlace + next.missing, 0)
     }
 
+    /// The undo log's final flush fails after Undo All put the files back: every file still counts as restored and
+    /// its row follows it, flagged restored (review of PR #41: the `try?` used to report all of them as failed).
+    func testUndoAllWhoseLogFlushFailsStillUpdatesTheIndexForEveryRestoredFile() async throws {
+        let failing = Locked(false)
+        let log = UndoLog(fileURL: dir.url.appendingPathComponent("state/undo.jsonl"), organizer: FileOrganizer()) {
+            if failing.get { throw CocoaError(.fileWriteUnknown) }
+            try $0.synchronize()
+        }
+        try indexed("Invoice.png", type: .receipt)
+        try indexed("Chat.png", type: .chat)
+        let p = processor(undoLog: log)
+        let report = await p.sort(try p.sortPlan(settings: settings))
+        failing.set(true)
+
+        let result = p.undo(ids: report.undoRecordIDs)
+
+        XCTAssertEqual(result.restored.map(\.from), [path("Chat.png"), path("Invoice.png")])
+        XCTAssertEqual(result.failed, [])
+        XCTAssertNotNil(result.logProblem)
+        for name in ["Invoice.png", "Chat.png"] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: path(name)))
+            XCTAssertEqual(try index.lookup(byPath: path(name))?.restoredByUndo, true, "\(name)'s row followed it")
+        }
+        XCTAssertNil(try index.lookup(byPath: path("Receipts/Invoice.png")))
+        XCTAssertEqual(try index.stats().count, 2)
+    }
+
+    /// The menu's Undo takes the newest action: a rename made after a sort is undone first, then the whole sort.
+    func testAfterASortThenARenameTheMenusUndoTakesTheRenameFirst() async throws {
+        try indexed("Invoice.png", type: .receipt)
+        try indexed("Chat.png", type: .chat)
+        let p = processor()
+        let report = await p.sort(try p.sortPlan(settings: settings))
+        let renamed = try XCTUnwrap(p.rename(URL(fileURLWithPath: path("Receipts/Invoice.png")), to: "Acme Invoice")
+            .undoRecordID)
+
+        let first = try XCTUnwrap(p.lastUndoAction())
+        XCTAssertFalse(first.isBatch)
+        XCTAssertEqual(first.records.map(\.id), [renamed])
+        XCTAssertEqual(MenuText.undoItem(action: first), "Undo: Acme Invoice")
+        XCTAssertEqual(try p.undoLastAction().restored.map(\.id), [renamed])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path("Receipts/Invoice.png")), "only the rename undone")
+
+        let second = try XCTUnwrap(p.lastUndoAction())
+        XCTAssertTrue(second.isBatch)
+        XCTAssertEqual(second.records.map(\.id), report.undoRecordIDs)
+        XCTAssertEqual(MenuText.undoItem(action: second), "Undo Sort: 2 screenshots")
+    }
+
     /// The spec's known cost: Undo All of N files. Measured here with 1,000 (wiki, ticket 05).
     func testUndoAllOfAThousandSortedFiles() async throws {
         for n in 1...1_000 { try indexed("Invoice \(n).png", type: .receipt) }

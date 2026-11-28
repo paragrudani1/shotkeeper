@@ -53,6 +53,26 @@ final class SortExistingAppTests: TempDirectoryTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: organized.appendingPathComponent("Receipt.png").path))
     }
 
+    /// A sort the user started always shows its result, even with "Show a toast after each rename" off (chief of
+    /// staff, 2026-11-28): the summary, then "Moved back" after the menu's Undo Sort.
+    func testASortShowsItsToastsWithRenameToastsOff() async throws {
+        let (coordinator, _) = try coordinatorWithTwoReceipts()
+        coordinator.updateSettings { $0.showRenameToast = false }
+        var toasts: [ToastContent] = []
+        coordinator.onToast = { toasts.append($0) }
+        let sorting = coordinator.fileActions.sorting
+
+        await sorting.count(settings: coordinator.settings, folderName: "Screenshots")
+        await sorting.start(try XCTUnwrap(sorting.question).plan)
+        guard case .batch(let toast)? = toasts.last else { return XCTFail("the summary toast") }
+        XCTAssertEqual(toast.title, "Sorted 2 screenshots")
+
+        coordinator.fileActions.undoLast()
+        guard case .restored(let restored)? = toasts.last else { return XCTFail("the Moved back toast") }
+        XCTAssertEqual(restored.label, "Moved back")
+        XCTAssertEqual(toasts.count, 2)
+    }
+
     func testTheMenuShowsTheRunAndStopSorting() {
         var state = MenuViewState(status: MenuStatusSummary(dot: .green, headline: "", detail: ""), now: Date(),
                                   undoTitle: "Undo", canUndo: false, isPaused: false, searchShortcut: "⌥⌘S", version: "1")

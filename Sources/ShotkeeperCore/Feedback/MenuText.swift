@@ -148,6 +148,7 @@ public enum MenuText {
     /// design's "Undo <action>: <object>" grammar), else the single record's label.
     public static func undoItem(action: UndoAction?) -> String {
         guard let action else { return "Undo" }
+        // `isBatch` means a sort run only until wave 4 adds an undo record kind (its trash batches need their own words).
         if action.isBatch { return "Undo Sort: \(screenshots(action.records.count))" }
         return undoItem(for: action.records.last)
     }

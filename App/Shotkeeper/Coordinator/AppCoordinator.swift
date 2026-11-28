@@ -531,9 +531,12 @@ final class AppCoordinator {
         }
     }
 
-    /// Shows `content`, or with rename toasts off, a restored file's line as the menu message.
+    /// Shows `content`, or with rename toasts off, a restored file's line as the menu message. A sort's toasts and
+    /// errors show either way (`ToastContent.showsWhenRenameToastsAreOff`).
     func showToast(_ content: ToastContent) {
-        if settings.showRenameToast { onToast?(content) } else if case .restored(let restored) = content {
+        if settings.showRenameToast || content.showsWhenRenameToastsAreOff {
+            onToast?(content)
+        } else if case .restored(let restored) = content {
             lastMessage = "\(restored.label): \(restored.title)"
         }
     }

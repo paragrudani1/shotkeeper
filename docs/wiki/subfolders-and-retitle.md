@@ -257,9 +257,43 @@ not created twice.
   <first reason>"; the menu says "No screenshots were sorted. …". The status line "Sorting into subfolders: N left"
   replaces Idle only, like "Reading text", and wins over it. "Moved back" for one file names the folder it is back in;
   "will not sort these files again" only when every record came from a sort, else "will not move these files again".
-- 2026-11-28 (ticket 05, for Parag): **the sort toast follows "Show a toast after each rename"**, like other
-  confirmations (the menu's last message and "Undo Sort" are there either way), not the Analyze Again rule (design §7:
-  shown even when off). Say if a sort the user started should always show its toast.
+- 2026-11-28 (chief of staff, review of PR #41; replaces the open question "the sort toast follows the setting"):
+  **a sort the user started always shows its result**, even with "Show a toast after each rename" off: the batch
+  toast, "Could not sort: …", and "Moved back" after Undo All or the menu's "Undo Sort". That setting is about
+  confirmations of automatic renames. The rule is `ToastContent.showsWhenRenameToastsAreOff` (true for errors, a
+  `.sorted` batch and a restored toast `fromSort`), read by `AppCoordinator.showToast`. Rename batches, single renames
+  and undone renames or non-sort moves still follow the setting. Tests: `SortTextTests`
+  `testASortsToastsShowEvenWithRenameToastsOff`, `testRenameConfirmationsStillFollowTheSetting`; app
+  `SortExistingAppTests.testASortShowsItsToastsWithRenameToastsOff`.
+- 2026-11-28 (review of PR #41): **"Moved back" is decided by where the records came from.** `RestoredToast.fromSort`
+  is true when the undone records share one `UndoRecord.batch`; `movedBack` is `fromSort` or every record move-only. A
+  sort's "Name 2" clash renamed that file, and used to switch the whole Undo All toast to the rename wording. Until wave
+  4 adds an undo record kind, a batch means a sort (commented at `UndoAction.isBatch` and `MenuText.undoItem(action:)`).
+  Test: `SortTextTests.testUndoAllOfASortWithANameClashStillSaysMovedBack`.
+- 2026-11-28 (review of PR #41): **batch undo reports what moved even if the log write fails.** `UndoLog.undo(ids:at:)`
+  returns `BatchUndo(restored, failed, logError)` and throws only when the log can't be read (nothing moved yet). An
+  undo line or the final flush that fails after a file is back goes into `logError`, best effort, and the record stays
+  in `restored`. `ScreenshotProcessor.undo(ids:)` runs `recordRestored` for each one and passes the problem on as
+  `UndoBatchResult.logProblem`. Before, a failed flush was caught with `try?` and every file counted as failed, so the
+  index kept pointing at the sorted paths. The app ignores `logProblem` for now. The worst case is a record that looks
+  undoable after a crash, and undoing it fails without touching anything. Tests:
+  `UndoLogTests.testABatchUndoWhoseFlushFailsStillReportsTheRestoredFiles`,
+  `SortExistingTests.testUndoAllWhoseLogFlushFailsStillUpdatesTheIndexForEveryRestoredFile` (the flush goes through an
+  internal `synchronize` seam on `UndoLog`).
+- 2026-11-28 (review of PR #41): **Analyze Again racing a sort.** After `place` and Finder metadata, and before any
+  index write, reanalyze reads its row again by id. If the row's path changed and this run did not move the file (a
+  sort or Edit name moved it after the post-analysis read), nothing is written. The whole update step runs once more
+  on the row at its new path, with today's settings. A second move in that window gives `.refused(.missing)`. Before,
+  `save` (an upsert by path) inserted a second row at the old path with no file. A per-row lock was not needed: every
+  other writer moves the file and its row together, so a changed path is the signal. Tests (`ReanalyzeTests`):
+  `testASortDuringTheAnalysisLeavesOneRowAtTheSortedPath`, `testASortBetweenTheRowReadAndThePlaceLeavesOneRowPerFile`
+  (the sort runs on the first clock read after the analysis, between the read and `place`), and
+  `testASortBetweenThePlaceAndTheSaveLeavesOneRowPerFile` (it runs from the Finder metadata writer). `sortOne` is
+  internal so tests can run one sort step at an exact moment.
+- 2026-11-28 (review of PR #41): a moved file whose `index.updatePath` fails is counted in `SortReport.rowsNotUpdated`.
+  It is no longer dropped silently. The file is still in `movedPaths` with its undo record. New test
+  `SortExistingTests.testAfterASortThenARenameTheMenusUndoTakesTheRenameFirst`: the menu's Undo takes the newer rename
+  ("Undo: Acme Invoice"), then "Undo Sort: 2 screenshots".
 - 2026-11-28 (ticket 05): **app.** `SortExistingRun` (`FileActions+Subfolders.swift`, `coordinator.fileActions.sorting`,
   observable) runs the plan and the sort in detached tasks; progress hops to the main actor and never goes back. The
   alert is a SwiftUI `.alert` on the Settings row (a sheet on the Settings window); "Nothing to sort" has OK only.
