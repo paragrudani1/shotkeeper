@@ -232,6 +232,11 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `files(in:indexProblem:fileExists:now:calendar:) throws(FindScreenshotsFailure)` (ticket 03) is what the app's
     `FindScreenshotsIntent` calls: `run`, with a nil index (never opened) or a search error turned into
     **`FindScreenshotsFailure.message`**, the approved Shortcuts error copy (design `shortcuts-actions.md` §4).
+  - Search in Shotkeeper (wave 3 ticket 04, 2026-11-28): **`ShortcutSearchText.fieldText(from:)`**
+    (`Search/ShortcutSearchText.swift`): the action's optional Text → the field text, or nil to open the window as it
+    is (nil, empty or whitespace-only). Words are joined by single spaces (line breaks from a clipboard included). The
+    app's `SearchInShotkeeperIntent` passes the result to `SearchPanelController.show(typing:returningFocusTo:)`, which
+    calls `setText` and then the ⌥⌘S `show()`.
 - **Setup/** (first-run setup; the app renders it)
   - **`LaunchSetupGate`** (`Setup/LaunchSetupGate.swift`, wave 3 ticket 03): `showsSetupAtLaunch(hasSeenPrivacyNotice:)`
     is false once an App Intent called `intentStarted()` in this process. The app asks it `intentGrace` (1 s) after

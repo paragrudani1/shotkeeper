@@ -151,3 +151,69 @@ deviations go here. Ticket 02 created this page; later tickets append dated line
   real-Mac check, with "setup comes to the front on a first launch from Finder".
 - Pending: `macos-app` CI on the PR, and the real-Mac checks (PR body): the action in the editor's action search,
   `SK Find`/`SK Find 3` results, files unchanged in place, launch with Shotkeeper quit, the Desktop privacy prompt.
+
+## Ticket 04: "Search in Shotkeeper" action and the Siri phrase (2026-11-28)
+
+### What was built
+- `App/Shotkeeper/Intents/SearchInShotkeeperIntent.swift`: the `AppIntent` with the design note's identifiers and copy
+  (§5, §6): title "Search in Shotkeeper", one optional `String` parameter `text` (help "Typed into the search field.
+  Leave empty to open the window as it is.", prompt "What do you want to search for?"), summary "Search in Shotkeeper
+  for ‹Text›", `openAppWhenRun = true` (`supportedModes` needs macOS 26 [AI16]; the target stays 15). No result value.
+  `perform()` is `@MainActor`: it tells `LaunchSetupGate` an intent started, passes the text through core's
+  `ShortcutSearchText.fieldText(from:)`, and calls `ShortcutsAppAccess.openSearch`.
+- `App/Shotkeeper/Intents/ShotkeeperShortcuts.swift`: the `AppShortcutsProvider`, one `AppShortcut` for this intent,
+  phrases "Search screenshots in `\(.applicationName)`" and "Open `\(.applicationName)` search", short title "Search
+  Screenshots", symbol `magnifyingglass`. Find Screenshots gets no phrase. `AppDelegate` calls
+  `updateAppShortcutParameters()` at the end of launch, as Apple's sample does [AI19].
+- The show path: `AppDelegate.showSearchFromShortcut` → `SearchPanelController.show(typing:returningFocusTo:)`, which
+  calls the model's `setText` (so `SearchWindowState.setText`) when there is text, then the same `show()` ⌥⌘S's
+  `toggle()` calls. No second show path, no new focus rule; `show()` gained only an optional focus-return fallback.
+- Core `ShortcutSearchText.fieldText(from:)`: nil, empty or whitespace-only text → nil (the window opens as it is);
+  otherwise the words joined by single spaces.
+- CI "Check App Intents metadata" now also requires `SearchInShotkeeperIntent` with parameters exactly `[text]` and
+  `"openAppWhenRun": true` (and `false` for `FindScreenshotsIntent`), and `autoShortcuts` to be exactly one entry:
+  `actionIdentifier` `SearchInShotkeeperIntent`, the two phrases (as `${applicationName}` templates, any order), short
+  title "Search Screenshots", `systemImageName` `magnifyingglass`. Shape from the probe's `extract.actionsdata` (CI run
+  46149736973, downloaded and read 2026-11-28): top-level `autoShortcuts`, entries with `actionIdentifier`,
+  `phraseTemplates[].key`, `shortTitle.key`, `systemImageName`; `autoShortcutProviderMangledName` is printed only
+  (Swift's mangling abbreviates repeated words, so it is not a reliable name check).
+- README "Shortcuts": one line on the action, the two Siri phrases and the "Search Screenshots" tile.
+
+### Decisions and notes
+- 2026-11-28: **whitespace-only text opens the window as it is; line breaks and runs of spaces become one space.** A
+  shortcut that passes the clipboard often sends a trailing newline or a copied paragraph, and the field is one line.
+  Core decides (`ShortcutSearchTextTests`), as the ticket's test seam asks. Text is otherwise typed as given.
+- 2026-11-28: **no text keeps the window's state.** The field, chip, date and source stay as the last search left them,
+  as after ⌥⌘S (design note §5: "Leave empty to open the window as it is"; the spec doesn't decide clearing).
+- 2026-11-28: **an intent start keeps setup closed, also for this action.** `perform()` calls
+  `LaunchSetupGate.intentStarted()` first, as Find Screenshots does, so a first launch made by the action shows the
+  search panel, not setup on top of it (setup would take the keyboard and the panel hides on focus loss). Setup then
+  opens from "Finish Setup…" or by opening the app again (ticket 03). Not checked on a Mac: whether the system's launch
+  for an `openAppWhenRun` intent also sends a reopen event, which would show setup; the real-Mac check records it.
+- 2026-11-28: **the panel waits for the end of launch.** An intent that launches the app may run before
+  `applicationDidFinishLaunching` wires the panel (index changes, "Process Existing Screenshots…"), so
+  `showSearchFromShortcut` queues the call until then (`afterLaunch`).
+- 2026-11-28: **focus goes back to the app the user was in.** `openAppWhenRun` activates Shotkeeper before `perform()`,
+  so at `show()` the frontmost app is Shotkeeper and the panel would have no app to re-activate on dismiss
+  (`appkit-gotchas.md`, 2026-11-21: re-activate the recorded app if `NSApp.isActive`). `FrontAppTracker` (started in
+  `AppDelegate.init`) remembers the last other app from `NSWorkspace.didActivateApplicationNotification`, and only
+  this action passes it as `show(returningFocusTo:)`'s fallback; ⌥⌘S and the menu pass none, so their behaviour is
+  unchanged (with Settings open, Esc after ⌥⌘S still leaves Settings in front). Known gaps: with a Shotkeeper window in
+  front the action's Esc goes to the last other app. *Corrected 2026-11-28 (review of PR #38):* after the action
+  launched the app, `start()` in `AppDelegate.init` probably recorded the user's app already, so that case is likely not
+  a gap; the real-Mac check records it ("Esc after a cold launch by `SK Search` returns the keyboard to Terminal or
+  Shortcuts"). The real-Mac check confirms Esc returns the keyboard.
+- 2026-11-28: **logs: timings only.** Category `shortcuts`: "Search in Shotkeeper started N ms after launch, M ms
+  after launch finished" (or "before"). Not the text, nor whether there was any.
+- 2026-11-28: **no new snapshots** (tickets README): the existing panel and states. App test
+  `SearchShortcutAppTests` (CI only) checks text reaches the field and the search, no text keeps text and chip, and
+  Esc clears then closes.
+
+### Verification
+- 2026-11-28: `ShortcutSearchTextTests` (4 tests) on Linux; `scripts/lint.sh` and the Linux core tests green. The CI
+  step was run locally (the step's `run` from `ci.yml`, via PyYAML) against fake bundles built from the probe's real
+  `extract.actionsdata`: passes with both intents and the App Shortcut; fails with `SearchInShotkeeperIntent` missing,
+  its parameter renamed, `openAppWhenRun` false, no App Shortcut, one phrase missing, a different symbol or short
+  title, a second App Shortcut for Find Screenshots, a Find parameter missing, and no `Metadata.appintents`.
+- Pending: `macos-app` CI on the PR (the intent, provider and app test compile and run only there), and the real-Mac
+  checks in the PR body (`SK Search`, `SK Search empty`).
