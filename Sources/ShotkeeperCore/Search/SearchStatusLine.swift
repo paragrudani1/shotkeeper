@@ -5,8 +5,7 @@ import Foundation
 /// optional small button at the end. At most 2 lines; `text` is the tooltip and the VoiceOver label.
 ///
 /// It belongs to a row (`SearchWindowState.statusLines`): it stays while the row is selected, comes back when the
-/// user returns to it, and is cleared when the panel hides. Ticket 08 adds its states as more factories below (and
-/// cases to `SearchStatusLineAction` for "Use This Name" and "Fix Settings…").
+/// user returns to it, and is cleared when the panel hides. Analyze Again's lines are in `AnalyzeAgain.swift`.
 public struct SearchStatusLine: Equatable, Sendable {
     /// The color of the symbol and the first phrase (design §2 tokens).
     public enum Tone: Equatable, Sendable {
@@ -31,20 +30,33 @@ public struct SearchStatusLine: Equatable, Sendable {
     /// True for a line about the moment, not the row ("…so the next screenshot is selected"): it goes when the
     /// selection leaves the row instead of coming back with it.
     public var clearsWhenLeft = false
+    /// The old title, struck through after the first phrase (Analyze Again's turn-over, design §2): "Analyzed again
+    /// ~~Settings window dialog~~". Nil for every other line.
+    public var struckTitle: String?
+    /// The detail and the button sit on a second line ("Kept your name" with its suggestion and Use This Name, design
+    /// §5.3), so the button never wraps into the middle of the quote.
+    public var detailOnOwnLine = false
+    /// The symbol is a 12 pt spinner instead of `symbol` ("Analyzing…").
+    public var showsSpinner = false
 
     public init(symbol: String, tone: Tone, lead: String, detail: String? = nil, button: SearchStatusLineButton? = nil,
-                clearsWhenLeft: Bool = false) {
+                clearsWhenLeft: Bool = false, struckTitle: String? = nil, detailOnOwnLine: Bool = false,
+                showsSpinner: Bool = false) {
         self.symbol = symbol
         self.tone = tone
         self.lead = lead
         self.detail = detail
         self.button = button
         self.clearsWhenLeft = clearsWhenLeft
+        self.struckTitle = struckTitle
+        self.detailOnOwnLine = detailOnOwnLine
+        self.showsSpinner = showsSpinner
     }
 
-    /// The whole line as one sentence: the tooltip (a third line is cut) and the VoiceOver label.
+    /// The whole line as one sentence: the tooltip (a third line is cut) and the VoiceOver label. A struck title
+    /// reads as "(was “Settings window dialog”)".
     public var text: String {
-        [lead, detail].compactMap { $0 }.joined(separator: " ")
+        [lead, struckTitle.map { "(was “\($0)”)" }, detail].compactMap { $0 }.joined(separator: " ")
     }
 
     // MARK: Edit name (design §5.2)
@@ -77,6 +89,10 @@ public struct SearchStatusLineButton: Equatable, Sendable {
     }
 }
 
-/// What a status line button does; the app performs it. Edit name's lines have no button; ticket 08 adds "Use This
-/// Name" and "Fix Settings…".
-public enum SearchStatusLineAction: Hashable, Sendable {}
+/// What a status line button does; the app performs it (wave 2 ticket 08). Edit name's lines have no button.
+public enum SearchStatusLineAction: Hashable, Sendable {
+    /// "Use This Name": rename the row's file to the title Analyze Again suggested (`useSuggestedName`).
+    case useSuggestedName(String)
+    /// "Fix Settings…": open Settings › Model (the backend's problem, or the consent question until ticket 09).
+    case fixSettings
+}

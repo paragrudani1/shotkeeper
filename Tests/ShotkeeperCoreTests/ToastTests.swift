@@ -236,3 +236,104 @@ final class ToastCountdownTests: XCTestCase {
         XCTAssertEqual(countdown.remaining(at: t0.addingTimeInterval(11)), 1.5, accuracy: 0.0001, "double pause is harmless")
     }
 }
+
+/// Analyze Again finished while the search panel was hidden (wave 2 ticket 08, design §7).
+final class AnalyzedAgainToastTests: XCTestCase {
+    private let before = IndexedScreenshot.testRow("/Users/parag/Desktop/Settings window dialog.png") { $0.id = 7 }
+
+    private func toast(_ outcome: ReanalysisOutcome, undo: UUID? = nil) -> ToastContent {
+        .analyzedAgain(rowID: 7, .finished(ReanalysisReport(outcome: outcome, before: before, undoRecordID: undo)))
+    }
+
+    func testRenamedSaysWasAndOffersUndoAndEditName() throws {
+        let id = UUID()
+        guard case .renamed(let renamed) = toast(.updated(
+            finalURL: URL(fileURLWithPath: "/Users/parag/Desktop/Invoice from Acme.png"), renamed: true, moved: false,
+            titleKept: nil, suggestedTitle: nil), undo: id) else { return XCTFail("not a rename toast") }
+        XCTAssertEqual(renamed.label, "Analyzed again")
+        XCTAssertEqual(renamed.name, "Invoice from Acme")
+        XCTAssertEqual(renamed.subline, "was: Settings window dialog")
+        XCTAssertEqual(renamed.undoRecordIDs, [id])
+        XCTAssertTrue(renamed.canUndo)
+        XCTAssertTrue(renamed.canEditName)
+        XCTAssertNil(renamed.suggestedTitle)
+        XCTAssertEqual(renamed.accessibilityLabel, "Analyzed again. Renamed to Invoice from Acme.")
+        XCTAssertEqual(ToastContent.renamed(renamed).announcement, "Analyzed again. Renamed to Invoice from Acme.")
+    }
+
+    func testRenamedAndMovedNamesTheFolder() throws {
+        guard case .renamed(let renamed) = toast(.updated(
+            finalURL: URL(fileURLWithPath: "/Users/parag/Pictures/Screenshots/Receipts/Invoice from Acme.png"),
+            renamed: true, moved: true, titleKept: nil, suggestedTitle: nil), undo: UUID()) else { return XCTFail() }
+        XCTAssertEqual(renamed.label, "Analyzed again, now in Receipts")
+    }
+
+    func testKeptYourNameOffersUseThisNameOnly() throws {
+        guard case .renamed(let kept) = toast(.updated(
+            finalURL: URL(fileURLWithPath: "/Users/parag/Desktop/Acme March.png"), renamed: false, moved: false,
+            titleKept: .yourName, suggestedTitle: "Acme invoice for November")) else { return XCTFail() }
+        XCTAssertEqual(kept.label, "Analyzed again")
+        XCTAssertEqual(kept.name, "Acme March")
+        XCTAssertEqual(kept.subline, "Kept your name. Suggested: “Acme invoice for November”")
+        XCTAssertEqual(kept.suggestedTitle, "Acme invoice for November")
+        XCTAssertEqual(kept.useSuggestedNameTitle, "Use This Name")
+        XCTAssertFalse(kept.canUndo)
+        XCTAssertFalse(kept.canEditName)
+        XCTAssertEqual(kept.analyzedAgain?.rowID, 7)
+
+        let renamed = kept.edited(to: URL(fileURLWithPath: "/Users/parag/Desktop/Acme invoice for November.png"),
+                                  undoRecordID: UUID())
+        XCTAssertNil(renamed.analyzedAgain, "after Use This Name it is an ordinary rename confirmation")
+        XCTAssertEqual(renamed.label, "Renamed")
+    }
+
+    func testKeptByRuleSameTitleAndRestoredHaveNoButtons() throws {
+        let current = URL(fileURLWithPath: "/Users/parag/Desktop/Settings window dialog.png")
+        let cases: [(TitleKeptReason?, String)] = [
+            (.lowConfidence, "The name stays: the new title is a low-confidence guess."),
+            (.renameOff, "The name stays: renaming is off in Settings."),
+            (nil, "The title is the same as before."),
+            (.restoredByUndo, "Kept the original name because you restored it with Undo."),
+        ]
+        for (reason, subline) in cases {
+            guard case .renamed(let kept) = toast(.updated(finalURL: current, renamed: false, moved: false,
+                                                           titleKept: reason, suggestedTitle: nil)) else { return XCTFail() }
+            XCTAssertEqual(kept.subline, subline)
+            XCTAssertFalse(kept.canUndo)
+            XCTAssertFalse(kept.canEditName)
+            XCTAssertNil(kept.suggestedTitle)
+        }
+    }
+
+    func testRefusalsFailuresAndDropsAreErrorToasts() {
+        XCTAssertEqual(toast(.refused(.missing)), .error(ErrorToast(.notAnalyzed, UserFacingProblem(
+            message: "this file is no longer there. It was moved or deleted after it was indexed"))))
+        if case .error(let error) = toast(.refused(.missing)) {
+            XCTAssertEqual(error.title,
+                           "Not analyzed: this file is no longer there. It was moved or deleted after it was indexed.")
+        }
+        if case .error(let error) = toast(.skipped(.awaitingConsent)) {
+            XCTAssertEqual(error.title, "The destination changed. Analyze again.")
+            XCTAssertNil(error.fixTitle)
+        } else { XCTFail() }
+        let failed = ToastContent.analyzedAgain(rowID: 7, .failed(UserFacingProblem(
+            message: "Cloudflare API token was rejected", needsSettings: true)))
+        if case .error(let error) = failed {
+            XCTAssertEqual(error.title,
+                           "Could not analyze again: Cloudflare API token was rejected. The screenshot is unchanged.")
+            XCTAssertEqual(error.fixTitle, "Fix Settings…")
+        } else { XCTFail() }
+    }
+
+    /// Design §7, polish departure 6: the user asked for this one screenshot, so the answer shows even with "Show a
+    /// toast after each rename" off. An ordinary rename confirmation still follows the setting.
+    func testAnalyzedAgainToastsShowEvenWithRenameToastsOff() {
+        let kept = toast(.updated(finalURL: URL(fileURLWithPath: before.path), renamed: false, moved: false,
+                                  titleKept: .renameOff, suggestedTitle: nil))
+        XCTAssertTrue(kept.showsWhenRenameToastsAreOff)
+        XCTAssertTrue(toast(.refused(.missing)).showsWhenRenameToastsAreOff)
+        let plain = ToastContent.renamed(RenamedToast(originalURL: URL(fileURLWithPath: "/a.png"),
+                                                      currentURL: URL(fileURLWithPath: "/b.png"), undoRecordIDs: []))
+        XCTAssertFalse(plain.showsWhenRenameToastsAreOff)
+    }
+}

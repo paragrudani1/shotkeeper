@@ -188,8 +188,8 @@ final class SearchPanelController {
     let model: SearchViewModel
     /// "Process Existing Screenshots…" in the empty state (the app delegate starts the scan).
     var onProcessExisting: () -> Void = {}
-    /// ⌘S while the Source pill is disabled (design §6), and ⇧⌘E until Analyze Again exists (ticket 08). Replaced in
-    /// tests.
+    /// ⌘S while the Source pill is disabled (design §6), and ⇧⌘E when Analyze Again did not queue (already waiting,
+    /// or not available). Replaced in tests.
     var beep: () -> Void = { NSSound.beep() }
     /// The organized folder from Settings, read each time the panel opens (the preview's Folder line).
     var organizedFolder: @MainActor () -> URL? = { nil }
@@ -227,6 +227,7 @@ final class SearchPanelController {
         rememberFrontApp()
         positionOnActiveScreen()
         model.setOrganizedFolder(organizedFolder())
+        model.setAnalyzeAgainAvailability(resultActions.analyzeAgainAvailability())
         model.refresh()
         model.reloadSources()  // the source list is loaded each time the panel opens (wave 1 spec)
         panel.makeKeyAndOrderFront(nil)
@@ -242,6 +243,7 @@ final class SearchPanelController {
         if !panel.isVisible {
             positionOnActiveScreen()
             model.setOrganizedFolder(organizedFolder())
+            model.setAnalyzeAgainAvailability(resultActions.analyzeAgainAvailability())
             model.reloadSources()
         }
         panel.makeKeyAndOrderFront(nil)
@@ -324,7 +326,11 @@ final class SearchPanelController {
         case .editName:
             return resultActions.editName()
         case .analyzeAgain:
-            beep()  // bound so the key tables are final; ticket 08 performs it
+            switch resultActions.analyzeAgain() {
+            case .noSelection: return false
+            case .alreadyQueued, .unavailable: beep()  // the line (or the disabled ✦) says why
+            case .enqueue: break
+            }
         }
         return true
     }
@@ -415,6 +421,8 @@ final class SearchPanelController {
                           copy: { [weak self] in self?.resultActions.copy($0) },
                           clickCopyTextBadge: { [weak self] in self?.resultActions.clickCopyTextBadge() },
                           editName: { [weak self] in _ = self?.resultActions.editName() },
+                          analyzeAgain: { [weak self] in _ = self?.resultActions.analyzeAgain() },
+                          statusLineButton: { [weak self] in self?.resultActions.statusLineButton($0) },
                           saveName: { [weak self] in self?.resultActions.saveName() },
                           cancelName: { [weak self] in self?.resultActions.cancelName() },
                           reveal: { [weak self] in self?.resultActions.reveal($0) },

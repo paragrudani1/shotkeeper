@@ -24,6 +24,8 @@ final class SearchViewModel {
     private(set) var searchesRun = 0
     /// Saving a name has taken longer than `NameEditorState.spinnerDelay` (set by `commitEdit()`'s timer).
     private var savingSpinnerDue = false
+    /// Bumped when Analyze Again gives the selected row a new title: the view animates that change (the turn-over).
+    private(set) var turnOverCount = 0
 
     /// Posts a VoiceOver announcement from the panel ("Date cleared", "Search cleared"). Set by the controller.
     @ObservationIgnored var announce: @MainActor (String) -> Void = { _ in }
@@ -307,6 +309,44 @@ final class SearchViewModel {
     private func stopSavingSpinner() {
         spinnerTask?.cancel()
         savingSpinnerDue = false
+    }
+
+    // MARK: Analyze Again (core decides; `SearchResultActions` performs, wave 2 ticket 08)
+
+    func setAnalyzeAgainAvailability(_ availability: AnalyzeAgainAvailability) {
+        guard state.analyzeAgainAvailability != availability else { return }
+        state.analyzeAgainAvailability = availability
+    }
+
+    func pressAnalyzeAgain() -> AnalyzeAgainPress {
+        state.pressAnalyzeAgain()
+    }
+
+    func analyzeAgainNotQueued(rowID: Int64, reason: String) -> String {
+        state.analyzeAgainNotQueued(rowID: rowID, reason: reason)
+    }
+
+    /// The queue's Analyze Again jobs; returns what to announce for the selected row.
+    func setAnalyzeAgainJobs(_ jobs: [Int64: QueueJobState]) -> String? {
+        state.setAnalyzeAgainJobs(jobs)
+    }
+
+    func finishAnalyzeAgain(rowID: Int64, _ result: AnalyzeAgainResult) -> AnalyzeAgainFeedback {
+        let feedback = state.finishAnalyzeAgain(rowID: rowID, result)
+        if feedback.turnsOver, state.selected?.id == rowID { turnOverCount += 1 }
+        return feedback
+    }
+
+    func useSuggestedName(_ title: String) -> SuggestedNameCommit? {
+        state.useSuggestedName(title)
+    }
+
+    func finishUseSuggestedName(_ commit: SuggestedNameCommit, renamed result: ManualRenameResult) -> NameEditFeedback {
+        state.finishUseSuggestedName(commit, renamed: result)
+    }
+
+    func finishUseSuggestedName(_ commit: SuggestedNameCommit, failed error: any Error) -> NameEditFeedback {
+        state.finishUseSuggestedName(commit, failed: error)
     }
 
     // MARK: Copy Text (core decides; `SearchResultActions` performs)

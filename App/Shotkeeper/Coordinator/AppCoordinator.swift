@@ -8,7 +8,7 @@ import ShotkeeperCore
 /// The coordinator is the wiring point; behaviour that grows with features lives in its parts:
 /// - `capture` (`FolderCapture`): the watched folder and Process Existing.
 /// - `fileActions` (`FileActions`): undo and rename of processed files, "Sort Existing Screenshots…"
-///   (`fileActions.sorting`); Bin and re-analyze go there.
+///   (`fileActions.sorting`), Analyze Again (`FileActions+Retitle.swift`); the Bin goes there.
 /// - `textRunner` (core `TextRecognitionRunner` with `VisionTextRecognizer`): reads the text of analysed screenshots.
 /// - `existingText` (`ExistingTextReading`): "Read Text in Existing Screenshots…" and "Stop Reading Text".
 /// - Test Connection is in `ConnectionTest.swift`.
@@ -83,6 +83,14 @@ final class AppCoordinator {
     /// prepares its image cannot send that job to a backend the decision did not cover.
     @ObservationIgnored private let analyzerBox: LockedValue<AnalyzerSnapshot>
     @ObservationIgnored private var statusTask: Task<Void, Never>?
+    @ObservationIgnored private var jobStatesTask: Task<Void, Never>?
+    /// Analyze Again jobs by row id, from the queue's per-job states and the handler's results (core).
+    @ObservationIgnored private(set) var analyzeAgain = AnalyzeAgainTracker()
+    @ObservationIgnored private let analyzeAgainSink = LockedValue<(@MainActor @Sendable (AnalyzeAgainSignal) -> Void)?>(nil)
+    /// Analyze Again jobs changed (the search panel's row indicators and status line). Set by the app delegate.
+    @ObservationIgnored var onAnalyzeAgainJobs: (([Int64: QueueJobState]) -> Void)?
+    /// An Analyze Again job ended: the panel shows it, or a toast when the panel is hidden. Set by the app delegate.
+    @ObservationIgnored var onAnalyzeAgainResult: ((Int64, AnalyzeAgainResult) -> Void)?
     @ObservationIgnored private var servicesStarted = false
     @ObservationIgnored private var messageExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var toastBatcher = ToastBatcher()
@@ -137,6 +145,8 @@ final class AppCoordinator {
         openStorage()
         rebuildAnalyzer()
         eventSink.value = { [weak self] event in self?.handle(event) }
+        analyzeAgainSink.value = { [weak self] signal in self?.handle(signal) }
+        fileActions.analyzeAgainHost = self
         buildQueue()
         refreshHistory()
         Task { await localRuntime.refresh(for: localVariant) }
@@ -458,15 +468,29 @@ final class AppCoordinator {
         let configuration = ProcessingQueue.Configuration(concurrency: 1,
                                                           requestsPerMinute: max(1, settings.requestsPerMinute))
         let sink = eventSink
+        let analyzeSink = analyzeAgainSink
         let requests = userUploadRequests
         let queue = ProcessingQueue(configuration: configuration, jobHandler: { job, request in
-            guard case .process(let url) = job else {
-                // `.reanalyze` (Analyze Again): nothing enqueues it yet; wave 2 ticket 08 wires it to
-                // `ScreenshotProcessor.reanalyze` with the same per-attempt `authorization(for:)` check as below.
-                return
-            }
             // Checked on every attempt: a destination change since the click makes it count as none.
             let userRequest = requests.authorization(for: request)
+            let url: URL
+            switch job {
+            case .process(let file):
+                url = file
+            case .reanalyze(let rowID):
+                // Analyze Again (wave 2 ticket 08). The result reaches the panel (or a toast); an attempt that throws
+                // is recorded and rethrown for the queue's retries and holds (the tracker reports the failure once
+                // the queue gives up).
+                do {
+                    let report = try await processor.reanalyzeWithReport(rowID: rowID, request: userRequest)
+                    await MainActor.run { analyzeSink.value?(.finished(rowID, report)) }
+                } catch {
+                    let problem = UserFacingError.problem(for: error)
+                    await MainActor.run { analyzeSink.value?(.attemptFailed(rowID, problem)) }
+                    throw error
+                }
+                return
+            }
             do {
                 let report = try await processor.processWithReport(url, userRequest: userRequest)
                 await MainActor.run { sink.value?(.processed(report)) }
@@ -484,6 +508,12 @@ final class AppCoordinator {
             for await status in await queue.statusUpdates() {
                 guard !Task.isCancelled else { break }
                 self?.queueStatus = status
+            }
+        }
+        jobStatesTask = Task { [weak self] in
+            for await states in await queue.jobStateUpdates() {
+                guard !Task.isCancelled else { break }
+                self?.analyzeAgainStatesChanged(states)
             }
         }
     }
@@ -744,8 +774,49 @@ private struct CommittedCredentialStore: CredentialStore {
     func removeSecret(for key: CredentialKey) throws {}
 }
 
-extension AppCoordinator: FolderCaptureHost, FileActionsHost, ExistingTextReadingHost {
+extension AppCoordinator: FolderCaptureHost, FileActionsHost, ExistingTextReadingHost, AnalyzeAgainHost {
     func beginProcessExistingRun(_ files: [URL]) {
         toastBatcher.beginRun(files)
+    }
+
+    func analyzeAgainEnqueued(_ rowID: Int64) {
+        analyzeAgain.enqueued(rowID)
+        onAnalyzeAgainJobs?(analyzeAgain.jobs)
+    }
+}
+
+/// What the queue handler tells the main actor about an Analyze Again job.
+enum AnalyzeAgainSignal: Sendable {
+    case finished(Int64, ReanalysisReport)
+    case attemptFailed(Int64, UserFacingProblem)
+}
+
+extension AppCoordinator {
+    /// Whether the search panel may offer Analyze Again now (UI only; `UploadConsent.decide` decides).
+    var analyzeAgainAvailability: AnalyzeAgainAvailability {
+        guard index != nil else { return .unavailable(reason: FileActions.indexNotOpen.message) }
+        return AnalyzeAgainAvailability(settings: settings, readiness: readiness)
+    }
+
+    /// Internal so tests can deliver a handler signal without a model.
+    func handle(_ signal: AnalyzeAgainSignal) {
+        switch signal {
+        case .attemptFailed(let rowID, let problem):
+            analyzeAgain.attemptFailed(rowID, problem)
+        case .finished(let rowID, let report):
+            analyzeAgain.finished(rowID)
+            if case .updated = report.outcome {
+                message.clearAfterSuccess()
+                refreshHistory()  // the menu's "Undo: <new title>"
+            }
+            onAnalyzeAgainJobs?(analyzeAgain.jobs)
+            onAnalyzeAgainResult?(rowID, .finished(report))
+        }
+    }
+
+    private func analyzeAgainStatesChanged(_ states: [QueueJob: QueueJobState]) {
+        let failed = analyzeAgain.update(states)
+        onAnalyzeAgainJobs?(analyzeAgain.jobs)
+        for (rowID, problem) in failed { onAnalyzeAgainResult?(rowID, .failed(problem)) }
     }
 }

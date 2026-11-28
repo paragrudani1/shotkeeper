@@ -3,7 +3,7 @@ import ShotkeeperCore
 
 /// The search panel's action set: what the buttons and keys do to the selected result. `SearchPanelController` maps
 /// keys (core `SearchKeyMap`) to these; `SearchView` calls them through `SearchViewActions`. A new result action
-/// (copy text, rename, re-analyze, move to Bin) goes here, so it does not touch the panel's window and Quick Look code.
+/// (copy text, rename, analyze again, move to Bin) goes here, so it does not touch the panel's window and Quick Look code.
 @MainActor
 final class SearchResultActions {
     let model: SearchViewModel
@@ -16,9 +16,25 @@ final class SearchResultActions {
     var readText: @MainActor (Int64) async throws -> Bool = { _ in false }
     /// The last read request (tests await it).
     private(set) var readRequest: Task<Void, Never>?
-    /// Renames a file to a typed name: `FileActions.renameFromSearch` (`ScreenshotProcessor.rename(_:to:)`), set by
-    /// the app delegate. The default renames nothing.
-    var rename: @MainActor (URL, String) async throws -> ManualRenameResult = { _, _ in throw FileActions.indexNotOpen }
+    /// Renames index row `id`'s file (at the path the index has for it now) to a typed name:
+    /// `FileActions.renameFromSearch` (`ScreenshotProcessor.rename(rowID:to:)`), set by the app delegate. The default
+    /// renames nothing.
+    var rename: @MainActor (Int64, String) async throws -> ManualRenameResult = { _, _ in throw FileActions.indexNotOpen }
+    /// Use This Name: renames row `id` to the suggested title (`FileActions.useSuggestedName`). Set by the app delegate.
+    var renameToSuggestion: @MainActor (Int64, String) async throws -> ManualRenameResult = { _, _ in
+        throw FileActions.indexNotOpen
+    }
+    /// The last Use This Name (tests await it).
+    private(set) var suggestedNameRequest: Task<Void, Never>?
+    /// Whether Analyze Again can be offered now (`AppCoordinator.analyzeAgainAvailability`), read at each press and
+    /// when the panel opens. The default offers nothing.
+    var analyzeAgainAvailability: @MainActor () -> AnalyzeAgainAvailability = {
+        .unavailable(reason: "the model is not ready yet")
+    }
+    /// Issues the request and enqueues row `id` (`FileActions.analyzeAgain(rowID:)`): nil when queued, else why not.
+    var enqueueAnalyzeAgain: @MainActor (Int64) -> String? = { _ in FileActions.indexNotOpen.message }
+    /// "Fix Settings…" in a status line: Settings › Model. Set by the app delegate.
+    var fixSettings: @MainActor () -> Void = {}
     /// The last rename (tests await it).
     private(set) var renameRequest: Task<Void, Never>?
     /// Where Copy Image and Copy Text write (tests use a private one).
@@ -152,10 +168,9 @@ final class SearchResultActions {
         guard let commit = model.commitEdit() else { return }
         let rename = rename
         renameRequest = Task { [weak self] in
-            let url = URL(fileURLWithPath: commit.path)
             let feedback: NameEditFeedback
             do {
-                let result = try await rename(url, commit.name)
+                let result = try await rename(commit.rowID, commit.name)
                 guard let self else { return }
                 feedback = self.model.finishEdit(commit, renamed: result)
             } catch {
@@ -184,6 +199,65 @@ final class SearchResultActions {
             report(SearchWindowState.missingFileMessage)
         case .notShown:
             break  // cancelled or hidden while saving: no pill, no announcement
+        }
+    }
+
+    // MARK: Analyze Again (wave 2 ticket 08; core `SearchWindowState` decides, design §5.3)
+
+    /// ✦ or ⇧⌘E on the selected row. Returns what the press did; the panel beeps for ⇧⌘E when it was not queued.
+    @discardableResult
+    func analyzeAgain() -> AnalyzeAgainPress {
+        model.setAnalyzeAgainAvailability(analyzeAgainAvailability())
+        let press = model.pressAnalyzeAgain()
+        switch press {
+        case .enqueue(let rowID, let announcement):
+            if let reason = enqueueAnalyzeAgain(rowID) {
+                announce(model.analyzeAgainNotQueued(rowID: rowID, reason: reason))
+                return .unavailable(announcement: reason)
+            }
+            announce(announcement)
+        case .unavailable(let announcement):
+            announce(announcement)
+        case .noSelection, .alreadyQueued:
+            break
+        }
+        return press
+    }
+
+    /// The queue's Analyze Again jobs changed (the coordinator's tracker).
+    func analyzeAgainJobsChanged(_ jobs: [Int64: QueueJobState]) {
+        if let announcement = model.setAnalyzeAgainJobs(jobs) { announce(announcement) }
+    }
+
+    /// An Analyze Again job ended while the panel shows: the row's line, the turn-over, the announcement.
+    func analyzeAgainFinished(rowID: Int64, _ result: AnalyzeAgainResult) {
+        let feedback = model.finishAnalyzeAgain(rowID: rowID, result)
+        if model.selected?.id == rowID { announce(feedback.announcement) }
+    }
+
+    /// A status line's button.
+    func statusLineButton(_ action: SearchStatusLineAction) {
+        switch action {
+        case .useSuggestedName(let title): useSuggestion(title)
+        case .fixSettings: fixSettings()
+        }
+    }
+
+    /// Use This Name: its own route, not the name editor's (`finishEdit` shows nothing without an open editor).
+    private func useSuggestion(_ title: String) {
+        guard let commit = model.useSuggestedName(title) else { return }
+        let rename = renameToSuggestion
+        suggestedNameRequest = Task { [weak self] in
+            let feedback: NameEditFeedback
+            do {
+                let result = try await rename(commit.rowID, commit.title)
+                guard let self else { return }
+                feedback = self.model.finishUseSuggestedName(commit, renamed: result)
+            } catch {
+                guard let self else { return }
+                feedback = self.model.finishUseSuggestedName(commit, failed: error)
+            }
+            self?.perform(feedback)
         }
     }
 

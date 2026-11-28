@@ -91,6 +91,8 @@ public struct SearchResultItem: Equatable, Sendable, Identifiable {
     public var textStatus: TextStatus?
     /// Why the read failed (`textStatus == .failed`), e.g. "file missing". Never contains recognized text.
     public var textError: String?
+    /// Whose title it is: the ✦ tooltip says "Your name is kept." for `.user` (wave 2 design §5.1).
+    public var titleSource: TitleSource?
 
     public init(_ row: IndexedScreenshot) {
         id = row.id
@@ -107,6 +109,7 @@ public struct SearchResultItem: Equatable, Sendable, Identifiable {
         recognizedText = row.recognizedText
         textStatus = row.textStatus
         textError = row.textError
+        titleSource = row.titleSource
     }
 
     /// The time shown in the row: when it was taken, else when it was processed.
@@ -388,6 +391,13 @@ public struct SearchWindowState: Equatable, Sendable {
     var pendingRename: PendingRename?
     /// A VoiceOver announcement the state made on its own (a renamed row left the results); `takeAnnouncement()`.
     var pendingAnnouncement: String?
+    /// Whether Analyze Again can be offered now, and where it sends (wave 2 ticket 08; the app sets it from
+    /// `BackendGate` each time the panel opens and when the backend changes). UI only: `UploadConsent.decide` decides.
+    public var analyzeAgainAvailability: AnalyzeAgainAvailability = .unavailable(reason: "the model is not ready yet")
+    /// Analyze Again jobs still in the queue, by row id (`AnalyzeAgainTracker.jobs`, set by `setAnalyzeAgainJobs`).
+    public internal(set) var analyzeAgainJobs: [Int64: QueueJobState] = [:]
+    /// Use This Name saves waiting for their result (by row id), so a second press does nothing meanwhile.
+    var suggestedNameSaves: Set<Int64> = []
     /// The organized folder (Settings), for the preview's Folder line ("Screenshots › Receipts"). The app sets it
     /// each time the panel opens.
     public var organizedFolder: String?

@@ -20,23 +20,34 @@ public struct RenamedToast: Equatable, Sendable {
     public var renamed: Bool
     /// The subfolder of the organized folder it was sorted into (`["Chats", "Slack"]`); empty when none was used.
     public var sortedInto: [String]
+    /// Set when this reports Analyze Again that finished while the search panel was hidden (wave 2 design §7).
+    public var analyzedAgain: AnalyzedAgainToast?
 
     public init(originalURL: URL, currentURL: URL, undoRecordIDs: [UUID], renamed: Bool = true,
-                sortedInto: [String] = []) {
+                sortedInto: [String] = [], analyzedAgain: AnalyzedAgainToast? = nil) {
         self.originalURL = originalURL
         self.currentURL = currentURL
         self.undoRecordIDs = undoRecordIDs
         self.renamed = renamed
         self.sortedInto = sortedInto
+        self.analyzedAgain = analyzedAgain
     }
 
     /// "Sorted into Chats › Slack" when a subfolder was used (design §7: the label carries the place; the view
-    /// truncates it in the middle), else "Renamed" / "Moved".
+    /// truncates it in the middle), else "Renamed" / "Moved". Analyze Again: "Analyzed again" or "Analyzed again, now
+    /// in Receipts".
     public var label: String {
-        sortedInto.isEmpty ? (renamed ? "Renamed" : "Moved") : "Sorted into \(sortedInto.joined(separator: " › "))"
+        if let analyzedAgain {
+            return analyzedAgain.movedInto.map { "Analyzed again, now in \($0)" } ?? "Analyzed again"
+        }
+        return sortedInto.isEmpty ? (renamed ? "Renamed" : "Moved") : "Sorted into \(sortedInto.joined(separator: " › "))"
     }
     /// What VoiceOver reads for the label and name: "Renamed and sorted into Receipts: Invoice from Acme."
     public var accessibilityLabel: String {
+        if let analyzedAgain {
+            if let kept = analyzedAgain.kept { return "\(label). \(kept)" }
+            return "\(label). Renamed to \(name)."
+        }
         let what: String
         if sortedInto.isEmpty {
             what = label
@@ -47,21 +58,87 @@ public struct RenamedToast: Equatable, Sendable {
     }
     /// The new name without extension (also the text the edit field starts with, fully selected).
     public var name: String { Self.stem(currentURL) }
-    public var subline: String { "was: \(Self.stem(originalURL))" }
+    /// "was: <old name>", or for Analyze Again that kept the name, why ("Kept your name. Suggested: “…”").
+    public var subline: String { analyzedAgain?.kept ?? "was: \(Self.stem(originalURL))" }
     public var undoTitle: String { "Undo" }
     public var editTitle: String { "Edit name" }
     public var canUndo: Bool { !undoRecordIDs.isEmpty }
+    /// Edit name is offered unless Analyze Again kept the name (design §7: kept your name offers Use This Name,
+    /// kept by rule offers nothing).
+    public var canEditName: Bool { analyzedAgain?.kept == nil }
+    /// "Use This Name" with the model's title when Analyze Again kept the user's name.
+    public var suggestedTitle: String? { analyzedAgain?.suggestedTitle }
+    public var useSuggestedNameTitle: String { "Use This Name" }
 
-    /// After "Edit name" saved: the file has a new name and one more undo record.
+    /// After "Edit name" saved: the file has a new name and one more undo record. An Analyze Again toast becomes an
+    /// ordinary rename confirmation (its "kept" line no longer holds).
     public func edited(to url: URL, undoRecordID: UUID?) -> RenamedToast {
         var copy = self
         copy.currentURL = url
         copy.renamed = true
         if let undoRecordID { copy.undoRecordIDs.append(undoRecordID) }
+        copy.analyzedAgain = nil
         return copy
     }
 
     static func stem(_ url: URL) -> String { url.deletingPathExtension().lastPathComponent }
+}
+
+/// What a `RenamedToast` adds when it reports Analyze Again finished while the panel was hidden (design §7).
+public struct AnalyzedAgainToast: Equatable, Sendable {
+    /// The index row (Use This Name renames it by id).
+    public var rowID: Int64
+    /// The folder it was moved into, for "Analyzed again, now in Receipts"; nil when it stayed.
+    public var movedInto: String?
+    /// The name was kept: "Kept your name. Suggested: “…”" or "The name stays: <reason>". Nil when renamed.
+    public var kept: String?
+    /// The model's title when the user's name was kept (Use This Name).
+    public var suggestedTitle: String?
+
+    public init(rowID: Int64, movedInto: String? = nil, kept: String? = nil, suggestedTitle: String? = nil) {
+        self.rowID = rowID
+        self.movedInto = movedInto
+        self.kept = kept
+        self.suggestedTitle = suggestedTitle
+    }
+}
+
+extension ToastContent {
+    /// The toast for an Analyze Again result while the search panel is hidden (design §7). Renamed (maybe moved):
+    /// "Analyzed again" with "was: <old name>", Undo and Edit name. Kept your name: Use This Name. Kept by rule,
+    /// same title, restored: "The name stays: …" with no button. Refused, dropped or failed: an error toast
+    /// ("Not analyzed: …", "The destination changed. Analyze again.", "Could not analyze again: …").
+    public static func analyzedAgain(rowID: Int64, _ result: AnalyzeAgainResult, time: TimeLabel = TimeLabel(),
+                                     now: Date = Date()) -> ToastContent {
+        let report: ReanalysisReport
+        switch result {
+        case .failed(let problem): return .error(ErrorToast(.analyzeAgain, problem))
+        case .finished(let finished): report = finished
+        }
+        switch report.outcome {
+        case .refused(let refusal):
+            let reason = refusal.reason(time: time, now: now)
+            return .error(ErrorToast(.notAnalyzed, UserFacingProblem(message: String(reason.dropLast(reason.hasSuffix(".") ? 1 : 0)))))
+        case .skipped(.awaitingConsent):
+            return .error(ErrorToast(.analyzeAgainDropped, UserFacingProblem(message: "the destination changed")))
+        case .updated(let finalURL, let renamed, let moved, let kept, let suggestion):
+            let original = report.before.map { URL(fileURLWithPath: $0.path) } ?? finalURL
+            let movedInto = moved ? finalURL.deletingLastPathComponent().lastPathComponent : nil
+            let keptLine: String?
+            switch kept {
+            case nil where renamed: keptLine = nil
+            case nil: keptLine = "The title is the same as before."
+            case .yourName?: keptLine = suggestion.map { "Kept your name. Suggested: “\($0)”" } ?? "Kept your name."
+            case .restoredByUndo?: keptLine = "Kept the original name because you restored it with Undo."
+            case let reason?: keptLine = "The name stays: \(reason.phrase)."
+            }
+            return .renamed(RenamedToast(
+                originalURL: original, currentURL: finalURL,
+                undoRecordIDs: report.undoRecordID.map { [$0] } ?? [], renamed: renamed,
+                analyzedAgain: AnalyzedAgainToast(rowID: rowID, movedInto: movedInto, kept: keptLine,
+                                                  suggestedTitle: kept == .yourName ? suggestion : nil)))
+        }
+    }
 }
 
 /// After Undo / Undo All.
@@ -139,7 +216,8 @@ extension ToastContent {
         case .error: return true
         case .batch(let toast): return toast.kind == .sorted
         case .restored(let toast): return toast.fromSort
-        case .renamed: return false
+        // The user asked to analyze this one screenshot again: the answer is not an unrequested confirmation.
+        case .renamed(let toast): return toast.analyzedAgain != nil
         }
     }
 
@@ -149,6 +227,7 @@ extension ToastContent {
         switch self {
         case .restored(let toast) where toast.movedBack: return toast.label
         case .batch(let toast) where toast.kind == .sorted: return toast.title
+        case .renamed(let toast) where toast.analyzedAgain != nil: return toast.accessibilityLabel
         default: return nil
         }
     }
@@ -212,7 +291,15 @@ public struct BatchToast: Equatable, Sendable {
 }
 
 public struct ErrorToast: Equatable, Sendable {
-    public enum Action: String, Equatable, Sendable { case rename, undo, sort }
+    public enum Action: String, Equatable, Sendable {
+        case rename, undo, sort
+        /// Analyze Again threw: "Could not analyze again: …".
+        case analyzeAgain
+        /// Analyze Again was refused: "Not analyzed: …".
+        case notAnalyzed
+        /// Analyze Again's request was dropped: "The destination changed. Analyze again." (spec copy).
+        case analyzeAgainDropped
+    }
 
     public var action: Action
     public var problem: UserFacingProblem
@@ -228,6 +315,9 @@ public struct ErrorToast: Equatable, Sendable {
         case .rename: return "Could not rename: \(problem.message)"
         case .undo: return "Could not undo: \(problem.message)"
         case .sort: return "Could not sort: \(problem.message)"
+        case .analyzeAgain: return "Could not analyze again: \(problem.message). The screenshot is unchanged."
+        case .notAnalyzed: return "Not analyzed: \(problem.message)."
+        case .analyzeAgainDropped: return "The destination changed. Analyze again."
         }
     }
     /// "Fix Settings…" when the fix is in Settings, else nil.

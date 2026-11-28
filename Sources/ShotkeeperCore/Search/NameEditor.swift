@@ -50,15 +50,21 @@ struct PendingRename: Equatable, Sendable {
     var finalPath: String
 }
 
-/// Something happening to a result row, shown at the row's end (design §5.4). Ticket 08 adds waiting and analyzing.
+/// Something happening to a result row, shown at the row's end (design §5.4).
 public enum SearchRowActivity: Equatable, Sendable {
-    /// Its name is being saved: a 12 pt spinner.
+    /// Its name is being saved: a 12 pt spinner (after 0.3 s).
     case renaming
+    /// Analyze Again is waiting in the queue: `clock`, in the warning color when the queue is held.
+    case waitingToAnalyze(held: Bool)
+    /// Analyze Again is running: a 12 pt spinner.
+    case analyzing
 
     /// What VoiceOver appends to the row's label.
     public var spokenSuffix: String {
         switch self {
         case .renaming: return ", renaming"
+        case .waitingToAnalyze: return ", waiting to analyze"
+        case .analyzing: return ", analyzing"
         }
     }
 }
@@ -69,7 +75,7 @@ extension SearchWindowState {
         "Edit name (\(SearchKeyMap.commandShortcutText(for: .editName) ?? ""))"
     }
 
-    /// The ✦ button's tooltip (design §5.1). Ticket 08 adds the "Your name is kept." and "on this Mac" variants.
+    /// The ✦ button's tooltip (design §5.1) when no row is selected; `analyzeAgainButton` has the row's variants.
     public static var analyzeAgainHelp: String {
         "Analyze this screenshot again (\(SearchKeyMap.commandShortcutText(for: .analyzeAgain) ?? ""))"
     }
@@ -141,13 +147,18 @@ extension SearchWindowState {
         let shown = isSaving(commit)
         if shown { nameEditor = nil }
         let final = result.finalURL.standardizedFileURL
-        guard final.path != URL(fileURLWithPath: commit.path).standardizedFileURL.path else {
+        let finalStem = final.deletingPathExtension().lastPathComponent
+        let index = items.firstIndex(where: { $0.id == commit.rowID })
+        // The app renames the row's path in the index at save time (`ScreenshotProcessor.rename(rowID:to:)`), so a
+        // file a sort moved since the last refresh comes back at its new path: no undo record means no rename.
+        guard final.path != URL(fileURLWithPath: commit.path).standardizedFileURL.path, result.undoRecordID != nil else {
+            if let index { items[index].path = final.path }
             return shown ? .unchanged : .notShown
         }
-        let finalStem = final.deletingPathExtension().lastPathComponent
-        if let index = items.firstIndex(where: { $0.id == commit.rowID }) {
+        if let index {
             items[index].path = final.path
             items[index].title = finalStem
+            items[index].titleSource = .user
         }
         guard shown else { return .notShown }
         statusLines[commit.rowID] = result.takenStem.map { SearchStatusLine.renamed(to: finalStem, taken: $0) }
@@ -215,15 +226,23 @@ extension SearchWindowState {
 
     // MARK: Status line and row indicator
 
-    /// The status line under the selected title; nil shows none, so the default preview is unchanged.
+    /// The status line under the selected title; nil shows none, so the default preview is unchanged. While the row
+    /// has an Analyze Again job, the job's state ("Waiting to analyze…", "Analyzing…", held) is the line.
     public var statusLine: SearchStatusLine? {
-        selected.flatMap { statusLines[$0.id] }
+        guard let selected else { return nil }
+        if let job = analyzeAgainJobs[selected.id] { return .analyzeAgainJob(job, time: time, now: now) }
+        return statusLines[selected.id]
     }
 
     /// What is happening to row `id` (design §5.4).
     public func activity(for id: Int64) -> SearchRowActivity? {
         if let editor = nameEditor, editor.rowID == id, editor.isSaving { return .renaming }
-        return nil
+        switch analyzeAgainJobs[id] {
+        case .running?: return .analyzing
+        case .queued?: return .waitingToAnalyze(held: false)
+        case .held?: return .waitingToAnalyze(held: true)
+        case nil: return nil
+        }
     }
 
     /// The row's VoiceOver label with its activity: "Invoice from Acme, Mail, today 4:24 PM, renaming".

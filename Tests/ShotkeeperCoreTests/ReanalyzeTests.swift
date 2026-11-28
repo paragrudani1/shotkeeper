@@ -667,14 +667,15 @@ final class ReanalyzeTests: XCTestCase {
         let row = try await indexedScreenshot()
         let feed = index.changes()
         _ = try await processor(StubAnalyzer(newAnalysis())).reanalyze(rowID: row.id)
+        try index.save(.testRow("/sentinel.png"))  // marks the end of the re-analysis's changes
         var events: [IndexChange] = []
         for await change in feed {
+            if change.path == "/sentinel.png" { break }
             events.append(change)
-            if change.path == desktop("Acme Invoice For November.png").path, events.count == 2 { break }
         }
         let expected = desktop("Acme Invoice For November.png").path
-        XCTAssertEqual(events, [IndexChange(.updated, id: row.id, path: expected),
-                                IndexChange(.updated, id: row.id, path: expected)], "the move, then the save")
+        // Ticket 08: the move and the analysis are one conditional write (`saveAnalyzedAgain`), so one change.
+        XCTAssertEqual(events, [IndexChange(.updated, id: row.id, path: expected)], "one write: path and analysis")
     }
 
     // MARK: Seam 2: consent
@@ -785,6 +786,110 @@ final class ReanalyzeTests: XCTestCase {
         let outcome = try await processor(analyzer).reanalyze(rowID: row.id)
         XCTAssertEqual(outcome, .skipped(.awaitingConsent))
         XCTAssertEqual(analyzer.calls.get.count, 0)
+    }
+
+    // MARK: The write step is one conditional index write (ticket 08, open item from tickets 05–07)
+
+    /// A processor whose Finder metadata writer runs `hook` once, right after `place` and before the index write.
+    private func processorWithWriteStepHook(_ analysis: ScreenshotAnalysis,
+                                            hook: Locked<(@Sendable () -> Void)?>) -> ScreenshotProcessor {
+        let hooked = HookedMetadataWriter(writer) { hook.mutate { next in defer { next = nil }; return next }?() }
+        let settings = self.settings!
+        let later = self.later
+        return ScreenshotProcessor(analyzer: StubAnalyzer(analysis), imagePreparer: PassthroughImagePreparer(),
+                                   metadataWriter: hooked, index: index, undoLog: undoLog,
+                                   settings: { settings.get }, now: { later })
+    }
+
+    /// The text runner finishes a read between the re-analysis's read of the row and its write: the text stays. The
+    /// old read-modify-`save` wrote the row's text columns back as they were read (`pending`, no text).
+    func testATextReadDuringTheWriteStepIsKept() async throws {
+        var row = try await indexedScreenshot()
+        row.textStatus = .pending
+        try index.save(row)
+        let hook = Locked<(@Sendable () -> Void)?>(nil)
+        let p = processorWithWriteStepHook(newAnalysis(title: "Invoice From Acme"), hook: hook)
+        let index = self.index!
+        let queued = row
+        hook.set { _ = try? index.setRecognizedText(.text("Total 42.00 EUR"), recognizedBy: "test", id: queued.id,
+                                                    ifContentHash: queued.contentHash, ifPath: queued.path) }
+
+        _ = try await p.reanalyze(rowID: row.id)
+
+        let after = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertEqual(after.textStatus, .done, "the read is not undone")
+        XCTAssertEqual(after.recognizedText, "Total 42.00 EUR")
+        XCTAssertEqual(after.description, "A November invoice", "the re-analysis is written too")
+    }
+
+    /// "Stop Reading Text" puts a queued row back between the read and the write: it stays put back (was re-queued).
+    func testAReadExistingStopDuringTheWriteStepStaysStopped() async throws {
+        var row = try await indexedScreenshot()
+        row.textStatus = nil
+        try index.save(row)
+        XCTAssertEqual(try index.queueExistingForText(), [row.id])
+        let hook = Locked<(@Sendable () -> Void)?>(nil)
+        let p = processorWithWriteStepHook(newAnalysis(title: "Invoice From Acme"), hook: hook)
+        let index = self.index!
+        hook.set { _ = try? index.unqueueExistingText() }
+
+        _ = try await p.reanalyze(rowID: row.id)
+
+        let after = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertNil(after.textStatus, "Stop's put-back stays")
+        XCTAssertNil(after.textStatusBeforeRun)
+    }
+
+    /// Use This Name (or a toast Edit name that writes only the title) lands between the read and the write: the
+    /// row's mark and title are not written back; the step runs again on the row as it is now.
+    func testATitleWriteDuringTheWriteStepIsNotOverwritten() async throws {
+        let row = try await indexedScreenshot()
+        settings.mutate { $0.renameEnabled = false }  // nothing moves, so only the title write changes the row
+        let hook = Locked<(@Sendable () -> Void)?>(nil)
+        let p = processorWithWriteStepHook(newAnalysis(), hook: hook)
+        let index = self.index!
+        hook.set { _ = try? index.recordTitle(path: row.path, title: "Typed", source: .user, note: "renamed by the user") }
+
+        let outcome = try await p.reanalyze(rowID: row.id)
+
+        let current = URL(fileURLWithPath: row.path).standardizedFileURL
+        XCTAssertEqual(outcome, .updated(finalURL: current, renamed: false, moved: false, titleKept: .yourName,
+                                         suggestedTitle: "Acme Invoice For November"), "decided on the fresh row")
+        let after = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertEqual(after.titleSource, .user)
+        XCTAssertEqual(after.title, "Typed")
+        XCTAssertEqual(after.description, "A November invoice")
+    }
+
+    /// The user undoes this run's own rename (menu ⌘Z) between the move and the index write: the file is back, the
+    /// row says so (restored), and the analysis is written index-only. No second row, no row without a file.
+    func testAnUndoOfThisRunsRenameDuringTheWriteStepIsRespected() async throws {
+        let row = try await indexedScreenshot()
+        let before = URL(fileURLWithPath: row.path).standardizedFileURL
+        let hook = Locked<(@Sendable () -> Void)?>(nil)
+        let p = processorWithWriteStepHook(newAnalysis(), hook: hook)
+        hook.set { _ = try? p.undoLast() }
+
+        let report = try await p.reanalyzeWithReport(rowID: row.id)
+
+        XCTAssertEqual(report.outcome, .updated(finalURL: before, renamed: false, moved: false,
+                                                titleKept: .restoredByUndo, suggestedTitle: nil))
+        XCTAssertNil(report.undoRecordID, "nothing left to undo")
+        try assertIndexMatchesDisk([before.path])
+        let after = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertTrue(after.restoredByUndo, "Undo's flag is not written over")
+        XCTAssertEqual(after.description, "A November invoice")
+    }
+
+    /// The report carries the row as it was and the undo record of the rename (the toast's "was:" and Undo).
+    func testTheReportCarriesTheRowBeforeAndTheUndoRecord() async throws {
+        let row = try await indexedScreenshot()
+        let p = processor(StubAnalyzer(newAnalysis()))
+        let report = try await p.reanalyzeWithReport(rowID: row.id)
+        XCTAssertEqual(report.before?.title, "Invoice From Acme")
+        XCTAssertEqual(report.before?.path, row.path)
+        XCTAssertEqual(report.undoRecordID, try undoLog.records().last?.id)
+        guard case .updated(_, true, _, nil, nil) = report.outcome else { return XCTFail("not renamed") }
     }
 }
 

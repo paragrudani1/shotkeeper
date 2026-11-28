@@ -4,7 +4,7 @@ import XCTest
 @testable import Shotkeeper
 
 /// Edit name in the panel (wave 2 ticket 07): ⌘E, the keys while editing, ↩ through the coordinator's real
-/// `FileActions.renameFromSearch` (`ScreenshotProcessor.rename(_:to:)`, a real file, index and undo log), the pill, the
+/// `FileActions.renameFromSearch` (`ScreenshotProcessor.rename(rowID:to:)`, a real file, index and undo log), the pill, the
 /// announcements, the change-feed refresh keeping the row selected, and the menu's "Undo: <new title>". The rules are
 /// core's (`SearchNameEditorTests`). Waits are event-based: the rename's task, and `waitForSearch(where:)`.
 @MainActor
@@ -28,8 +28,8 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
         controller.indexChanges = { index.changes() }
         controller.resultActions.announce = { [unowned self] in self.announced.append($0) }
         controller.model.announce = { [unowned self] in self.announced.append($0) }  // a refresh's announcement
-        controller.resultActions.rename = { [unowned self] url, name in
-            try await self.coordinator.fileActions.renameFromSearch(url, to: name)
+        controller.resultActions.rename = { [unowned self] rowID, name in
+            try await self.coordinator.fileActions.renameFromSearch(rowID: rowID, to: name)
         }
         controller.beep = { [unowned self] in self.beeps += 1 }
     }
@@ -220,9 +220,9 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
         defer { close() }
         let original = try screenshot("Settings window dialog")
         await showPanel()
-        controller.resultActions.rename = { [unowned self] url, name in
+        controller.resultActions.rename = { [unowned self] rowID, name in
             XCTAssertTrue(self.controller.handle(.close), "Esc while saving")
-            return try await self.coordinator.fileActions.renameFromSearch(url, to: name)
+            return try await self.coordinator.fileActions.renameFromSearch(rowID: rowID, to: name)
         }
         XCTAssertTrue(controller.handle(.editName))
         model.setEditingText("Invoice from Acme")

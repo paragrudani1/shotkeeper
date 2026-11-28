@@ -54,7 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let viewInSearch: ([String]) -> Void = { [weak self] paths in self?.searchPanel.showBatch(paths) }
         // Problems with "Fix Settings…" are missing or rejected credentials or endpoints: the Model tab.
         let fixSettings: () -> Void = { [weak self] in self?.showSettings(tab: .model) }
+        let useSuggestedName: (RenamedToast) -> Result<RenamedToast, UserFacingProblem> = { toast in
+            coordinator.fileActions.useSuggestedName(toast)
+        }
         let toast = ToastController(handlers: ToastController.Handlers(undo: undo, rename: rename,
+                                                                       useSuggestedName: useSuggestedName,
                                                                        viewInSearch: viewInSearch, fixSettings: fixSettings))
         self.toast = toast
         coordinator.onToast = { content in toast.show(content, on: ToastPlacement.screenForNewScreenshot()) }
@@ -65,7 +69,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         searchPanel.onProcessExisting = { Task { _ = await coordinator.capture.processExistingScreenshots() } }
         if let index = coordinator.index { searchPanel.indexChanges = { index.changes() } }
         searchPanel.resultActions.readText = { id in try await coordinator.readTextNow(id: id) }
-        searchPanel.resultActions.rename = { url, name in try await coordinator.fileActions.renameFromSearch(url, to: name) }
+        searchPanel.resultActions.rename = { rowID, name in
+            try await coordinator.fileActions.renameFromSearch(rowID: rowID, to: name)
+        }
+        // Analyze Again (wave 2 ticket 08): availability from the gate, the request and the front-of-queue job from
+        // `FileActions`, the jobs and results from the coordinator. A result while the panel is hidden is a toast,
+        // shown even with rename toasts off (design §7).
+        searchPanel.resultActions.renameToSuggestion = { rowID, title in
+            try await coordinator.fileActions.useSuggestedName(rowID: rowID, title: title)
+        }
+        searchPanel.resultActions.analyzeAgainAvailability = { coordinator.analyzeAgainAvailability }
+        searchPanel.resultActions.enqueueAnalyzeAgain = { rowID in coordinator.fileActions.analyzeAgain(rowID: rowID) }
+        searchPanel.resultActions.fixSettings = { [weak self] in self?.showSettings(tab: .model) }
+        coordinator.onAnalyzeAgainJobs = { [weak self] jobs in self?.searchPanel.resultActions.analyzeAgainJobsChanged(jobs) }
+        coordinator.onAnalyzeAgainResult = { [weak self] rowID, result in
+            guard let self else { return }
+            if self.searchPanel.isVisible {
+                self.searchPanel.resultActions.analyzeAgainFinished(rowID: rowID, result)
+            } else {
+                coordinator.showToast(.analyzedAgain(rowID: rowID, result))
+            }
+        }
         searchPanel.organizedFolder = { coordinator.settings.organizedFolder }
         coordinator.existingText.onRowsPutBack = { [weak self] ids in self?.searchPanel.resultActions.readsCancelled(ids) }
         settingsOpener.prepare()

@@ -260,6 +260,29 @@ final class UploadConsentTests: XCTestCase {
         XCTAssertNotNil(requests.authorization(for: again))
     }
 
+    /// Analyze Again (ticket 08): a request is issued only when the destination selected at the click is allowed
+    /// then (local, or a grant covers it). Otherwise there is nothing to carry: the panel says it needs a model.
+    func testAnAnalyzeAgainRequestIsIssuedOnlyForAnAllowedDestination() throws {
+        let requests = UserUploadRequests()
+        var settings = AppSettings()
+        settings.backend = .clairic
+        settings.uploadGrants = []
+        XCTAssertNil(requests.request(forSelectedIn: settings, madeIn: requests.generation), "not allowed: no request")
+        settings.uploadGrants = [AppSettings.cloudflareSinceEver]
+        let cloud = try XCTUnwrap(requests.request(forSelectedIn: settings, madeIn: requests.generation))
+        XCTAssertEqual(requests.authorization(for: cloud)?.target, .cloudflare)
+        settings.backend = .openRouter
+        XCTAssertNil(requests.request(forSelectedIn: settings, madeIn: requests.generation),
+                     "Cloudflare's grant does not cover OpenRouter")
+        settings.backend = .localInkling
+        settings.uploadGrants = []
+        let local = try XCTUnwrap(requests.request(forSelectedIn: settings, madeIn: requests.generation))
+        XCTAssertEqual(local.authorization.target, .thisMac)
+        let clicked = requests.generation
+        requests.invalidateAll()
+        XCTAssertNil(requests.request(forSelectedIn: settings, madeIn: clicked), "a change since the click")
+    }
+
     /// Parag, 2026-11-28: a user request counts "only if the current backend's destination is allowed".
     func testAUserRequestNeverLiftsDestinationNotAllowed() {
         let openRouter = AppSettings.UploadGrant(destination: .openRouter, grantedAt: grantedAt,

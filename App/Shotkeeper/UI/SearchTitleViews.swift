@@ -6,11 +6,14 @@ import SwiftUI
 // quiet icon buttons (✎ Edit name, ✦ Analyze Again), the name editor that replaces it, and the status line under it.
 // Wording and rules are core's (`SearchWindowState`, `NameEditorState`, `SearchStatusLine`).
 
-/// The title, or the editor while the selected row's name is being edited, then the status line.
+/// The title, or the editor while the selected row's name is being edited, then the status line. When Analyze Again
+/// gives a new title, the old one moves down into the status line, struck through, while the new one fades in (300 ms,
+/// design §2 "The one bold choice"); with Reduce Motion the two cross-fade and nothing moves.
 struct SearchPreviewTitle: View {
     let item: SearchResultItem
     let model: SearchViewModel
     let actions: SearchViewActions
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -20,18 +23,26 @@ struct SearchPreviewTitle: View {
                 titleRow
             }
             if let line = model.state.statusLine {
-                SearchStatusLineView(line: line)
+                SearchStatusLineView(line: line, onButton: actions.statusLineButton)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
         }
+        // The turn-over: only Analyze Again's new title animates (Edit name shows its pill instead). The description,
+        // tags, type and source cross-fade with it when the change feed's refresh lands.
+        .animation(.easeInOut(duration: 0.3), value: model.turnOverCount)
     }
 
     /// 18 pt semibold, up to 2 lines; the icon buttons sit top-aligned with its first line, 8 pt from it, 4 pt apart.
+    /// The title dims to 45% while Analyze Again runs (design §5.3).
     private var titleRow: some View {
         HStack(alignment: .top, spacing: 8) {
             Text(item.title)
                 .font(.system(size: 18, weight: .semibold))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
+                .opacity(model.state.isAnalyzing(item.id) ? 0.45 : 1)
+                .id(item.title)
+                .transition(.opacity)
             Spacer(minLength: 0)
             HStack(spacing: 4) {
                 Button(action: actions.editName) {
@@ -40,20 +51,28 @@ struct SearchPreviewTitle: View {
                 .buttonStyle(PanelIconButtonStyle())
                 .help(SearchWindowState.editNameHelp)
                 .accessibilityLabel("Edit name")
-                // Analyze Again stays disabled until ticket 08. A disabled button shows no tooltip of its own, so the
-                // tooltip is on a container's shape around it (as for the disabled Source pill).
-                HStack(spacing: 0) {
-                    Button {} label: {
-                        Image(systemName: "sparkles")
-                    }
-                    .buttonStyle(PanelIconButtonStyle())
-                    .disabled(true)
-                    .accessibilityLabel("Analyze Again")
-                }
-                .contentShape(Rectangle())
-                .help(SearchWindowState.analyzeAgainHelp)
+                analyzeAgainButton
             }
         }
+    }
+
+    /// ✦ (design §5.1, §5.3): enabled when Analyze Again is available; disabled while the row waits or is analyzed.
+    /// When it is not available it looks disabled but a click still shows the reason line. A disabled button shows no
+    /// tooltip of its own, so the tooltip is on a container's shape around it (as for the disabled Source pill).
+    @ViewBuilder
+    private var analyzeAgainButton: some View {
+        let state = model.state.analyzeAgainButton
+        HStack(spacing: 0) {
+            Button(action: actions.analyzeAgain) {
+                Image(systemName: "sparkles")
+            }
+            .buttonStyle(PanelIconButtonStyle(looksDisabled: state?.looksDisabled ?? true))
+            .disabled(!(state?.isEnabled ?? false))
+            .accessibilityLabel(state?.accessibilityLabel ?? "Analyze Again")
+            .accessibilityHint(state?.accessibilityHint ?? "")
+        }
+        .contentShape(Rectangle())
+        .help(state?.help ?? SearchWindowState.analyzeAgainHelp)
     }
 }
 
@@ -118,36 +137,79 @@ struct NameEditorView: View {
     }
 }
 
-/// The status line under the title (design §2 "Where results go"): a 12 pt symbol, the first phrase semibold in the
-/// tone's color, the rest in secondary text, an optional small button; at most 2 lines, the full text in the tooltip
-/// and the VoiceOver label.
+/// The status line under the title (design §2 "Where results go"): a 12 pt symbol (or spinner), the first phrase
+/// semibold in the tone's color, the old title struck through after a turn-over, the rest in secondary text, an
+/// optional small button; at most 2 lines, the full text in the tooltip and the VoiceOver label. "Kept your name" puts
+/// its suggestion and Use This Name on a second line (design §5.3).
 struct SearchStatusLineView: View {
     let line: SearchStatusLine
-    /// A press on the line's button (ticket 08: Use This Name, Fix Settings…).
+    /// A press on the line's button: Use This Name, Fix Settings….
     var onButton: (SearchStatusLineAction) -> Void = { _ in }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
+        Group {
+            if line.detailOnOwnLine {
+                VStack(alignment: .leading, spacing: 4) {
+                    phrase(detail: nil)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let detail = line.detail {
+                            Text(detail)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Brand.secondaryText)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(detail)
+                        }
+                        button
+                    }
+                    .padding(.leading, 17)
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    phrase(detail: line.detail)
+                    button
+                }
+            }
+        }
+    }
+
+    private func phrase(detail: String?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            if line.showsSpinner {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 12, height: 12)
+            } else {
                 Image(systemName: line.symbol)
                     .font(.system(size: 12))
                     .foregroundStyle(color)
-                (Text(line.lead).fontWeight(.semibold).foregroundStyle(color)
-                    + Text(line.detail.map { " " + $0 } ?? "").foregroundStyle(Brand.secondaryText))
-                    .font(.system(size: 12))
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(line.text)
-            .help(line.text)
-            if let button = line.button {
-                if button.isPrimary {
-                    Button(button.title) { onButton(button.action) }.buttonStyle(BrandPrimaryButtonStyle())
-                } else {
-                    Button(button.title) { onButton(button.action) }.buttonStyle(PanelSecondaryButtonStyle())
-                }
+            (Text(line.lead).fontWeight(.semibold).foregroundStyle(color)
+                + struck
+                + Text(detail.map { " " + $0 } ?? "").foregroundStyle(Brand.secondaryText))
+                .font(.system(size: 12))
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line.text)
+        .help(line.text)
+    }
+
+    /// The old title after a turn-over: 12 pt, struck through in the secondary color (design §10).
+    private var struck: Text {
+        guard let title = line.struckTitle else { return Text("") }
+        return Text(" ") + Text(title).strikethrough(true, color: Brand.secondaryText).foregroundStyle(Brand.secondaryText)
+    }
+
+    @ViewBuilder
+    private var button: some View {
+        if let button = line.button {
+            if button.isPrimary {
+                Button(button.title) { onButton(button.action) }.buttonStyle(BrandPrimaryButtonStyle())
+            } else {
+                Button(button.title) { onButton(button.action) }.buttonStyle(PanelSecondaryButtonStyle())
             }
         }
     }
@@ -165,13 +227,18 @@ struct SearchStatusLineView: View {
 /// A quiet 22×22 icon button (design §2): a 13 pt symbol in `.secondary`, no fill until hover (label 8%) or press
 /// (label 16%), radius 6.
 struct PanelIconButtonStyle: ButtonStyle {
+    /// Drawn as disabled while still clickable (✦ when Analyze Again is not available: a click explains why).
+    var looksDisabled = false
+
     func makeBody(configuration: Configuration) -> some View {
-        PanelIconButton(configuration: configuration)
+        PanelIconButton(configuration: configuration, looksDisabled: looksDisabled)
     }
 
     private struct PanelIconButton: View {
         let configuration: ButtonStyleConfiguration
-        @Environment(\.isEnabled) private var isEnabled
+        let looksDisabled: Bool
+        @Environment(\.isEnabled) private var enabled
+        private var isEnabled: Bool { enabled && !looksDisabled }
         @State private var hovering = false
 
         var body: some View {
