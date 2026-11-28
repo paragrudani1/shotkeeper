@@ -1,23 +1,47 @@
 import Foundation
 
+/// What an `UndoRecord` did to its file. Both are undone the same way: the no-replace move from `to` back to `from`.
+public enum UndoKind: String, Codable, Equatable, Sendable {
+    /// A rename or move into a folder (every record before clean-up; the decode default for lines without a kind).
+    case move
+    /// A move to the Trash (clean-up's Move to Trash, wave 4): `to` is where the file is in the Trash.
+    case trash
+}
+
 /// One rename/move the app made.
 public struct UndoRecord: Codable, Equatable, Sendable, Identifiable {
     public var id: UUID
+    public var kind: UndoKind
     public var timestamp: Date
     /// Absolute path before the change.
     public var from: String
     /// Absolute path after the change.
     public var to: String
-    /// Shared by every record one run wrote ("Sort Existing Screenshots…"), so the menu's Undo takes back the whole
-    /// run (`ScreenshotProcessor.lastUndoAction()`). Nil for a single rename or move. The clean-up spec's `batch`.
+    /// Shared by every record one run wrote (a "Sort Existing Screenshots…" run, a clean-up Move to Trash), so the
+    /// menu's Undo takes back the whole run (`ScreenshotProcessor.lastUndoAction()`). Nil for a single rename or move.
+    /// The clean-up spec's `batch`.
     public var batch: UUID?
 
-    public init(id: UUID = UUID(), timestamp: Date, from: String, to: String, batch: UUID? = nil) {
+    public init(id: UUID = UUID(), kind: UndoKind = .move, timestamp: Date, from: String, to: String,
+                batch: UUID? = nil) {
         self.id = id
+        self.kind = kind
         self.timestamp = timestamp
         self.from = from
         self.to = to
         self.batch = batch
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, kind, timestamp, from, to, batch }
+
+    /// A record encoded before `kind` existed decodes as `.move`.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.decode(UUID.self, forKey: .id),
+                  kind: try c.decodeIfPresent(UndoKind.self, forKey: .kind) ?? .move,
+                  timestamp: try c.decode(Date.self, forKey: .timestamp),
+                  from: try c.decode(String.self, forKey: .from), to: try c.decode(String.self, forKey: .to),
+                  batch: try c.decodeIfPresent(UUID.self, forKey: .batch))
     }
 }
 
@@ -32,8 +56,12 @@ public enum UndoError: Error, Equatable, Sendable {
 }
 
 /// Append-only JSONL log of renames/moves. One line per event:
-///   `{"kind":"move","id":…,"timestamp":…,"from":…,"to":…}` (plus `"batch":…` when one run wrote it) and, after an
-///   undo, `{"kind":"undo","id":…,"timestamp":…}`.
+///   - a record: `{"kind":"move","id":…,"timestamp":…,"from":…,"to":…}` or, for a move to the Trash,
+///     `{"kind":"trash",…}` with the same fields; either has `"batch":…` when one run wrote it;
+///   - after an undo, `{"kind":"undo","id":…,"timestamp":…}`;
+///   - when the file is gone for good (the Trash was emptied), `{"kind":"gone","id":…,"timestamp":…}` (`markGone`).
+/// A line without a kind is a move. Lines written by 0.3.0 and earlier (`move` without `batch`, `undo`) read as before;
+/// 0.3.0 skips `trash` and `gone` lines as unreadable, so it never offers a trash record.
 /// Survives restarts; unreadable lines (e.g. a truncated last line after a crash) are skipped. Thread-safe.
 public final class UndoLog: @unchecked Sendable {
     public let fileURL: URL
@@ -54,32 +82,50 @@ public final class UndoLog: @unchecked Sendable {
         self.synchronize = synchronize
     }
 
+    /// Logs a rename or move (`.move`).
     @discardableResult
     public func append(from: URL, to: URL, at timestamp: Date = Date(), batch: UUID? = nil) throws -> UndoRecord {
-        let record = UndoRecord(timestamp: timestamp, from: from.standardizedFileURL.path, to: to.standardizedFileURL.path,
-                                batch: batch)
-        try lock.withLock {
-            try write(Line(kind: .move, id: record.id, timestamp: timestamp, from: record.from, to: record.to,
-                           batch: batch))
-        }
-        return record
+        try append(.move, from: from, to: to, at: timestamp, batch: batch)
     }
 
-    /// Moves that have not been undone, oldest first.
+    /// Logs a move to the Trash (`.trash`): `to` is the file's URL in the Trash (the trash primitive's resulting URL).
+    /// Undone like a move: the no-replace move from `to` back to `from`.
+    @discardableResult
+    public func appendTrash(from: URL, to: URL, at timestamp: Date = Date(), batch: UUID? = nil) throws -> UndoRecord {
+        try append(.trash, from: from, to: to, at: timestamp, batch: batch)
+    }
+
+    /// Records not undone and not marked gone, oldest first.
     public func records() throws -> [UndoRecord] {
         try lock.withLock { try state().active }
     }
 
     /// Puts the file back at `from`. Only when it is still at `to` and nothing exists at `from`.
-    /// Returns the record so the caller can update the index (`to` → `from`).
+    /// Returns the record so the caller can update the index (`to` → `from`). A record marked gone throws
+    /// `fileNotAtDestination` without touching anything.
     @discardableResult
     public func undo(id: UUID, at timestamp: Date = Date()) throws -> UndoRecord {
         try lock.withLock {
             let state = try state()
             if state.undone.contains(id) { throw UndoError.alreadyUndone(id) }
+            if let gone = state.moves.first(where: { $0.id == id }), state.gone.contains(id) {
+                throw UndoError.fileNotAtDestination(gone.to)
+            }
             guard let record = state.active.first(where: { $0.id == id }) else { throw UndoError.notFound(id) }
             try revert(record, moves: state.moves, at: timestamp)
             return record
+        }
+    }
+
+    /// Appends a `gone` line: the record's file is gone for good (the Trash was emptied: clean-up ticket 09), so
+    /// `records()` leaves it out like an undone one and the menu's Undo moves on to the record before it. Nothing on
+    /// disk changes. Does nothing for a record already undone or gone; throws `notFound` for an id the log doesn't have.
+    public func markGone(id: UUID, at timestamp: Date = Date()) throws {
+        try lock.withLock {
+            let state = try state()
+            guard state.moves.contains(where: { $0.id == id }) else { throw UndoError.notFound(id) }
+            guard !state.undone.contains(id), !state.gone.contains(id) else { return }
+            try write(Line(kind: .gone, id: id, timestamp: timestamp, from: nil, to: nil, batch: nil))
         }
     }
 
@@ -109,7 +155,7 @@ public final class UndoLog: @unchecked Sendable {
             var done = state.undone
             var result = BatchUndo(restored: [], failed: [], logError: nil)
             for id in ids {
-                guard !done.contains(id), let record = active[id] else {
+                guard !done.contains(id), let record = active[id] else {  // undone, gone or unknown
                     result.failed.append(id)
                     continue
                 }
@@ -143,13 +189,27 @@ public final class UndoLog: @unchecked Sendable {
     // MARK: - Private
 
     private struct Line: Codable {
-        enum Kind: String, Codable { case move, undo }
-        var kind: Kind
+        enum Kind: String, Codable { case move, trash, undo, gone }
+        var kind: Kind?  // always written; a line without one reads as a move
         var id: UUID
         var timestamp: Date
         var from: String?
         var to: String?
         var batch: UUID?  // absent in lines written before ticket 05, and in single moves
+    }
+
+    private func append(_ kind: UndoKind, from: URL, to: URL, at timestamp: Date, batch: UUID?) throws -> UndoRecord {
+        let record = UndoRecord(kind: kind, timestamp: timestamp, from: from.standardizedFileURL.path,
+                                to: to.standardizedFileURL.path, batch: batch)
+        let lineKind: Line.Kind = switch kind {
+        case .move: .move
+        case .trash: .trash
+        }
+        try lock.withLock {
+            try write(Line(kind: lineKind, id: record.id, timestamp: timestamp, from: record.from, to: record.to,
+                           batch: batch))
+        }
+        return record
     }
 
     private func revert(_ record: UndoRecord, moves: [UndoRecord], at timestamp: Date) throws {
@@ -179,25 +239,29 @@ public final class UndoLog: @unchecked Sendable {
         try write(Line(kind: .undo, id: record.id, timestamp: timestamp, from: nil, to: nil, batch: nil), flush: flush)
     }
 
-    /// `moves`: every move in log order (undone ones included); `active`: those not undone.
-    private func state() throws -> (active: [UndoRecord], undone: Set<UUID>, moves: [UndoRecord]) {
-        guard let data = FileManager.default.contents(atPath: fileURL.path) else { return ([], [], []) }
+    /// `moves`: every record in log order, of either kind (undone and gone ones included); `active`: those neither
+    /// undone nor gone.
+    private func state() throws -> (active: [UndoRecord], undone: Set<UUID>, gone: Set<UUID>, moves: [UndoRecord]) {
+        guard let data = FileManager.default.contents(atPath: fileURL.path) else { return ([], [], [], []) }
         let decoder = Self.decoder
         var moves: [UndoRecord] = []
         var undone = Set<UUID>()
+        var gone = Set<UUID>()
         for line in data.split(separator: UInt8(ascii: "\n")) {
             guard let entry = try? decoder.decode(Line.self, from: Data(line)) else { continue }
-            switch entry.kind {
-            case .move:
-                if let from = entry.from, let to = entry.to {
-                    moves.append(UndoRecord(id: entry.id, timestamp: entry.timestamp, from: from, to: to,
-                                            batch: entry.batch))
-                }
-            case .undo:
-                undone.insert(entry.id)
+            let kind: UndoKind
+            switch entry.kind ?? .move {
+            case .move: kind = .move
+            case .trash: kind = .trash
+            case .undo: undone.insert(entry.id); continue
+            case .gone: gone.insert(entry.id); continue
+            }
+            if let from = entry.from, let to = entry.to {
+                moves.append(UndoRecord(id: entry.id, kind: kind, timestamp: entry.timestamp, from: from, to: to,
+                                        batch: entry.batch))
             }
         }
-        return (moves.filter { !undone.contains($0.id) }, undone, moves)
+        return (moves.filter { !undone.contains($0.id) && !gone.contains($0.id) }, undone, gone, moves)
     }
 
     private func write(_ line: Line, flush: Bool = true) throws {

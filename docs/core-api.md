@@ -78,9 +78,16 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     organized folder itself; `existing(parent)` lists the folder names already below `parent`, reused by `SourceKey`,
     first alphabetically; type folders in any letter case). `typeFolderName(_:)` (Tweets … Other), `unknownSources`
     (the non-answer list), `folderName(forSource:)` (the safe folder name, nil = unknown), `usesSource`.
-  - `UndoLog`: `append(from:to:at:batch:)`, `records()`, `undo(id:)`, `undo(ids:at:)` (several, reading the log once;
-    keeps going, returns `BatchUndo` with restored, failed and a best-effort `logError`; throws only before anything moved), `undoLast()`. `UndoRecord.batch`: shared by one sort run (optional in
-    the JSONL; old lines have none). Errors: `UndoError`
+  - `UndoLog`: `append(from:to:at:batch:)`, `appendTrash(from:to:at:batch:)` (a move to the Trash; `to` is the
+    file's URL in the Trash), `records()` (neither undone nor gone, oldest first), `undo(id:)`, `undo(ids:at:)`
+    (several, reading the log once; keeps going, returns `BatchUndo` with restored, failed and a best-effort
+    `logError`; throws only before anything moved), `undoLast()`, `markGone(id:at:)` (a `gone` line: the file is gone
+    for good, so the record leaves `records()` like an undone one and its undo throws `fileNotAtDestination`; no-op
+    when already undone or gone, `notFound` for an unknown id; moves nothing). `UndoRecord.kind`: `.move` (renames
+    and moves; the decode default for lines without a kind) or `.trash`, both undone by the same no-replace move back.
+    `UndoRecord.batch`: shared by one run (a sort, a clean-up Move to Trash; optional in the JSONL, old lines have
+    none). JSONL lines: `move` and `trash` records (`id`, `timestamp`, `from`, `to`, optional `batch`), `undo` and
+    `gone` (`id`, `timestamp`); 0.3.0's lines read unchanged. Errors: `UndoError`
     (`.originalPathOccupied`, `.fileNotAtDestination`, …). Prefer `ScreenshotProcessor.undoLast()`, which also fixes the index.
   - `FinderMetadata`: attribute names, `tagsPayload`, `commentPayload`, `decode*`, `mergedTags`, `apply(tags:comment:to:using:)`.
     Note: Finder's Get Info shows comments from `.DS_Store`, so an xattr-only comment may not appear there; Spotlight indexes it.
@@ -250,7 +257,11 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     - `undo(ids:) -> UndoBatchResult` (Undo / Undo All; newest first, keeps going, one log read; every restored file
       gets its index update, a log write problem is `logProblem`), `lastUndoable()`.
       `lastUndoAction() -> UndoAction?` and `undoLastAction()` (`ScreenshotProcessor+Sort.swift`): the menu's Undo, the
-      newest record or, when it has a `batch`, every undoable record of that sort run.
+      newest record or, when it has a `batch`, every undoable record of that run (a sort, or a clean-up Move to Trash),
+      undone newest first in one action. `UndoAction.isBatch`, `.kind` (the newest record's).
+      `MenuText.undoItem(action:)` labels it: "Undo Move to Trash: 12 screenshots" (one left: "Undo Move to Trash:
+      <title>"), "Undo Sort: 180 screenshots", else `undoItem(for:)` ("Undo: <title>", "Undo Move: <title>",
+      "Undo Move to Trash: <title>" for a trash record).
     - Sort Existing (`ScreenshotProcessor+Sort.swift`): `sortPlan(settings:watchedFolder:) -> SortPlan` (`moves` with
       row id, path and rule folder; `inPlace`; `missing`; empty for rule Off or moving off) over `done`, not restored
       rows inside the organized folder, from stored type and source; rows inside a watched folder that lies inside the

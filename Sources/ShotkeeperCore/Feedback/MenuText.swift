@@ -133,10 +133,12 @@ public enum MenuText {
     /// "Undo: Tweet semiconductor flashcards" for the latest undoable rename, or "Undo" (shown disabled) when
     /// there is nothing to undo. A move-only record (same name, other folder: a sort move, or a move with the name
     /// kept) reads "Undo Move: Invoice from Acme", so the label doesn't suggest a rename that never happened (wave 2
-    /// design §8). A record that renamed, or renamed and moved, keeps "Undo:".
+    /// design §8). A record that renamed, or renamed and moved, keeps "Undo:". A move to the Trash reads "Undo Move to
+    /// Trash: Invoice from Acme", named by the file's own name (in the Trash it may have a suffix; clean-up design §9).
     public static func undoItem(for record: UndoRecord?) -> String {
         guard let record else { return "Undo" }
         let from = URL(fileURLWithPath: record.from)
+        if record.kind == .trash { return "Undo Move to Trash: \(from.deletingPathExtension().lastPathComponent)" }
         let to = URL(fileURLWithPath: record.to)
         let title = to.deletingPathExtension().lastPathComponent
         let moveOnly = from.lastPathComponent == to.lastPathComponent
@@ -144,13 +146,18 @@ public enum MenuText {
         return moveOnly ? "Undo Move: \(title)" : "Undo: \(title)"
     }
 
-    /// The menu's Undo for what ⌘Z takes back: a sort run as a whole, "Undo Sort: 180 screenshots" (the clean-up
-    /// design's "Undo <action>: <object>" grammar), else the single record's label.
+    /// The menu's Undo for what ⌘Z takes back, in the clean-up design's "Undo <action>: <object>" grammar (§9): a
+    /// clean-up run as a whole, "Undo Move to Trash: 12 screenshots" (one file left: "Undo Move to Trash: <title>"); a
+    /// sort run as a whole, "Undo Sort: 180 screenshots"; else the single record's label.
     public static func undoItem(action: UndoAction?) -> String {
-        guard let action else { return "Undo" }
-        // `isBatch` means a sort run only until wave 4 adds an undo record kind (its trash batches need their own words).
-        if action.isBatch { return "Undo Sort: \(screenshots(action.records.count))" }
-        return undoItem(for: action.records.last)
+        guard let action, let newest = action.records.last else { return "Undo" }
+        switch newest.kind {
+        case .trash:
+            return action.records.count == 1 ? undoItem(for: newest)
+                : "Undo Move to Trash: \(screenshots(action.records.count))"
+        case .move:
+            return action.isBatch ? "Undo Sort: \(screenshots(action.records.count))" : undoItem(for: newest)
+        }
     }
 
     // MARK: Read Text in Existing Screenshots (design §5)

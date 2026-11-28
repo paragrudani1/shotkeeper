@@ -118,6 +118,39 @@ final class MenuTextTests: XCTestCase {
         let record = UndoRecord(timestamp: now, from: "/d/Screenshot 1.png", to: "/d/Tweet semiconductor flashcards.png")
         XCTAssertEqual(MenuText.undoItem(for: record), "Undo: Tweet semiconductor flashcards")
     }
+
+    /// Clean-up design §9: "Undo <action>: <object>", for a single record and for what the menu's Undo takes back.
+    func testUndoItemPerKindAndBatch() {
+        func move(_ from: String, _ to: String, batch: UUID? = nil) -> UndoRecord {
+            UndoRecord(timestamp: now, from: from, to: to, batch: batch)
+        }
+        func trash(_ name: String, batch: UUID? = UUID()) -> UndoRecord {
+            UndoRecord(kind: .trash, timestamp: now, from: "/u/Desktop/\(name).png", to: "/u/.Trash/\(name) 2.png",
+                       batch: batch)
+        }
+        let rename = move("/d/Screenshot 1.png", "/d/Invoice from Acme.png")
+        let moveOnly = move("/u/Screenshots/Invoice from Acme.png", "/u/Screenshots/Receipts/Invoice from Acme.png")
+
+        XCTAssertEqual(MenuText.undoItem(action: nil), "Undo")
+        XCTAssertEqual(MenuText.undoItem(action: UndoAction(records: [])), "Undo")
+        XCTAssertEqual(MenuText.undoItem(action: UndoAction(records: [rename])), "Undo: Invoice from Acme")
+        XCTAssertEqual(MenuText.undoItem(action: UndoAction(records: [moveOnly])), "Undo Move: Invoice from Acme")
+
+        // A trash record is named by the file's own name, not its name in the Trash.
+        XCTAssertEqual(MenuText.undoItem(for: trash("Invoice from Acme", batch: nil)), "Undo Move to Trash: Invoice from Acme")
+        let cleanUp = UUID()
+        let twelve = (1...12).map { trash("Copy \($0)", batch: cleanUp) }
+        XCTAssertEqual(MenuText.undoItem(action: UndoAction(records: twelve)), "Undo Move to Trash: 12 screenshots")
+        XCTAssertEqual(MenuText.undoItem(action: UndoAction(records: [trash("Invoice from Acme", batch: cleanUp)])),
+                       "Undo Move to Trash: Invoice from Acme")
+        XCTAssertEqual(MenuText.undoItem(action: UndoAction(records: [trash("Invoice from Acme", batch: nil)])),
+                       "Undo Move to Trash: Invoice from Acme")
+
+        let sort = UUID()
+        let sorted = (1...180).map { move("/o/\($0).png", "/o/Receipts/\($0).png", batch: sort) }
+        XCTAssertEqual(MenuText.undoItem(action: UndoAction(records: sorted)), "Undo Sort: 180 screenshots")
+        XCTAssertEqual(MenuText.undoItem(action: UndoAction(records: [sorted[0]])), "Undo Sort: 1 screenshot")
+    }
 }
 
 final class ExpiringMessageTests: XCTestCase {

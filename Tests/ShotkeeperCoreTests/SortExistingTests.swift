@@ -355,6 +355,47 @@ final class SortExistingTests: XCTestCase {
         XCTAssertFalse(next.isBatch)
         XCTAssertEqual(next.records.map(\.id), [renamed.undoRecordID])
     }
+
+    /// Clean-up ticket 03: a trash batch written after a sort is the menu's target, as a whole; `gone` lines take its
+    /// records out, and once all are gone the menu's Undo is the whole sort again, undone in one action.
+    func testATrashBatchAfterASortIsTheMenusTargetUntilItsRecordsAreGone() async throws {
+        try indexed("Invoice.png", type: .receipt)
+        try indexed("Chat.png", type: .chat)
+        let p = processor()
+        let report = await p.sort(try p.sortPlan(settings: settings))
+        XCTAssertEqual(MenuText.undoItem(action: p.lastUndoAction()), "Undo Sort: 2 screenshots")
+
+        let cleanUp = UUID()
+        let trashed = try (1...3).map { n in
+            let from = try dir.file("Copy \(n).png", in: "Desktop").standardizedFileURL
+            let to = dir.url.appendingPathComponent("Trash/Copy \(n).png").standardizedFileURL
+            try FileOrganizer().move(from, to: to)
+            return try undoLog.appendTrash(from: from, to: to, at: now, batch: cleanUp)
+        }
+        let action = try XCTUnwrap(p.lastUndoAction())
+        XCTAssertTrue(action.isBatch)
+        XCTAssertEqual(action.kind, .trash)
+        XCTAssertEqual(action.records.map(\.id), trashed.map(\.id))
+        XCTAssertEqual(MenuText.undoItem(action: action), "Undo Move to Trash: 3 screenshots")
+
+        try undoLog.markGone(id: trashed[2].id)
+        XCTAssertEqual(MenuText.undoItem(action: p.lastUndoAction()), "Undo Move to Trash: 2 screenshots")
+        try undoLog.markGone(id: trashed[1].id)
+        XCTAssertEqual(MenuText.undoItem(action: p.lastUndoAction()), "Undo Move to Trash: Copy 1")
+        try undoLog.markGone(id: trashed[0].id)
+
+        let sort = try XCTUnwrap(p.lastUndoAction())
+        XCTAssertEqual(sort.kind, .move)
+        XCTAssertEqual(sort.records.map(\.id), report.undoRecordIDs)
+        XCTAssertEqual(MenuText.undoItem(action: sort), "Undo Sort: 2 screenshots")
+        let result = try p.undoLastAction()
+        XCTAssertEqual(result.restored.map(\.id), report.undoRecordIDs.reversed(), "newest first, one action")
+        XCTAssertEqual(result.failed, [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path("Invoice.png")))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path("Chat.png")))
+        XCTAssertNil(p.lastUndoAction())
+        for record in trashed { XCTAssertTrue(FileManager.default.fileExists(atPath: record.to), "gone lines move nothing") }
+    }
 }
 
 /// Sorting never analyzes: any call fails the test.

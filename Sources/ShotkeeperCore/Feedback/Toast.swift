@@ -171,8 +171,8 @@ public struct RestoredToast: Equatable, Sendable {
     /// "Moved back" (wave 2 design §7): the undone records came from a sort, or each only moved its file (same name,
     /// other folder).
     public var movedBack: Bool
-    /// The undone records came from one sort run (they share one `UndoRecord.batch`): "will not sort these files
-    /// again". A sort that hit a clash ("Invoice 2.png") is still a sort, so its toast still says "Moved back".
+    /// The undone records came from one sort run (they share one `UndoRecord.batch` and are `.move` records): "will
+    /// not sort these files again". A sort that hit a clash ("Invoice 2.png") is still a sort, so its toast still says "Moved back".
     public var fromSort: Bool
 
     public init(restoredPaths: [String], failedCount: Int = 0) {
@@ -186,10 +186,10 @@ public struct RestoredToast: Equatable, Sendable {
     public init(restored: [UndoRecord], failedCount: Int = 0) {
         self.init(restoredPaths: restored.map(\.from), failedCount: failedCount)
         // Decided by where the records came from, not by each one's names: a sort's "Name 2" clash renamed that
-        // file, yet Undo All of the sort is still "Moved back" (review of PR #41). Until wave 4 adds an undo record
-        // kind, only a sort writes a batch.
+        // file, yet Undo All of the sort is still "Moved back" (review of PR #41). Only a sort writes a batch of
+        // `.move` records; the wording for `.trash` records is clean-up ticket 07's.
         let batches = Set(restored.map(\.batch))
-        fromSort = batches.count == 1 && !batches.contains(nil)
+        fromSort = batches.count == 1 && !batches.contains(nil) && restored.allSatisfy { $0.kind == .move }
         movedBack = fromSort || (!restored.isEmpty && restored.allSatisfy {
             let from = URL(fileURLWithPath: $0.from), to = URL(fileURLWithPath: $0.to)
             return from.lastPathComponent == to.lastPathComponent
