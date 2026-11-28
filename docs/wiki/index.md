@@ -49,7 +49,9 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
   path with ⌥⌘S, `ShortcutSearchText`, focus back through `FrontAppTracker`, Siri phrases) (2026-11-28); ticket 06
   integration: main merged (PR 48), all 45 spec stories against the code, story 19's trashed test still owed, image
   text in Spotlight not claimed until ticket 05, real-Mac checks in one list, not run (Parag: release 0.3.0, feedback
-  instead), `t3/probe-shortcuts` deletable after the merge (2026-11-28).
+  instead), `t3/probe-shortcuts` deletable after the merge (2026-11-28); PR 52 final review: Search in Shotkeeper
+  cancels the consent card, `scripts/check-app-intents.sh` (also enums, also in the release build), core
+  `IntentTiming`, launch Apple-event logging to remove after real-Mac feedback (2026-11-28).
 - [ui-polish](ui-polish.md): UI polish PRs (spec `../specs/ui-polish-2026-11.md`): toast batching, restored-by-undo rule, status item menu, focus, deviations; PR 2 search window rules, Quick Look, batch view; PR 3 setup steps, consent and watch gate, computed Clairic cost, icon geometry (2026-11-21); the consent choke point `UploadConsent.decide` (2026-11-22); PR 4 Settings scene, shortcut recorder, filename style, contrast; app icon: one geometry source, SVG + asset catalog + Icon Composer `.icon` (shipped on every macOS, Parag's decision), glyph stays code-drawn (2026-11-22).
 
 - [prefactor-app](prefactor-app.md): app prefactor before the eight features: `AppCoordinator` parts (`FolderCapture`, `FileActions`), search-panel action set, search key table in core (`SearchKeyMap`), shared app test harness and row builder, snapshots per screen, `scripts/lint.sh` in CI (2026-11-28).

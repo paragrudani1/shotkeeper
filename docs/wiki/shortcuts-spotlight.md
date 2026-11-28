@@ -393,3 +393,34 @@ Nits only, not fixed here because each is an app change that needs another `maco
 - rewrap `ShortcutsAppAccess.swift` line 6;
 - a test seam for `FrontAppTracker`'s fallback rule;
 - optional: Esc shouldn't bury Settings when a Shotkeeper window was in front.
+
+## PR 52 final review fixes (2026-11-28)
+On `t3/wave3` at `635ac44` (merge of main with docs PR 51 first, then one fix commit).
+- 2026-11-28: **Search in Shotkeeper cancels the consent card.** `show(typing:)` called `setText` while Analyze
+  Again's consent card was open, so the query changed under the question (wave 2 design §9). It now calls core
+  `SearchWindowState.searchFromShortcut(_:)`: with text, an open card is cancelled first (Cancel semantics: nothing
+  sent, no status line, a late Allow does nothing) and an open name editor is dropped unsaved (wave 2 decision 14),
+  then the text goes in. Both happen even when the text is already in the field (no new search runs then). nil
+  changes nothing, so the card and the editor stay. Chosen over skipping `setText`: the user asked for a new search.
+  Tests: `SearchConsentCardTests.testASearchFromAShortcutCancelsTheCardThenSearches`,
+  `SearchNameEditorTests.testASearchFromAShortcutDropsTheEdit`, app
+  `SearchConsentAppTests.testASearchFromAShortcutCancelsTheCardFirst`.
+- 2026-11-28: **the metadata check is `scripts/check-app-intents.sh`.** It moved out of `ci.yml` without changing
+  the existing checks, now also pins the `AppEnum` type names `ScreenshotTypeOption` and `DateOption` and their case
+  identifiers (as sets), and has a `--self-test` on fake bundles. `macos-app` runs the self-test and then the check
+  after the Release build. The release workflow's build job (no environment, no secrets) runs the same check on the
+  build it ships. The self-test isn't in `linux-core` because the `swift:6.4.3-noble` container has no python3.
+  Enum layout: `enums[].identifier` and `enums[].cases[].identifier`, taken from rules_applecross's golden
+  `extract.actionsdata` (PR #228, which says the file is byte-identical to Xcode's; cited in the script). A
+  Shotkeeper build confirmed it: the step passed in `macos-app` run 46199821839 (`635ac44`), so both enums and every
+  case identifier matched.
+- 2026-11-28: **one copy of the intent timings.** Core `IntentTiming` (tested in `IntentTimingTests`) holds
+  "started N ms after launch", "N ms / before after launch finished", the elapsed time and `milliseconds(_:)`.
+  `ShortcutsAppAccess.intentStarted()` tells the setup gate and returns it, so both intents use it. The log lines
+  are unchanged. `ShortcutsAppAccess.swift` line 6 is rewrapped too.
+- 2026-11-28: **follow-up: remove the launch Apple-event logging** (`ShotkeeperApp.swift`,
+  `applicationWillFinishLaunching` "Launch Apple event" and the "Launch is default" line in
+  `applicationDidFinishLaunching`) once real-Mac feedback on intent launches comes in after 0.3.0. They exist only for
+  the ticket 03 real-Mac check above and stay until then (PR 52 final review).
+- Still open from the list above: `supportedModes` in the metadata output, a `FrontAppTracker` fallback seam, Esc
+  burying Settings.
