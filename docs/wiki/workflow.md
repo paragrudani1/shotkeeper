@@ -780,3 +780,13 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   wave. Should-fixes, all being fixed before merge because there is no QA: Analyze Again while paused uploads after the
   Pause ends instead of refusing (story 50); the menu Undo stays enabled mid-sort; `place` keeps a move without an undo
   record while rename and sort move back; `rowsNotUpdated` is untested and never shown. A fix agent started.
+- 2026-11-28: The PR 48 fix agent pushed `31a4c8e` to `t3/wave2` (843 Linux tests). Changes:
+  - Analyze Again is refused while paused, and waiting Analyze Again jobs are dropped when a Pause starts.
+  - Menu Undo is disabled mid-sort.
+  - `place` moves the file back when it can't write the undo record.
+  - `rowsNotUpdated` was removed.
+  - With the rule Off, files inside the organized folder stay put.
+  - `sortPlan` skips the watched folder.
+  
+  Its wiki and CHANGELOG commit `caa43cc` was held back so the macos-app run isn't cancelled. I push it after the run.
+  A high-effort re-check started.
