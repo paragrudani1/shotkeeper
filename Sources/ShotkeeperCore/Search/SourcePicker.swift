@@ -103,6 +103,7 @@ extension SearchWindowState {
     /// highlighted, or closes it. Returns false when the pill is disabled and nothing opened: the app beeps.
     @discardableResult
     public mutating func toggleSourcePicker() -> Bool {
+        cancelEdit()  // a filter cancels the name editor; the two are never open together (wave 2 design §9)
         if sourcePicker != nil {
             sourcePicker = nil
             return true

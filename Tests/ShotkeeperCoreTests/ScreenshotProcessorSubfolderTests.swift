@@ -230,4 +230,42 @@ final class ScreenshotProcessorSubfolderTests: XCTestCase {
                                   IndexChange(.updated, id: id, path: path("Receipts/Invoice From Acme.png").path),
                                   IndexChange(.updated, id: id, path: path("Receipts/Invoice From Acme.png").path)])
     }
+
+    // MARK: Edit name from the search window (wave 2 ticket 07)
+
+    /// Spec "Rename by hand": the rename stays in the current folder (`into: nil`), so a sorted file stays in its
+    /// subfolder. The menu's "Undo: <new title>" undoes it with the rename record.
+    func testARenameByHandKeepsASortedFileInItsSubfolder() async throws {
+        settings.mutate { $0.subfolderRule = .byTypeThenSource }
+        let source = try screenshot()
+        let processor = processor(StubAnalyzer(shot(.chat, source: "Slack")))
+        guard case .processed(let sorted, _, _) = try await processor.process(source) else { return XCTFail() }
+        XCTAssertEqual(sorted, path("Chats/Slack/Invoice From Acme.png"))
+
+        let result = try processor.rename(sorted, to: "Launch plan thread")
+        let expected = path("Chats/Slack/Launch plan thread.png")
+        XCTAssertEqual(result.finalURL, expected)
+        XCTAssertNil(result.takenStem, "the name was free")
+        XCTAssertEqual(read(expected), "png bytes")
+        XCTAssertEqual(try index.lookup(byPath: expected.path)?.titleSource, .user)
+        XCTAssertEqual(MenuText.undoItem(for: processor.lastUndoable()), "Undo: Launch plan thread")
+
+        let undone = try processor.undoLast()
+        XCTAssertEqual(undone.from, sorted.path)
+        XCTAssertEqual(read(sorted), "png bytes", "back to the model's name, still in the subfolder")
+    }
+
+    /// A name already taken in the subfolder gives "Name 2", and the result says which name was taken, so the search
+    /// window can say so (design §5.2, "Name clash").
+    func testARenameByHandOntoATakenNameReportsTheTakenName() async throws {
+        let source = try screenshot()
+        let processor = processor(StubAnalyzer(shot(.receipt, source: "Mail")))
+        guard case .processed(let sorted, _, _) = try await processor.process(source) else { return XCTFail() }
+        try dir.file("Acme invoice.png", contents: "older", in: "Organized/Receipts")
+
+        let result = try processor.rename(sorted, to: "Acme invoice")
+        XCTAssertEqual(result.finalURL, path("Receipts/Acme invoice 2.png"))
+        XCTAssertEqual(result.takenStem, "Acme invoice")
+        XCTAssertEqual(read(path("Receipts/Acme invoice.png")), "older", "never replaced")
+    }
 }

@@ -12,6 +12,10 @@ public enum SearchKey: Hashable, Sendable {
     case deleteBackward
     /// ⇧⌘C: Copy Text for the selected result (spec "Which key copies the text"; `SearchWindowState.copyTextOutcome`).
     case copyText
+    /// ⌘E: the selected title becomes a field (wave 2 spec "Rename by hand from the search window").
+    case editName
+    /// ⇧⌘E: Analyze Again for the selected result (wave 2 ticket 08; bound in 07 so the collision tests cover it).
+    case analyzeAgain
 }
 
 /// A key of the search window, as `SearchKeyMap` matches it.
@@ -21,8 +25,8 @@ public enum SearchKeyTrigger: Hashable, Sendable {
     /// ⌘ plus a lower-case ASCII letter or digit. The panel sees these in `performKeyEquivalent`
     /// (docs/wiki/appkit-gotchas.md: ⌘ keys never reach `sendEvent` reliably).
     case command(Character)
-    /// ⇧⌘ plus a lower-case ASCII letter, matched like `command` (seen in `performKeyEquivalent`). Only ⇧⌘C is bound:
-    /// ⇧⌘ plus a digit types a symbol on most layouts, and Shift is otherwise left to the field.
+    /// ⇧⌘ plus a lower-case ASCII letter, matched like `command` (seen in `performKeyEquivalent`). Only ⇧⌘C and ⇧⌘E
+    /// are bound: ⇧⌘ plus a digit types a symbol on most layouts, and Shift is otherwise left to the field.
     case shiftCommand(Character)
 }
 
@@ -57,6 +61,8 @@ public enum SearchKeyMap {
         SearchKeyBinding(.command("d"), .dateFilter),              // D for date (design §6)
         SearchKeyBinding(.command("s"), .sourceFilter),            // S for source; the global ⌥⌘S has ⌥ too
         SearchKeyBinding(.shiftCommand("c"), .copyText),           // "Copy, variant" (spec); ⌘C stays Copy Image
+        SearchKeyBinding(.command("e"), .editName),                // E for edit; no Find menu, so not "Use Selection for Find"
+        SearchKeyBinding(.shiftCommand("e"), .analyzeAgain),       // the same letter with Shift: "edit it with the model"
     ] + SearchChip.allCases.map { chip in
         SearchKeyBinding(.command(Character(String(chip.shortcutNumber))), .chip(chip))  // ⌘1…⌘7
     }

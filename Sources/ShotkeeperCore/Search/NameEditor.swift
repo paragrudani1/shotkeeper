@@ -1,0 +1,228 @@
+import Foundation
+
+// Edit name in the search window (wave 2 spec "Rename by hand from the search window", design §5.2, §9). The rename
+// itself is `ScreenshotProcessor.rename(_:to:)`, run by the app (`FileActions+Retitle`); this decides when the editor
+// is open, what saving asks for, and what each result shows.
+
+/// The open name editor: the selected title turned into a field.
+public struct NameEditorState: Equatable, Sendable {
+    /// The row being renamed; the editor closes when the selection leaves it.
+    public var rowID: Int64
+    /// The file's path when the editor opened (what the rename moves).
+    public var path: String
+    /// The field's text. It starts as the file's name without its extension.
+    public var text: String
+    /// The error line in place of the key hint ("Choose a name with letters or numbers."); nil shows the hint.
+    public var problem: String?
+    /// Between ↩ / Save and the result: Save and the field are disabled.
+    public var isSaving = false
+
+    /// The editor shows a spinner in place of the key hint only when saving takes longer than this (design §5.2).
+    public static let spinnerDelay: TimeInterval = 0.3
+    /// The key hint at the start of the editor's hint row (the toast's wording, without its middle dot).
+    public static let keyHint = "↩ Save  esc Cancel"
+}
+
+/// What saving asks the app to do: rename the file at `path` to what the user typed.
+public struct NameEditCommit: Equatable, Sendable {
+    public var rowID: Int64
+    public var path: String
+    public var name: String
+}
+
+/// What the panel shows after a save (design §5.2). The editor and the status line are already updated in the state.
+public enum NameEditFeedback: Equatable, Sendable {
+    /// The file has the new name: the "✓ Renamed" pill, and this announcement ("Renamed to Invoice from Acme 2").
+    case renamed(announcement: String)
+    /// The name was already the file's name: the editor closed, nothing was renamed.
+    case unchanged
+    /// The editor stays open with this error line, which is also announced.
+    case editorStays(message: String)
+    /// The file was moved or deleted since it was indexed: the editor closed, and the existing missing-file pill
+    /// (`SearchWindowState.missingFileMessage`) shows and is announced.
+    case fileMissing
+}
+
+/// A rename saved from the panel, until the change feed's refresh shows the row at `finalPath` (or without it).
+struct PendingRename: Equatable, Sendable {
+    var rowID: Int64
+    var finalPath: String
+}
+
+/// Something happening to a result row, shown at the row's end (design §5.4). Ticket 08 adds waiting and analyzing.
+public enum SearchRowActivity: Equatable, Sendable {
+    /// Its name is being saved: a 12 pt spinner.
+    case renaming
+
+    /// What VoiceOver appends to the row's label.
+    public var spokenSuffix: String {
+        switch self {
+        case .renaming: return ", renaming"
+        }
+    }
+}
+
+extension SearchWindowState {
+    /// The ✎ button's tooltip; the key comes from `SearchKeyMap`, as the Copy Text badge's does.
+    public static var editNameHelp: String {
+        "Edit name (\(SearchKeyMap.commandShortcutText(for: .editName) ?? ""))"
+    }
+
+    /// The ✦ button's tooltip (design §5.1). Ticket 08 adds the "Your name is kept." and "on this Mac" variants.
+    public static var analyzeAgainHelp: String {
+        "Analyze this screenshot again (\(SearchKeyMap.commandShortcutText(for: .analyzeAgain) ?? ""))"
+    }
+
+    /// The editor's error line for a name the sanitizer leaves nothing of (spec copy).
+    public static let unusableNameMessage = "Choose a name with letters or numbers."
+    /// How long "✓ Renamed" stays on the image (the "✓ Copied" timing).
+    public static let renamedPillDuration = copiedPillDuration
+
+    // MARK: Editor
+
+    /// The field's text while the editor is open.
+    public var editingText: String? { nameEditor?.text }
+
+    public var isEditingName: Bool { nameEditor != nil }
+
+    /// ⌘E or the ✎ button: the selected title becomes a field holding the file's name without its extension. Returns
+    /// false (nothing opens) without a selection, while a picker is open (the two are never open together), or while
+    /// a name is being saved.
+    @discardableResult
+    public mutating func beginEditing() -> Bool {
+        guard let selected, !isPickerOpen, nameEditor?.isSaving != true else { return false }
+        nameEditor = NameEditorState(rowID: selected.id, path: selected.path, text: selected.title)
+        return true
+    }
+
+    /// Typing in the field. A shown error line gives way to the key hint again. Ignored while saving.
+    public mutating func setEditingText(_ text: String) {
+        guard var editor = nameEditor, !editor.isSaving, editor.text != text else { return }
+        editor.text = text
+        editor.problem = nil
+        nameEditor = editor
+    }
+
+    /// Esc, the Cancel button: the title comes back unchanged and nothing is saved.
+    public mutating func cancelEdit() {
+        nameEditor = nil
+    }
+
+    /// The user did something else in the panel (a search, a chip, a filter, a tag, a batch, hiding it): an open
+    /// editor is cancelled, and a rename waiting for its refresh no longer moves the selection.
+    mutating func leaveEdit() {
+        nameEditor = nil
+        pendingRename = nil
+    }
+
+    /// ↩ or Save: what to rename, and the editor shows that it is saving. Nil when no editor is open or a save is
+    /// already running.
+    public mutating func commitEdit() -> NameEditCommit? {
+        guard var editor = nameEditor, !editor.isSaving else { return nil }
+        editor.isSaving = true
+        nameEditor = editor
+        return NameEditCommit(rowID: editor.rowID, path: editor.path, name: editor.text)
+    }
+
+    /// The editor of `commit` is still open and saving (it was not cancelled meanwhile, e.g. by hiding the panel).
+    private func isSaving(_ commit: NameEditCommit) -> Bool {
+        nameEditor?.rowID == commit.rowID && nameEditor?.isSaving == true
+    }
+
+    // MARK: Results (design §5.2)
+
+    /// The rename of `commit` worked. The row shows its new name at once, the editor closes, and the selection
+    /// stays on the row after the change feed's refresh (`apply`). A name that was taken leaves a status line.
+    public mutating func finishEdit(_ commit: NameEditCommit, renamed result: ManualRenameResult) -> NameEditFeedback {
+        let shown = isSaving(commit)
+        if shown { nameEditor = nil }
+        let final = result.finalURL.standardizedFileURL
+        guard final.path != URL(fileURLWithPath: commit.path).standardizedFileURL.path else { return .unchanged }
+        let finalStem = final.deletingPathExtension().lastPathComponent
+        if let index = items.firstIndex(where: { $0.id == commit.rowID }) {
+            items[index].path = final.path
+            items[index].title = finalStem
+        }
+        if shown {
+            statusLines[commit.rowID] = result.takenStem.map { SearchStatusLine.renamed(to: finalStem, taken: $0) }
+            pendingRename = PendingRename(rowID: commit.rowID, finalPath: final.path)
+        }
+        return .renamed(announcement: "Renamed to \(finalStem)")
+    }
+
+    /// The rename of `commit` threw. Spec "Errors": an unusable name and other errors keep the editor open with a
+    /// readable line (never `String(describing:)`); a missing file closes it.
+    public mutating func finishEdit(_ commit: NameEditCommit, failed error: any Error) -> NameEditFeedback {
+        let feedback: NameEditFeedback
+        switch error {
+        case ManualRenameError.unusableName, FileOrganizerError.invalidStem:
+            feedback = .editorStays(message: Self.unusableNameMessage)
+        case FileOrganizerError.sourceMissing:
+            feedback = .fileMissing
+        default:
+            let message = "Could not rename: \(UserFacingError.problem(for: error).message)"
+            feedback = .editorStays(message: message.hasSuffix(".") ? message : message + ".")
+        }
+        guard isSaving(commit) else { return feedback }
+        if case .editorStays(let message) = feedback {
+            nameEditor?.isSaving = false
+            nameEditor?.problem = message
+        } else {
+            nameEditor = nil
+        }
+        return feedback
+    }
+
+    /// After a refresh with the same query (`apply`): a renamed row that is still listed stays selected (by id); one
+    /// that no longer matches gives its place to the next row, with a status line and an announcement.
+    mutating func followPendingRename(previousIndex: Int?) {
+        guard let pending = pendingRename else { return }
+        if let index = items.firstIndex(where: { $0.id == pending.rowID }) {
+            // A refresh that started before the rename still shows the old path: wait for the next one.
+            if items[index].path == pending.finalPath { pendingRename = nil }
+            return
+        }
+        pendingRename = nil
+        guard !items.isEmpty else {
+            pendingAnnouncement = SearchStatusLine.renamedOutOfSearchNoneLeft
+            return
+        }
+        let index = min(previousIndex ?? 0, items.count - 1)
+        selectedIndex = index
+        statusLines[items[index].id] = .renamedOutOfSearch
+        pendingAnnouncement = SearchStatusLine.renamedOutOfSearch.text
+    }
+
+    /// The selection may be on another row now (↑/↓, a click, a refresh): what belonged to the row it left goes.
+    mutating func selectionMayHaveMoved() {
+        dropWaitingTextCopyIfMovedOn()
+        let id = selected?.id
+        if let editor = nameEditor, editor.rowID != id { nameEditor = nil }
+        if let pending = pendingRename, pending.rowID != id { pendingRename = nil }
+        statusLines = statusLines.filter { !$0.value.clearsWhenLeft || $0.key == id }
+    }
+
+    /// An announcement the state made on its own, once (the app posts it after a refresh).
+    public mutating func takeAnnouncement() -> String? {
+        defer { pendingAnnouncement = nil }
+        return pendingAnnouncement
+    }
+
+    // MARK: Status line and row indicator
+
+    /// The status line under the selected title; nil shows none, so the default preview is unchanged.
+    public var statusLine: SearchStatusLine? {
+        selected.flatMap { statusLines[$0.id] }
+    }
+
+    /// What is happening to row `id` (design §5.4).
+    public func activity(for id: Int64) -> SearchRowActivity? {
+        if let editor = nameEditor, editor.rowID == id, editor.isSaving { return .renaming }
+        return nil
+    }
+
+    /// The row's VoiceOver label with its activity: "Invoice from Acme, Mail, today 4:24 PM, renaming".
+    public func rowAccessibilityLabel(_ item: SearchResultItem, now: Date) -> String {
+        item.accessibilityLabel(now: now, time: time) + (activity(for: item.id)?.spokenSuffix ?? "")
+    }
+}

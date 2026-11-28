@@ -76,6 +76,7 @@ public struct DatePickerState: Equatable, Sendable {
 extension SearchWindowState {
     /// ⌘D or a click on the Date pill: opens the picker on the current value (closing the source picker), or closes it.
     public mutating func toggleDatePicker() {
+        cancelEdit()  // a filter cancels the name editor; the two are never open together (wave 2 design §9)
         if datePicker != nil {
             datePicker = nil
         } else {
