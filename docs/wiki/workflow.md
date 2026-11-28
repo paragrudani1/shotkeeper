@@ -424,3 +424,15 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   them, because anything an agent reads leaves the Mac through the model API. That is why accuracy uses synthetic
   images, not Parag's own as ticket 05 first planned. Results come back in the agent's message; the chief of staff
   writes them into `docs/research/vision-ocr-settings.md`.
+- 2026-11-28: **Mac probe results** (Parag's MacBook Air: macOS 27.0.1, **no Xcode**, Command Line Tools 27.2 with
+  Swift 6.4.2).
+  - Shortcuts discovery is **blocked**. Actions are found only through the build-time `Metadata.appintents`, written
+    by `appintentsmetadataprocessor`, which ships only with Xcode. `shortcuts run` takes only user shortcuts.
+  - Plain Spotlight, using Shotkeeper's own xattr writer: the **Finder tag and Finder comment were found** by `mdfind`
+    within 20 s. **The word drawn in the image was not found** within about 12 minutes (`kMDItemTextContent` null).
+    So D2 (rely on macOS) holds for tags and comments, but any README claim that "image text is searchable in
+    Spotlight" must wait for an overnight check.
+  - Temp folders and hidden `.build/` are not indexed by Spotlight; non-hidden `build/` is. The agent cleaned up
+    fully.
+  - Next for Shortcuts: build the probe in the `macos-app` CI job (it has Xcode), then the Mac agent installs the
+    artifact and Parag does one check by hand in Shortcuts → Apps. Or Parag installs Xcode. This went to Parag.
