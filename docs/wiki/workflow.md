@@ -820,3 +820,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   bare words `trashItem`, `recycle` and `trashDirectory` on every line, comments included, with 6 new self-test cases
   (49 violations). Nits for ticket 07: `trash` on a symlink moves the link, and the `featureUnsupported` wording.
   Clean-up 03 (undo batches) started.
+- 2026-11-28: The wave 3 integration agent merged main into `t3/wave3` (`fe85426`) and added the ticket 06 checklist
+  plus the CHANGELOG Shortcuts lines (`f49e7de`). 871 Linux tests passed. It opened PR 52 (`t3/wave3` → main). Two
+  stories stay open: 19 (Shortcuts search must leave out `trashed` rows) is owed by whichever lands second of wave 3
+  and clean-up 01, and 31 (a Spotlight text claim) waits on the overnight check. `t3/probe-shortcuts` can be deleted
+  after the merge. T3 note: `pull_request_create` can't open a PR from a branch other than the worktree's, so the agent
+  used `gh` and sent feedback. A high-effort final review started.
