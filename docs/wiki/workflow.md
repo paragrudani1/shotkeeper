@@ -555,3 +555,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   out of the run, a ⇧⌘C wait calls `readNow`, Stop cancels waiting copies).
 - 2026-11-28: **PR #36 merged into `t3/wave1-search`** (`785818a`; wave 1 07, read on demand). Only #37 (08) remains
   in wave 1. Its fix agent merges this tip.
+- 2026-11-28: **PR #38** (wave 3 04, Search in Shotkeeper plus the Siri phrases) opened; review started. It adds a
+  front-app tracker so that Esc after a Shortcuts-opened panel gives focus back to the previous app (⌥⌘S unchanged).
+  The CI metadata check now also asserts `autoShortcuts` and `openAppWhenRun`.
