@@ -609,3 +609,14 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   marked superseded, one `queuedByRunCondition` SQL fragment, domain-and-code errors in the measure script, and story 5
   done (a midnight re-search while the panel is open). `docs/wiki/mac-checklist-wave1.md` has 33 items: 3 an agent
   can check, 30 that need a person (now only a record, per Parag's preference). Next: merge #39, then wave 1 → main.
+- 2026-11-28: **Release secrets set up by the Mac agent (auto-update tickets 02–05, P1–P4 done, no clicks needed).**
+  - Certificate "Shotkeeper Release": RSA-2048, SHA-1 `6F33B4F003EFC5CCBDD3946EB8FC437683A44B5B`, valid to 2046-11-23.
+    It was proven to sign, including through a throwaway keychain with `--keychain` (the CI path).
+  - **Sparkle public key `Qaz+5CKOEA5FxThRdNJ78pS8D1dQ6bno0vGRRI+egOc=`** (public; ticket 08 puts it in as `SUPublicEDKey`).
+  - GitHub: environment `release` (id 28861705657, tag `v*` only, no reviewer); secrets `SIGNING_CERT_P12_BASE64`,
+    `SIGNING_CERT_P12_PASSWORD`, `SPARKLE_ED_PRIVATE_KEY`; tag ruleset "release tags" (id 28298910, admin bypass).
+  - Backup: `~/ShotkeeperSecrets` on the Mac (`backup.tar.enc` AES-256 with PBKDF2, a README). Passwords are in the
+    login keychain under "Shotkeeper .p12 password" and "Shotkeeper backup passphrase". **The only copies are on that
+    Mac:** Parag should move the backup off it some time.
+  - The admin bypass on the environment and the ruleset is left as GitHub's default. Parag is the only admin, and
+    tightening it would cost them time.
