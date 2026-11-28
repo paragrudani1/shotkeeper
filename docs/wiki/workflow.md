@@ -860,3 +860,5 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   an autorelease pool per hashed file, fingerprint before digest, skip `isHiddenKey` folders (`~/Library` can trigger
   privacy prompts), and an app test for key routing against the main menu now rather than at ticket 10. A fix agent
   started.
+- 2026-11-29: PR 50 (clean-up 01) merged into `t3/cleanup` as `e03dd3d` via merge-if-green at `077806a`. Clean-up 04
+  (record opens) started from `e03dd3d`.
