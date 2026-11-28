@@ -44,6 +44,10 @@ enum MenuSnapshots {
                 Fixtures.menu(.idle, undoRecord: UndoRecord(timestamp: Fixtures.now, from: "/u/Screenshots/Invoice from Acme.png",
                                                             to: "/u/Screenshots/Receipts/Invoice from Acme.png"))
             },
+            // Clean-up ticket 03: the menu's Undo takes back a whole batch, "Undo Move to Trash: 12 screenshots" (design
+            // §9) and, proposed (not in the design's list), the whole last sort, "Undo Sort: 180 screenshots".
+            UISnapshot("menu-undo-trash") { Fixtures.menu(.idle, undoAction: Fixtures.trashBatch) },
+            UISnapshot("menu-undo-sort-batch") { Fixtures.menu(.idle, undoAction: Fixtures.sortBatch) },
             // Menu bar glyph (template): normal and pulse frame, at menu bar size and enlarged.
             UISnapshot("menubar-glyph") { Fixtures.glyphs() },
         ]
@@ -71,10 +75,30 @@ extension Fixtures {
                    date: now.addingTimeInterval(-7 * 86_400)),
     ]
 
+    /// A clean-up run's 12 trash records (one batch), as the menu's Undo sees them.
+    static var trashBatch: UndoAction {
+        let batch = UUID()
+        return UndoAction(records: (1...12).map {
+            UndoRecord(kind: .trash, timestamp: now, from: "/u/Desktop/Screenshot \($0).png",
+                       to: "/u/.Trash/Screenshot \($0).png", batch: batch)
+        })
+    }
+
+    /// A sort run's 180 move records (one batch).
+    static var sortBatch: UndoAction {
+        let batch = UUID()
+        return UndoAction(records: (1...180).map {
+            UndoRecord(timestamp: now, from: "/u/Screenshots/Screenshot \($0).png",
+                       to: "/u/Screenshots/Receipts/Screenshot \($0).png", batch: batch)
+        })
+    }
+
+    /// `undoAction` wins over `undoRecord`; with neither, a single rename.
     static func menu(_ status: QueueStatus, recents: Bool = true, count: Int = 214, failure: String? = nil,
                      message: String? = nil, download: Double? = nil, setup: Bool = false, canUndo: Bool = true,
                      canCheckForUpdates: Bool = true, highlighted: MenuRowID? = nil, readExistingText: Bool = false,
-                     readingTextLeft: Int? = nil, sortingLeft: Int? = nil, undoRecord: UndoRecord? = nil) -> some View {
+                     readingTextLeft: Int? = nil, sortingLeft: Int? = nil, undoRecord: UndoRecord? = nil,
+                     undoAction: UndoAction? = nil) -> some View {
         let isPaused: Bool = { if case .paused = status { return true } else { return false } }()
         let isError: Bool = { if case .error = status { return true } else { return false } }()
         let state = MenuViewState(
@@ -88,12 +112,14 @@ extension Fixtures {
             recents: recents ? Self.recents : [],
             now: now,
             time: time,
-            undoTitle: MenuText.undoItem(for: canUndo ? undoRecord ?? UndoRecord(timestamp: now, from: "/d/Screenshot.png",
-                                                                                 to: "/d/Tweet semiconductor flashcards.png") : nil),
+            undoTitle: MenuText.undoItem(action: canUndo ? undoAction ?? UndoAction(records: [
+                undoRecord ?? UndoRecord(timestamp: now, from: "/d/Screenshot.png", to: "/d/Tweet semiconductor flashcards.png"),
+            ]) : nil),
             canUndo: canUndo,
             isPaused: isPaused,
             searchShortcut: "⌥⌘S",
             version: "0.1.0",
+            showsCleanUp: !setup,
             showsReadExistingText: readExistingText,
             readingTextLeft: readingTextLeft,
             sortingLeft: sortingLeft,

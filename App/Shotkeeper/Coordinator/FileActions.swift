@@ -26,20 +26,26 @@ final class FileActions {
     /// must initialize this stored `let` before it may call its own methods, and the processor comes from one of them.
     /// Nothing reassigns it afterwards.
     var processor: ScreenshotProcessor? {
-        didSet { sorting.processor = processor }
+        didSet {
+            sorting.processor = processor
+            cleanUp.processor = processor
+        }
     }
     weak var host: (any FileActionsHost)? {
         didSet { sorting.host = host }
     }
     /// "Sort Existing Screenshots…" (`FileActions+Subfolders.swift`; observable for Settings and the menu).
     let sorting = SortExistingRun()
+    /// The Clean Up window's check, ticks and Keep choices (`FileActions+CleanUp.swift`; observable for the window).
+    let cleanUp = CleanUpCheck()
     /// Analyze Again's settings, request issuer and queue (`FileActions+Retitle.swift`); the coordinator.
     weak var analyzeAgainHost: (any AnalyzeAgainHost)?
 
     static let indexNotOpen = UserFacingProblem(message: "the index is not open")
 
     /// The menu's Undo (⌘Z): the most recent rename or move ("Undo: <title>", "Undo Move: <title>"), or the whole
-    /// last sort ("Undo Sort: 180 screenshots"). Shows the "restored" or "Moved back" toast. Does nothing while a sort
+    /// last batch in one action: a sort ("Undo Sort: 180 screenshots") or a clean-up Move to Trash ("Undo Move to
+    /// Trash: 12 screenshots"; its toast wording is clean-up ticket 07's). Shows the "restored" or "Moved back" toast. Does nothing while a sort
     /// runs (the menu disables the row then): it would undo part of the run while the run goes on.
     func undoLast() {
         guard let processor, sorting.progress == nil else { return }

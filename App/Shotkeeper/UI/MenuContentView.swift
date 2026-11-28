@@ -28,6 +28,9 @@ struct MenuViewState {
     var showsPauseResume = true
     /// "Process Existing Screenshots…" only once a backend is usable (it refuses before setup).
     var showsProcessExisting = true
+    /// "Clean Up…" under "Process Existing Screenshots…", once setup is finished (clean-up design §4). It needs no
+    /// backend: listing reads the index and the folders only.
+    var showsCleanUp = false
     /// "Read Text in Existing Screenshots…": only when some screenshot needs reading (design §5). Not tied to setup:
     /// reading is local.
     var showsReadExistingText = false
@@ -50,6 +53,7 @@ struct MenuViewState {
         if canUndo { rows.append(.undo) }
         if showsPauseResume { rows.append(isPaused ? .resume : .pause) }
         if showsProcessExisting { rows.append(.processExisting) }
+        if showsCleanUp { rows.append(.cleanUp) }
         if sortingLeft != nil { rows.append(.stopSorting) }
         if readingTextLeft != nil {
             rows.append(.stopReadingText)
@@ -97,6 +101,7 @@ struct MenuViewState {
             version: version,
             showsPauseResume: coordinator.capture.isWatching || coordinator.isPaused,
             showsProcessExisting: coordinator.readiness == .ready,
+            showsCleanUp: coordinator.settings.hasSeenPrivacyNotice,
             showsReadExistingText: coordinator.existingText.countToRead > 0,
             readingTextLeft: coordinator.existingText.progress?.left,
             sortingLeft: coordinator.fileActions.sorting.progress?.left,
@@ -109,7 +114,8 @@ struct MenuViewState {
 }
 
 enum MenuRowID: Hashable {
-    case fixSettings, finishSetup, recent(Int64), undo, pause, resume, processExisting, stopSorting, readExistingText
+    case fixSettings, finishSetup, recent(Int64), undo, pause, resume, processExisting, cleanUp, stopSorting
+    case readExistingText
     case stopReadingText
     case search, settings, about, checkForUpdates, quit
 }
@@ -184,6 +190,7 @@ struct MenuContentView: View {
                 }
             }
             if state.showsProcessExisting { row(.processExisting, "Process Existing Screenshots…") }
+            if state.showsCleanUp { row(.cleanUp, CleanUpText.menuItem) }
             if state.sortingLeft != nil { row(.stopSorting, SortText.stopItem) }
             if state.readingTextLeft != nil {
                 row(.stopReadingText, MenuText.stopReadingTextItem)

@@ -1,0 +1,528 @@
+import Foundation
+
+/// A section of the Clean Up list. Ticket 06 adds Never opened.
+public enum CleanUpSection: Hashable, Sendable, CaseIterable {
+    case duplicates
+}
+
+/// The Clean Up window's state (clean-up spec "App side", design §2–§6, §11): the check's phase, the plan, the Keep
+/// copy per group, the ticks, Show Only Ticked and the selection. The SwiftUI view only renders it, as
+/// `SearchWindowState` does for search. Pure; nothing here reads or moves a file.
+///
+/// Rules:
+/// - Duplicate extras that may be ticked are pre-ticked; the Keep copy never is. Exactly one Keep per group.
+/// - Keeping another copy swaps the two copies' states (design §2): the new Keep loses its tick and the old Keep takes
+///   the tick the new one had (when it may be ticked at all), so the footer count doesn't jump.
+/// - Check Again keeps ticks and Keep choices on files still listed and unchanged (same path and fingerprint).
+public struct CleanUpReviewState: Equatable, Sendable {
+    public enum Phase: Equatable, Sendable {
+        /// The check runs; nil until the first progress report.
+        case checking(CleanUpProgress?)
+        /// Stop during the check: nothing is listed until a check finishes.
+        case checkStopped
+        case listed(CleanUpPlan)
+        /// The index could not be read.
+        case indexError
+    }
+
+    /// What fills the window between header and footer (design §6).
+    public enum Body: Equatable, Sendable {
+        case checking(CleanUpProgress?)
+        case checkStopped
+        case noFolders
+        /// Neither folder could be listed.
+        case foldersUnavailable(title: String, message: String)
+        case indexEmpty
+        case indexError
+        case list
+    }
+
+    /// A note on a copy row (design §5.2).
+    public enum Note: Hashable, Sendable {
+        case notInSearch
+        case searchWillShow
+        case stillBeingNamed
+        case restoredWithUndo
+
+        public var text: String {
+            switch self {
+            case .notInSearch: return CleanUpText.notInSearch
+            case .searchWillShow: return CleanUpText.searchWillShow
+            case .stillBeingNamed: return CleanUpText.stillBeingNamed
+            case .restoredWithUndo: return CleanUpText.restoredWithUndo
+            }
+        }
+
+        /// "Search will show this copy" is brand text; the others are secondary.
+        public var isBrand: Bool { self == .searchWillShow }
+    }
+
+    /// One copy in a duplicate group, as the row shows it.
+    public struct CopyRow: Hashable, Sendable, Identifiable {
+        public var id: String { path }
+        public var path: String
+        /// File name with extension.
+        public var name: String
+        /// "Desktop", "Screenshots › Receipts".
+        public var folder: String
+        /// The folder's full path (tooltip).
+        public var folderHelp: String
+        /// "Nov 21, 2026".
+        public var date: String
+        public var isKeep: Bool
+        /// The Keep pill's tooltip; nil when not the Keep copy.
+        public var keepHelp: String?
+        public var isTicked: Bool
+        /// The checkbox is enabled (false for a Keep, still-being-named or restored copy).
+        public var canTick: Bool
+        public var note: Note?
+        public var isSelected: Bool
+        public var accessibilityLabel: String
+    }
+
+    /// A duplicate group's title row and its copies (Keep first).
+    public struct GroupRow: Hashable, Sendable, Identifiable {
+        public var id: String
+        public var title: String
+        /// The kept copy's path, for the group's one thumbnail (design departure 1).
+        public var thumbnailPath: String
+        /// "3 copies, 2.4 MB each".
+        public var copiesText: String
+        public var accessibilityLabel: String
+        public var copies: [CopyRow]
+    }
+
+    /// What Space did (design §11: beep, and VoiceOver says why, on a row that can't be ticked).
+    public enum TickOutcome: Equatable, Sendable {
+        case ticked, unticked, isKeep, stillBeingNamed, restoredByUndo, notListed
+
+        public var changed: Bool { self == .ticked || self == .unticked }
+    }
+
+    public enum KeepOutcome: Equatable, Sendable {
+        /// `previous` was the Keep copy and now has `previousTicked`.
+        case kept(previous: String, previousTicked: Bool)
+        case alreadyKept
+        case notListed
+    }
+
+    public private(set) var phase: Phase = .checking(nil)
+    public private(set) var showOnlyTicked = false
+    /// The selected file row's path (never a header or group title).
+    public private(set) var selection: String?
+    /// The watched and organized folders as Settings shows them ("Desktop", "Screenshots").
+    public var watchedName: String?
+    public var organizedName: String?
+    /// The watched folder is the organized folder: one name in the header.
+    public var sameFolder: Bool
+    public var format: CleanUpFormat
+
+    private var keepByGroup: [String: String] = [:]
+    private var chosenKeeps: Set<String> = []
+    private var ticked: Set<String> = []
+    /// Ticked paths in the order they were ticked, for the footer stack.
+    private var tickOrder: [String] = []
+    /// Unticked while Show Only Ticked is on: still shown until `dropLingering()` (design §5.4: after 0.5 s).
+    private var lingering: Set<String> = []
+    private var candidates: [String: (group: String, candidate: CleanUpCandidate)] = [:]
+    /// Ticks and Keep choices from the last list, for Check Again: keyed by path and fingerprint.
+    private var rememberedTicks: [String: Bool] = [:]
+    private var rememberedKeeps: Set<String> = []
+
+    public init(watchedName: String?, organizedName: String?, sameFolder: Bool = false,
+                format: CleanUpFormat = CleanUpFormat()) {
+        self.watchedName = watchedName
+        self.organizedName = organizedName
+        self.sameFolder = sameFolder
+        self.format = format
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.phase == rhs.phase && lhs.showOnlyTicked == rhs.showOnlyTicked && lhs.selection == rhs.selection
+            && lhs.watchedName == rhs.watchedName && lhs.organizedName == rhs.organizedName
+            && lhs.sameFolder == rhs.sameFolder && lhs.format == rhs.format && lhs.keepByGroup == rhs.keepByGroup
+            && lhs.chosenKeeps == rhs.chosenKeeps && lhs.ticked == rhs.ticked && lhs.tickOrder == rhs.tickOrder
+            && lhs.lingering == rhs.lingering
+    }
+
+    public var plan: CleanUpPlan? {
+        if case .listed(let plan) = phase { return plan }
+        return nil
+    }
+
+    public var isChecking: Bool {
+        if case .checking = phase { return true }
+        return false
+    }
+
+    // MARK: The check
+
+    /// The check starts (window opened, Check Again). The current ticks and Keep choices are remembered.
+    public mutating func startCheck() {
+        if let plan {
+            rememberedTicks = [:]
+            rememberedKeeps = []
+            for group in plan.duplicateGroups {
+                for copy in group.copies {
+                    if keepByGroup[group.id] == copy.path {
+                        if chosenKeeps.contains(group.id) { rememberedKeeps.insert(Self.memoryKey(copy)) }
+                    } else if copy.canBeTicked {
+                        rememberedTicks[Self.memoryKey(copy)] = ticked.contains(copy.path)
+                    }
+                }
+            }
+        }
+        phase = .checking(nil)
+        showOnlyTicked = false
+        lingering = []
+    }
+
+    public mutating func report(_ progress: CleanUpProgress) {
+        guard isChecking else { return }
+        phase = .checking(progress)
+    }
+
+    /// Stop while checking.
+    public mutating func stopCheck() {
+        guard isChecking else { return }
+        phase = .checkStopped
+        clearList()
+    }
+
+    public mutating func failCheck() {
+        phase = .indexError
+        clearList()
+    }
+
+    /// The check finished: list `plan`, with ticks and Keep choices kept on unchanged files.
+    public mutating func finishCheck(_ plan: CleanUpPlan) {
+        let previousSelection = selection
+        clearList()
+        phase = .listed(plan)
+        for group in plan.duplicateGroups {
+            var keep = group.defaultKeep.path
+            if let chosen = group.copies.first(where: { rememberedKeeps.contains(Self.memoryKey($0)) }) {
+                keep = chosen.path
+                chosenKeeps.insert(group.id)
+            }
+            keepByGroup[group.id] = keep
+            for copy in group.copies {
+                candidates[copy.path] = (group.id, copy)
+                if copy.path != keep, copy.canBeTicked, rememberedTicks[Self.memoryKey(copy)] ?? true {
+                    tick(copy.path)
+                }
+            }
+        }
+        if let previousSelection, candidates[previousSelection] != nil { selection = previousSelection }
+    }
+
+    /// The VoiceOver announcement when a check finishes.
+    public var checkFinishedAnnouncement: String? {
+        guard let plan else { return nil }
+        return CleanUpText.checkFinished(duplicateCopies: plan.duplicateGroups.reduce(0) { $0 + $1.copies.count - 1 })
+    }
+
+    // MARK: What the window shows
+
+    public var body: Body {
+        switch phase {
+        case .checking(let progress): return .checking(progress)
+        case .checkStopped: return .checkStopped
+        case .indexError: return .indexError
+        case .listed(let plan):
+            if plan.watched == .notSet, plan.organized == .notSet { return .noFolders }
+            if plan.watched != .listed, plan.organized != .listed {
+                let missing = folderNames(plan, .missing)
+                return .foldersUnavailable(
+                    title: CleanUpText.foldersUnavailableTitle(missing: !missing.isEmpty),
+                    message: CleanUpText.foldersUnavailableMessage(missing: missing,
+                                                                   unreadable: folderNames(plan, .unreadable)))
+            }
+            return plan.knownScreenshots == 0 ? .indexEmpty : .list
+        }
+    }
+
+    /// Header line 1 (design §5.1).
+    public var headerLine: String {
+        CleanUpText.looksIn(watched: watchedName, organized: sameFolder ? nil : organizedName, same: sameFolder)
+    }
+
+    /// Header line 2: the promise, then "3,512 files checked at 4:24 PM." when thousands of files were checked, and
+    /// the counts skipped while listing (design §6).
+    public var headerDetail: String {
+        var parts = [CleanUpText.promise]
+        if let plan, body == .list {
+            if plan.filesChecked >= Self.manyFiles {
+                parts.append(CleanUpText.checkedLine(files: plan.filesChecked, at: format.time(plan.checkedAt)))
+            }
+            if plan.skipped.unreadable > 0 { parts.append(CleanUpText.unreadableLine(plan.skipped.unreadable)) }
+            if plan.skipped.stillProcessing > 0 {
+                parts.append(CleanUpText.stillProcessingLine(plan.skipped.stillProcessing))
+            }
+        }
+        return parts.joined(separator: " ")
+    }
+
+    /// From this many files checked, the header says how many and when (design §6 "Many results").
+    public static let manyFiles = 1_000
+
+    /// Warning banners for a folder that could not be listed while the other was.
+    public var banners: [String] {
+        guard let plan, body == .list else { return [] }
+        var banners: [String] = []
+        for (state, name) in [(plan.watched, watchedName), (plan.organized, sameFolder ? nil : organizedName)] {
+            guard let name else { continue }
+            if state == .missing { banners.append(CleanUpText.missingBanner(name)) }
+            if state == .unreadable { banners.append(CleanUpText.unreadableBanner(name)) }
+        }
+        return banners
+    }
+
+    /// "Looking through Desktop and Screenshots…".
+    public var checkingTitle: String {
+        CleanUpText.lookingThrough([watchedName, sameFolder ? nil : organizedName].compactMap { $0 })
+    }
+
+    /// Duplicates header line 2, nil when there are none (design §6: the line and the Select buttons are hidden).
+    public var duplicatesSummary: String? {
+        guard let plan, !plan.duplicateGroups.isEmpty else { return nil }
+        let extras = plan.duplicateGroups.reduce(0) { $0 + $1.copies.count - 1 }
+        let bytes = plan.duplicateGroups.reduce(Int64(0)) { $0 + Int64($1.copies.count - 1) * $1.size }
+        return CleanUpText.duplicatesSummary(extraCopies: extras, groups: plan.duplicateGroups.count, bytes: bytes)
+    }
+
+    /// The groups to show, with Show Only Ticked applied: a group shows when one of its extras is ticked (or was
+    /// just unticked), with its title and Keep row, so the user sees what stays.
+    public var groups: [GroupRow] {
+        guard let plan else { return [] }
+        return plan.duplicateGroups.compactMap { group in
+            let keep = keepByGroup[group.id] ?? group.defaultKeep.path
+            let ordered = group.copies.filter { $0.path == keep } + group.copies.filter { $0.path != keep }
+            let visible = ordered.filter { copy in
+                !showOnlyTicked || copy.path == keep || ticked.contains(copy.path) || lingering.contains(copy.path)
+            }
+            guard visible.count > 1 else { return nil }
+            let title = group.copies.first(where: \.isDone)?.title
+                ?? (group.defaultKeep.url.deletingPathExtension().lastPathComponent)
+            let reason = chosenKeeps.contains(group.id) ? .chosen
+                : (keep == group.defaultKeep.path ? group.keepReason : .chosen)
+            let doneTicked = group.copies.contains { $0.isDone && ticked.contains($0.path) }
+            return GroupRow(id: group.id, title: title, thumbnailPath: keep,
+                            copiesText: CleanUpText.groupCopies(group.copies.count, size: group.size),
+                            accessibilityLabel: CleanUpText.groupLabel(title: title, copies: group.copies.count,
+                                                                       size: group.size),
+                            copies: visible.map { row($0, isKeep: $0.path == keep, keepReason: reason,
+                                                      doneTicked: doneTicked) })
+        }
+    }
+
+    /// File rows in display order (↑/↓ walk these; headers and group titles are skipped).
+    public var visibleRowPaths: [String] { groups.flatMap { $0.copies.map(\.path) } }
+
+    public var tickedCount: Int { ticked.count }
+    public var tickedBytes: Int64 { ticked.reduce(Int64(0)) { $0 + (candidates[$1]?.candidate.size ?? 0) } }
+
+    /// Footer: "12 ticked, 34.2 MB" / "Nothing ticked".
+    public var footerText: String { CleanUpText.ticked(tickedCount, bytes: tickedBytes) }
+
+    /// The footer stack: up to three of the most recently ticked files, the newest last (on top).
+    public var stackPaths: [String] { Array(tickOrder.suffix(3)) }
+
+    /// "Showing the 12 ticked screenshots." while Show Only Ticked is on.
+    public var showingTickedLine: String? { showOnlyTicked ? CleanUpText.showingTicked(tickedCount) : nil }
+
+    /// The footer's Show Only Ticked / Show All button shows while something is ticked or the filter is on.
+    public var showsTickedToggle: Bool { tickedCount > 0 || showOnlyTicked }
+
+    /// Move to Trash… stays disabled until ticket 07 wires the run.
+    public var canMoveToTrash: Bool { false }
+
+    public func canSelectAll(_ section: CleanUpSection) -> Bool {
+        tickable(in: section).contains { !ticked.contains($0) }
+    }
+
+    public func canSelectNone(_ section: CleanUpSection) -> Bool {
+        tickable(in: section).contains { ticked.contains($0) }
+    }
+
+    /// The section of the selected row (⌘A, ⇧⌘A); nil when nothing is selected.
+    public var selectedSection: CleanUpSection? { selection.flatMap { candidates[$0] != nil ? .duplicates : nil } }
+
+    public func isTicked(_ path: String) -> Bool { ticked.contains(path) }
+
+    /// The copy listed at `path`, nil when it isn't listed.
+    public func candidate(_ path: String) -> CleanUpCandidate? { candidates[path]?.candidate }
+
+    // MARK: Actions
+
+    /// Space, or a click on the checkbox.
+    @discardableResult
+    public mutating func toggleTick(_ path: String) -> TickOutcome {
+        guard let (group, copy) = candidates[path].map({ ($0.group, $0.candidate) }) else { return .notListed }
+        if keepByGroup[group] == path { return .isKeep }
+        switch copy.rowState {
+        case .stillBeingNamed: return .stillBeingNamed
+        case .restoredByUndo: return .restoredByUndo
+        case .rowless, .indexed: break
+        }
+        if ticked.contains(path) {
+            untick(path)
+            if showOnlyTicked { lingering.insert(path) }
+            return .unticked
+        }
+        tick(path)
+        lingering.remove(path)
+        return .ticked
+    }
+
+    /// The VoiceOver line for a tick outcome (design §11).
+    public func announcement(for outcome: TickOutcome) -> String? {
+        switch outcome {
+        case .ticked, .unticked:
+            return CleanUpText.tickAnnouncement(isTicked: outcome == .ticked, count: tickedCount, bytes: tickedBytes)
+        case .isKeep: return CleanUpText.spaceOnKeep
+        case .stillBeingNamed: return CleanUpText.spaceOnStillBeingNamed
+        case .restoredByUndo: return CleanUpText.spaceOnRestored
+        case .notListed: return nil
+        }
+    }
+
+    /// Keep This Copy (⌘K, the row's button, the context menu): swaps the states of the new and the old Keep.
+    @discardableResult
+    public mutating func keep(_ path: String) -> KeepOutcome {
+        guard let group = candidates[path]?.group, let previous = keepByGroup[group] else { return .notListed }
+        guard previous != path else { return .alreadyKept }
+        let newWasTicked = ticked.contains(path)
+        untick(path)
+        keepByGroup[group] = path
+        chosenKeeps.insert(group)
+        let previousCanTick = candidates[previous]?.candidate.canBeTicked ?? false
+        if newWasTicked, previousCanTick { tick(previous) } else { untick(previous) }
+        return .kept(previous: previous, previousTicked: ticked.contains(previous))
+    }
+
+    /// "Keeping the copy in Desktop. The copy in Screenshots, Receipts is ticked."
+    public func announcement(for outcome: KeepOutcome, kept path: String) -> String? {
+        guard case .kept(let previous, let previousTicked) = outcome, let kept = candidates[path]?.candidate,
+              let old = candidates[previous]?.candidate else { return nil }
+        return CleanUpText.keepAnnouncement(kept: spokenFolder(kept), previous: spokenFolder(old),
+                                            previousTicked: previousTicked)
+    }
+
+    /// Select All: ticks every extra copy in `section` that may be ticked. Keep is untouched.
+    public mutating func selectAll(_ section: CleanUpSection) {
+        for path in tickable(in: section) where !ticked.contains(path) { tick(path) }
+        lingering = []
+    }
+
+    /// Select None: unticks every copy in `section`.
+    public mutating func selectNone(_ section: CleanUpSection) {
+        for path in tickable(in: section) where ticked.contains(path) {
+            untick(path)
+            if showOnlyTicked { lingering.insert(path) }
+        }
+    }
+
+    /// Show Only Ticked / Show All (⌘T).
+    public mutating func toggleShowOnlyTicked() {
+        showOnlyTicked.toggle()
+        lingering = []
+    }
+
+    /// Rows unticked while Show Only Ticked is on leave the list (the app calls this 0.5 s later).
+    public mutating func dropLingering() {
+        lingering = []
+        if let selection, !visibleRowPaths.contains(selection) { self.selection = nil }
+    }
+
+    /// A click on a row, or nil to clear.
+    public mutating func select(_ path: String?) {
+        selection = path.flatMap { visibleRowPaths.contains($0) ? $0 : nil }
+    }
+
+    /// ↑ (−1) / ↓ (+1) through the visible file rows; from no selection, ↓ selects the first and ↑ the last.
+    public mutating func moveSelection(by delta: Int) {
+        let rows = visibleRowPaths
+        guard !rows.isEmpty else { return }
+        guard let selection, let index = rows.firstIndex(of: selection) else {
+            self.selection = delta >= 0 ? rows.first : rows.last
+            return
+        }
+        self.selection = rows[min(max(index + delta, 0), rows.count - 1)]
+    }
+
+    // MARK: Private
+
+    private mutating func clearList() {
+        keepByGroup = [:]
+        chosenKeeps = []
+        ticked = []
+        tickOrder = []
+        lingering = []
+        candidates = [:]
+        selection = nil
+    }
+
+    private mutating func tick(_ path: String) {
+        guard ticked.insert(path).inserted else { return }
+        tickOrder.append(path)
+    }
+
+    private mutating func untick(_ path: String) {
+        guard ticked.remove(path) != nil else { return }
+        tickOrder.removeAll { $0 == path }
+    }
+
+    private func tickable(in section: CleanUpSection) -> [String] {
+        guard let plan else { return [] }
+        switch section {
+        case .duplicates:
+            return plan.duplicateGroups.flatMap { group in
+                group.copies.filter { $0.canBeTicked && $0.path != keepByGroup[group.id] }.map(\.path)
+            }
+        }
+    }
+
+    private func folderNames(_ plan: CleanUpPlan, _ state: CleanUpPlan.FolderState) -> [String] {
+        var names: [String] = []
+        if plan.watched == state, let watchedName { names.append(watchedName) }
+        if plan.organized == state, !sameFolder, let organizedName { names.append(organizedName) }
+        return names
+    }
+
+    private func row(_ copy: CleanUpCandidate, isKeep: Bool, keepReason: CleanUpKeepReason,
+                     doneTicked: Bool) -> CopyRow {
+        let note: Note?
+        switch copy.rowState {
+        case .rowless: note = isKeep && doneTicked ? .searchWillShow : .notInSearch
+        case .indexed: note = nil
+        case .restoredByUndo: note = isKeep ? nil : .restoredWithUndo
+        case .stillBeingNamed: note = .stillBeingNamed
+        }
+        let isTicked = ticked.contains(copy.path)
+        let date = format.date(copy.capturedAt)
+        var label = [copy.url.lastPathComponent, "in \(spokenFolder(copy))", date,
+                     isKeep ? "kept" : (isTicked ? "ticked" : "not ticked")]
+        if let note { label.append(note.text.lowercased()) }
+        return CopyRow(path: copy.path, name: copy.url.lastPathComponent, folder: folder(copy),
+                       folderHelp: copy.url.deletingLastPathComponent().path, date: date, isKeep: isKeep,
+                       keepHelp: isKeep ? CleanUpText.keepHelp(keepReason) : nil, isTicked: isTicked,
+                       canTick: !isKeep && copy.canBeTicked, note: note, isSelected: selection == copy.path,
+                       accessibilityLabel: label.joined(separator: ", "))
+    }
+
+    private func folderComponents(_ copy: CleanUpCandidate) -> [String] {
+        switch copy.location {
+        case .watched: return [watchedName ?? "Watched folder"]
+        case .organized(let subfolder): return [organizedName ?? "Organized folder"] + subfolder
+        }
+    }
+
+    /// "Screenshots › Receipts".
+    private func folder(_ copy: CleanUpCandidate) -> String { folderComponents(copy).joined(separator: " › ") }
+
+    /// "Screenshots, Receipts" (VoiceOver).
+    private func spokenFolder(_ copy: CleanUpCandidate) -> String { folderComponents(copy).joined(separator: ", ") }
+
+    private static func memoryKey(_ copy: CleanUpCandidate) -> String { copy.path + "\n" + copy.fingerprint }
+}

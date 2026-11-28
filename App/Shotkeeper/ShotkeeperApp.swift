@@ -146,6 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .pause: coordinator.pause(minutes: 10)
         case .resume: coordinator.resume()
         case .processExisting: Task { _ = await coordinator.capture.processExistingScreenshots() }
+        case .cleanUp: showCleanUp()
         case .stopSorting: coordinator.fileActions.sorting.stop()
         case .readExistingText: confirmReadExistingText()
         case .stopReadingText: Task { await coordinator.existingText.stop() }
@@ -177,6 +178,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         Task { await coordinator.existingText.start() }
+    }
+
+    /// "Clean Up…" (clean-up design §4): opens the window, or brings it to the front (`WindowPresenter.showCleanUp`).
+    func showCleanUp() {
+        let actions = CleanUpWindowActions(
+            openSettings: { [weak self] in self?.showSettings(tab: .general) },
+            processExisting: { [coordinator] in Task { _ = await coordinator.capture.processExistingScreenshots() } },
+            close: { [weak windows] in windows?.close(id: CleanUpView.windowID) })
+        windows.showCleanUp(check: coordinator.fileActions.cleanUp, actions: actions)
     }
 
     /// - Parameter tab: switch to this tab, also when the window is already open.
