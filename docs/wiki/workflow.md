@@ -938,3 +938,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   release run started. PR 56 (midnight test fix) merged after the tag.
 - 2026-11-29: PR 57 (artifact flake fix) merged into main at `80129b4`. Integration branches (`t3/cleanup`) pick it
   up at their next merge from main. Count clean macos-app runs from here (target: 39).
+- 2026-11-29: PR 55's macos-app hit the artifact flake again: `t3/cleanup` doesn't have PR 57 yet. I re-ran it, and
+  started an agent to merge main into `t3/cleanup`. That brings in wave 3, the docs, PR 56 and PR 57, and closes wave 3
+  story 19 with a test that trashed rows never reach Find Screenshots.
