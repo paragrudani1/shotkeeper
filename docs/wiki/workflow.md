@@ -417,3 +417,10 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   `reanalyze`. Analyze Again moves to the new type's folder (mutation-checked). The sanitiser drops Cf except
   ZWNJ/ZWJ and trims dashes at both ends ("../../etc" → "etc"). Known limits recorded in the wiki: a ZWJ inside a word
   can still make a look-alike name; subdivision flags lose their tags. 597 Linux tests pass.
+- 2026-11-28: Parag: **"use my mac agent for the text measurement too."** The Mac agent runs it in two parts.
+  Part A measures accuracy on ~20 synthetic screenshots rendered on the Mac with known strings. Part B measures
+  speed and memory on Parag's 20 newest real screenshots, through symlinks, timing and memory only. **Privacy
+  choice (chief of staff):** the agent must never open or view Parag's real screenshots or read text recognized from
+  them, because anything an agent reads leaves the Mac through the model API. That is why accuracy uses synthetic
+  images, not Parag's own as ticket 05 first planned. Results come back in the agent's message; the chief of staff
+  writes them into `docs/research/vision-ocr-settings.md`.
