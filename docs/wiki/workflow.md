@@ -470,3 +470,10 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   slow-first-read test (`aa0901b`), and CI is green. It had never been reviewed, so a review started before merge.
 - 2026-11-28: Probe app removed from Parag's Mac (bundle id checked before deletion; `lsregister -u`; no process left).
   Branch `t3/probe-shortcuts` is kept as prior art until wave 3 lands, then deleted. Wave 3 tickets started.
+- 2026-11-28: **Wave 3 tickets** (6, `docs/specs/shortcuts-spotlight-2026-11/tickets/`): 01 action copy and
+  identifiers (Parag approves the copy), 02 `FindScreenshotsRequest` in core, 03 the Find Screenshots action, 04
+  Search in Shotkeeper plus the Siri phrase, 05 README/Spotlight wording (blocked on the overnight check), 06
+  integration and the real-Mac pass. Integration branch **`t3/wave3` cut from `t3/wave2`** (`b413b1b`).
+  **Parag's decisions:** the Find action returns **plain files** (`[IntentFile]`), not `FileEntity`; the remaining
+  probe checks (returned file stays in place, the open action brings the panel forward) happen **during the feature
+  work**: Parag builds a test shortcut once and the Mac agent runs it.
