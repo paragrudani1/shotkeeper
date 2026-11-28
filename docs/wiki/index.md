@@ -19,10 +19,16 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
   index migration (3) for the text columns, FTS rebuild and filter indexes, a deviation from the spec's two;
   `ftsColumns` and weights; the conditional text write. Ticket 02's date filter: core `DateFilter`, picker state in
   core, Esc order, newest-taken order with a date, no-match buttons, the `screenshots_taken_at` query plan, one clock
-  and calendar for index and panel, real-Mac checks (2026-11-28). Ticket 06's Copy Text: the badge on the image
-  (a departure from a button), ⇧⌘C, the late-copy rule, the panel refreshing on index changes, the interim
-  never-read behaviour until 07 (2026-11-28). Tickets 07 and 08: read on demand, "Read Text in Existing
-  Screenshots…", column `text_status_before_run` (migration 3 amended before release), Stop and Copy Text (2026-11-28).
+  and calendar for index and panel. Ticket 03's source filter: the `SourceKey` normalization rule (fold case,
+  diacritics and width, drop `www.` and a lone top-level domain, no alias table). Ticket 04's text runner and its
+  privacy rule: recognized text never leaves the Mac (never in a prompt, tags, logs or CLI output). Ticket 06's Copy
+  Text: the badge on the image (a departure from a button), ⇧⌘C, the late-copy rule, the panel refreshing on index
+  changes. Tickets 07 and 08: read on demand, "Read Text in Existing Screenshots…", column `text_status_before_run`
+  (migration 3 amended before release), Stop and Copy Text (2026-11-28).
+- [mac-checklist-wave1](mac-checklist-wave1.md): the consolidated real-Mac checklist for wave 1 (tickets 02–08), each
+  item marked agent-checkable or needing Parag (2026-11-28).
+- 2026-11-28: story 50 of the wave 1 spec ("as a user on macOS 14") is superseded by decision D1 (minimum macOS 15);
+  see [architecture](architecture.md).
 - [subfolders-and-retitle](subfolders-and-retitle.md): wave 2 (subfolders, Edit name, Analyze Again): consent
   generalized as `UserUploadAuthorization`, CODING_STANDARDS #2 reworded; index migration 4 `title_source` with the
   note backfill, `rename(_:to:asSuggestedTitle:)` (2026-11-28).

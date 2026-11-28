@@ -31,6 +31,12 @@ public struct CalendarDay: Hashable, Comparable, Sendable {
         return CalendarDay(calendar.date(byAdding: .day, value: count, to: noon) ?? noon, calendar: calendar)
     }
 
+    /// The first instant of the local day after `now`'s, in `calendar`: when "today" next changes. The open search
+    /// panel searches again then (spec story 5), so a date filter never keeps showing yesterday as "today".
+    public static func nextDayStart(after now: Date, calendar: Calendar) -> Date {
+        CalendarDay(now, calendar: calendar).adding(days: 1, calendar: calendar).start(in: calendar)
+    }
+
     public static func < (lhs: CalendarDay, rhs: CalendarDay) -> Bool {
         (lhs.year, lhs.month, lhs.day) < (rhs.year, rhs.month, rhs.day)
     }

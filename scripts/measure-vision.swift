@@ -262,7 +262,9 @@ func measure(_ combination: Combination, images: [Image], expected: [Expected]) 
                 foundByLine[item.line] = isFound(item, in: lines)
             }
         } catch {
-            errors.append("\(image.name): \(error.localizedDescription)")
+            // Domain and code only: a localized description could quote file content (privacy header above).
+            let nsError = error as NSError
+            errors.append("\(image.name): \(nsError.domain) \(nsError.code)")
         }
     }
     let peak = sampler.stop()

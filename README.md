@@ -27,12 +27,25 @@ Status: version 0.1.0, early. Read [Known limits](#known-limits) before relying 
   comment. Both are written as extended attributes. You can turn this off with "Write Finder tags and comment".
 - **Search window.** Press **⌥⌘S** from anywhere, or use the menu's Search… item. It opens a floating, Spotlight-style
   panel backed by a SQLite FTS5 index of the title, description, tags, visible text (`key_text`, up to 500
-  characters), source app or site, and content type. With an empty query it shows your recent screenshots. Keys:
+  characters), source app or site, content type, and the text Shotkeeper read in the image. With an empty query it
+  shows your recent screenshots. Keys:
   - ↑ / ↓ select a result
   - Return opens it
   - ⌘C copies the image and its file URL
+  - ⇧⌘C copies the text in the screenshot (Copy Text)
   - ⌘R reveals it in Finder
-  - Esc closes the panel
+  - ⌘D opens the date filter, ⌘S the source filter
+  - Esc closes an open filter list, then clears the search and filters, then closes the panel
+- **Date and source filters.** The **Date** and **Source** pills at the end of the type chips narrow the results to
+  the day a screenshot was taken (Today, Yesterday, Last 7 days, Last 30 days, or a custom range) and to the app or
+  site it came from. Type in the source list to narrow it. ⌫ in an open list clears that filter, and **Clear
+  filters** resets type, date and source but keeps your words.
+- **Reads the text in screenshots, on your Mac.** After a new screenshot is analyzed, Shotkeeper reads the text in
+  it with Apple's on-device Vision text recognition, so the words become searchable. **Copy Text** (⇧⌘C, or the
+  badge on the preview image) puts that text on the clipboard as plain text. A screenshot whose text has not been
+  read yet is read when you ask for its text; "Read text again" retries one that could not be read.
+- **Read Text in Existing Screenshots…** (menu item) reads the text in screenshots that were indexed before, newest
+  first, on this Mac. The menu shows "Reading text: N left", and **Stop Reading Text** stops it.
 - **Undo.** Every rename or move is written to an undo log (`undo.jsonl`). The menu item **Undo Last Rename** reverses
   the most recent one and updates the index to match.
 - **Process Existing Screenshots** (menu item) queues screenshots that are already in the watched folder but are not
@@ -47,7 +60,8 @@ Status: version 0.1.0, early. Read [Known limits](#known-limits) before relying 
 - Other settings: requests per minute (default 30), longest image side sent to the model (default 1280 px), launch at
   login, and how long the local model server may sit idle before it stops (default 10 minutes).
 
-App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, `index.sqlite` and `undo.jsonl`.
+App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, `index.sqlite`, `undo.jsonl` and
+`read-existing-text.json` (the progress of a "Read Text in Existing Screenshots…" run).
 
 ## Privacy
 
@@ -74,6 +88,9 @@ App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, 
   Screenshots never leave the Mac. The internet is used only for the one-time install and model download.
 - **Custom endpoint:** screenshots go to the URL you enter. If that server is on another machine, they leave your Mac.
 - Screenshots that are excluded, or taken during a 10-minute pause, are not written to the index.
+- **Recognized text never leaves the Mac.** The text in your screenshots is read by Apple Vision on the Mac, with
+  every backend. It is stored only in `index.sqlite` and reaches the clipboard only when you use Copy Text. It is
+  never sent to a model, written into Finder tags or comments, or logged.
 
 **Which backend to use** (the setup window recommends one based on your Mac's memory, following the rules in
 `BackendRecommender`):
