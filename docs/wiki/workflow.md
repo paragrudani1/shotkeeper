@@ -667,3 +667,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   title in two index writes, so a refresh in between can lose the selection and the "no longer matches" line. Decision
   (chief of staff): fix it in ticket 08, which changes rename anyway, by writing path and title in one statement.
   After PR 41 merged, PR 42 conflicted with `t3/wave2`; a merge agent started.
+- 2026-11-28: PR 43 review (high effort, head `c4f427f`): fix first. Blocker: `publish` piped the Sparkle private key
+  into a `generate_appcast` binary built by the secret-free `build` job, so a compromised build tool could steal the
+  key. Fix: publish fetches Sparkle 2.10.1 itself against a pinned SHA-256. Should-fix: require an exact 64-byte
+  ed25519 signature. Nits: sign by certificate SHA-1, refuse a re-run when a stale draft exists, comment on the
+  rehearsal's version pairing. Verified OK: secrets only in `env:`, actions pinned to checked SHAs, draft then publish,
+  monotonic builds (0.2.0→200, 0.10.0→1000), plist keys, README claims. A fix agent started.
