@@ -536,3 +536,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   real-time wait in wave 2's queue and index tests is now event-based (`waitUntilBlocked`, `waitForJobStates`, a
   signalling iterator), with 60 s loud backstops. 20 parallel runs of the queue tests and 5 of the full suite passed
   with 0 failures. The push CI runs on the two integration branches check `macos-app`.
+- 2026-11-28: PR #36 fix pushed (`921c980`): `cancelWaitingTextCopy(id:)`, called when a request throws or returns
+  false; mutation-checked. The ticket 08 Stop design is recorded in the feature wiki. It merges once `macos-app` is
+  green.
