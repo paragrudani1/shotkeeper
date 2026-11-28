@@ -729,3 +729,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   outcome with honest copy and an Undo through the run's record; `updatePath(id:from:to:)` as one conditional
   transaction; `enqueue` returns false when it ignores a job, and the tracker skips a finished job's late updates; the
   panel observes settings and readiness so ✦ refreshes. Waiting on CI.
+- 2026-11-28: PR 45 (ticket 08) merged into `t3/wave2` as `af25cf0` via merge-if-green at `dccce6b`. Ticket 09 (asks
+  first) started from `af25cf0`. A retro started on the ticket 08 session (app tests broken by a stale initializer call;
+  a hung Linux test).
