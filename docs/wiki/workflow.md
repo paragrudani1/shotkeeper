@@ -855,3 +855,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   sixth Keep tooltip, the "N files checked" line shown from 1,000 files, and ⌘⌫ beeping until 07. Riskiest unrun
   real-Mac check: the hidden ⌘ buttons against the app menu's Select All and Close. A high-effort review started.
   Ticket 04 waits for PR 50.
+- 2026-11-29: PR 54 review (high): fix first. Two blockers: closing the window (⌘W or the red button) doesn't stop the
+  detached walk, and hard links are listed as duplicates because de-duplication is by path, not inode. Should-fixes:
+  an autorelease pool per hashed file, fingerprint before digest, skip `isHiddenKey` folders (`~/Library` can trigger
+  privacy prompts), and an app test for key routing against the main menu now rather than at ticket 10. A fix agent
+  started.
