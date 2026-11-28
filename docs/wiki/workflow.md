@@ -752,4 +752,4 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   it; the "is off" line is unreachable because readiness reports `.notConfigured` first. A fix agent started.
 - 2026-11-28: The merge agent merged main into `t3/wave3` (`d79d861`; parents `a1d7dfd` and `f3a645b`). Conflicts were
   in `scripts/lint.sh` (both rule sets kept; the self-test expects 40), `docs/wiki/index.md` and one change-feed test.
-  Four bare test loops moved to `collectOrFail`. 738 Linux tests passed. CI run 46185971303 is pending.
+  Four bare test loops moved to `collectOrFail`. 738 Linux tests passed. CI run 46185971303 passed on both jobs.
