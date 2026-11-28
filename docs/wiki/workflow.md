@@ -884,3 +884,13 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   `SearchDateFilterAppTests.testAnOpenPanelSearchesAgainAtLocalMidnight` (expected 23:00:01, got 22:59:30, at about
   23:15 UTC). That looks clock-dependent. I re-ran it again and started a fix agent (PR into main) to make it
   deterministic, or to fix the app if the midnight re-search is really wrong.
+- 2026-11-29: The PR 54 fix agent pushed `0734d0c` (904 Linux tests) after merging `t3/cleanup`. Changes:
+  - Every close path stops the check, with an app test.
+  - Hard links are de-duplicated by volume and file number, keeping the indexed path.
+  - Darwin gets an autorelease pool per chunk.
+  - The fingerprint is taken before the digest.
+  - `isHiddenKey` folders are skipped.
+  - `CleanUpKeyRoutingTests` runs in a real `NSWindow` with the main menu.
+  - The type-checker timeout in `CleanUpSnapshots` is fixed.
+
+  It started no CI while the branch conflicted. Waiting on CI.
