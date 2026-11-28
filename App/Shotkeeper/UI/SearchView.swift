@@ -6,13 +6,13 @@ import SwiftUI
 struct SearchViewActions {
     var open: (URL) -> Void
     var copy: (URL) -> Void
-    /// The Copy Text badge (the same as ⇧⌘C).
-    var copyText: () -> Void
+    /// A click on the Copy Text badge: ⇧⌘C, or "Read text again" on a failed row.
+    var clickCopyTextBadge: () -> Void
     var reveal: (URL) -> Void
     var quickLook: () -> Void
     var processExisting: () -> Void
 
-    @MainActor static let none = SearchViewActions(open: { _ in }, copy: { _ in }, copyText: {}, reveal: { _ in },
+    @MainActor static let none = SearchViewActions(open: { _ in }, copy: { _ in }, clickCopyTextBadge: {}, reveal: { _ in },
                                                    quickLook: {}, processExisting: {})
 }
 
@@ -378,7 +378,7 @@ struct SearchPreview: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     PreviewImageView(path: item.path, title: item.title, pill: model.pill,
-                                     badge: model.state.copyTextBadge, onCopyText: actions.copyText,
+                                     badge: model.state.copyTextBadge, onCopyText: actions.clickCopyTextBadge,
                                      onDoubleClick: { actions.open(url) })
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.title)
@@ -472,7 +472,7 @@ struct PreviewImageView: View {
     let path: String
     let title: String
     let pill: SearchPill?
-    /// nil hides the badge (no text, never read, no selection).
+    /// nil hides the badge (no text, no selection).
     var badge: CopyTextBadge?
     var onCopyText: () -> Void = {}
     var onDoubleClick: () -> Void = {}

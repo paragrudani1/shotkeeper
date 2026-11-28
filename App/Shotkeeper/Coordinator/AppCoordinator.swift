@@ -261,6 +261,13 @@ final class AppCoordinator {
         Task { await localRuntime.stop() }
     }
 
+    /// Copy Text on a never-read row, or "Read text again" (wave 1 ticket 07): reads row `id` now, ahead of the queue
+    /// (`TextRecognitionRunner.readNow`). False when the index never opened or the row can't be queued.
+    func readTextNow(id: Int64) async throws -> Bool {
+        guard let textRunner else { return false }
+        return try await textRunner.readNow(id: id)
+    }
+
     // MARK: Settings
 
     /// Persists `new` and applies whatever changed.

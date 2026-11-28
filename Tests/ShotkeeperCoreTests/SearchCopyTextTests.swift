@@ -60,7 +60,7 @@ final class SearchCopyTextTests: XCTestCase {
         XCTAssertEqual(state.copyTextOutcome, .copy("error: no such module 'Vision'\nline 2"))
     }
 
-    /// A row indexed before migration 3 is read first (spec story 36). Ticket 07 performs it; until then the app beeps.
+    /// A row indexed before migration 3 is read first (spec story 36); the app asks the runner to read it now.
     func testANeverReadRowIsReadFirst() throws {
         try save("Old screenshot", minutes: -1, status: nil)
         let state = try window(selecting: "Old screenshot")
@@ -200,6 +200,113 @@ final class SearchCopyTextTests: XCTestCase {
         XCTAssertEqual(broken.resolveWaitingTextCopy(pasteboardChangeCount: 41), .perform(.failed(fileMissing: true)))
     }
 
+    // MARK: Ticket 07: a never-read row is read on request; "Read text again"
+
+    /// The runner's request mark (`TextRecognitionRunner.readNow` → `ScreenshotIndex.requestText`) for the row titled
+    /// `name`, then the panel's refresh on its `.updated` change.
+    private func requestRead(_ name: String, in state: inout SearchWindowState) throws {
+        let row = try XCTUnwrap(index.search(ScreenshotQuery(), limit: 100).rows.first { $0.title == name })
+        XCTAssertTrue(try index.requestText(id: row.id))
+        XCTAssertTrue(state.apply(try index.search(state.query), for: state.query))
+    }
+
+    /// ⇧⌘C on a never-read row waits like a `pending` one (late-copy rule), from the key press: a refresh before the
+    /// runner's mark shows the row still never read, and the request keeps waiting through it.
+    func testCopyTextOnANeverReadRowWaitsForTheReadThenCopies() throws {
+        try save("Old screenshot", minutes: -1, status: nil)
+        var state = try window(selecting: "Old screenshot")
+        let id = try XCTUnwrap(state.selected).id
+        XCTAssertEqual(state.requestCopyText(pasteboardChangeCount: 41), .readFirst(id: id))
+        XCTAssertEqual(state.waitingTextCopy, WaitingTextCopy(id: id, pasteboardChangeCount: 41))
+        XCTAssertTrue(state.apply(try index.search(state.query), for: state.query)) // a refresh before the mark
+        XCTAssertEqual(state.resolveWaitingTextCopy(pasteboardChangeCount: 41), .waiting)
+        try requestRead("Old screenshot", in: &state)
+        XCTAssertEqual(state.copyTextBadge, .reading)
+        XCTAssertEqual(state.resolveWaitingTextCopy(pasteboardChangeCount: 41), .waiting)
+        try read("Old screenshot", as: .text("Receipt 2024"), in: &state)
+        XCTAssertEqual(state.resolveWaitingTextCopy(pasteboardChangeCount: 41), .perform(.copy("Receipt 2024")))
+        XCTAssertEqual(state.copyTextBadge, .copyText)
+    }
+
+    func testCopyTextOnANeverReadRowFollowsTheLateCopyRule() throws {
+        try save("Old screenshot", minutes: -1, status: nil)
+        try save("Older", minutes: -2, status: .done, text: "older text")
+        var copiedElsewhere = try window(selecting: "Old screenshot")
+        _ = copiedElsewhere.requestCopyText(pasteboardChangeCount: 41)
+        try requestRead("Old screenshot", in: &copiedElsewhere)
+        try read("Old screenshot", as: .text("Receipt 2024"), in: &copiedElsewhere)
+        XCTAssertEqual(copiedElsewhere.resolveWaitingTextCopy(pasteboardChangeCount: 42), .dropped)
+
+        try save("Old again", minutes: -0.5, status: nil)
+        var movedOn = try window(selecting: "Old again")
+        _ = movedOn.requestCopyText(pasteboardChangeCount: 41)
+        movedOn.moveSelection(by: 1)
+        XCTAssertNil(movedOn.waitingTextCopy, "switching rows during the wait drops the copy")
+    }
+
+    /// The read request threw or was not queued: the waiting copy is dropped, so a later read of the row (while the
+    /// panel still shows it) copies nothing after the user was told the text could not be read.
+    func testACancelledReadDropsTheWaitingCopy() throws {
+        try save("Old screenshot", minutes: -1, status: nil)
+        var state = try window(selecting: "Old screenshot")
+        let id = try XCTUnwrap(state.selected).id
+        XCTAssertEqual(state.requestCopyText(pasteboardChangeCount: 41), .readFirst(id: id))
+        state.cancelWaitingTextCopy(id: id)
+        XCTAssertNil(state.waitingTextCopy)
+        try requestRead("Old screenshot", in: &state) // a later pass reads the row anyway
+        try read("Old screenshot", as: .text("Receipt 2024"), in: &state)
+        XCTAssertNil(state.resolveWaitingTextCopy(pasteboardChangeCount: 41), "nothing waits: nothing is copied")
+    }
+
+    /// Cancelling another row's read keeps the copy that waits for this one.
+    func testCancellingAnotherRowsReadKeepsTheWaitingCopy() throws {
+        try save("Old screenshot", minutes: -1, status: nil)
+        var state = try window(selecting: "Old screenshot")
+        let id = try XCTUnwrap(state.selected).id
+        _ = state.requestCopyText(pasteboardChangeCount: 41)
+        state.cancelWaitingTextCopy(id: id + 1)
+        XCTAssertEqual(state.waitingTextCopy, WaitingTextCopy(id: id, pasteboardChangeCount: 41))
+    }
+
+    /// "Read text again" (the badge on a failed row) re-reads; it doesn't copy, then or after the read.
+    func testTheBadgeOnAFailedRowReadsAgainAndCopiesNothing() throws {
+        try save("Unreadable", minutes: -1, status: .failed, error: TextRecognitionRunner.fileMissingReason)
+        var state = try window(selecting: "Unreadable")
+        let id = try XCTUnwrap(state.selected).id
+        XCTAssertEqual(state.clickCopyTextBadge(pasteboardChangeCount: 41), .readAgain(id: id))
+        XCTAssertNil(state.waitingTextCopy)
+        try requestRead("Unreadable", in: &state)
+        XCTAssertEqual(state.copyTextBadge, .reading, "the badge switches to reading")
+        try read("Unreadable", as: .text("Boarding pass"), in: &state)
+        XCTAssertNil(state.resolveWaitingTextCopy(pasteboardChangeCount: 41), "nothing waits: nothing is copied")
+        XCTAssertEqual(state.copyTextBadge, .copyText)
+    }
+
+    /// ⇧⌘C on a failed row still only shows why; it doesn't re-read.
+    func testShiftCommandCOnAFailedRowOnlyShowsWhy() throws {
+        try save("Unreadable", minutes: -1, status: .failed, error: "could not read the text (com.apple.Vision 9)")
+        var state = try window(selecting: "Unreadable")
+        XCTAssertEqual(state.requestCopyText(pasteboardChangeCount: 41), .failed(fileMissing: false))
+        XCTAssertNil(state.waitingTextCopy)
+    }
+
+    /// Every other badge does what ⇧⌘C does.
+    func testTheOtherBadgesDoWhatShiftCommandCDoes() throws {
+        try save("Ready", minutes: -1, status: .done, text: "ready text")
+        try save("Reading", minutes: -2, status: .pending)
+        try save("Old", minutes: -3, status: nil)
+        var ready = try window(selecting: "Ready")
+        XCTAssertEqual(ready.clickCopyTextBadge(pasteboardChangeCount: 41), .copyText(.copy("ready text")))
+        var reading = try window(selecting: "Reading")
+        let readingID = try XCTUnwrap(reading.selected).id
+        XCTAssertEqual(reading.clickCopyTextBadge(pasteboardChangeCount: 41), .copyText(.wait(id: readingID)))
+        XCTAssertEqual(reading.waitingTextCopy, WaitingTextCopy(id: readingID, pasteboardChangeCount: 41))
+        var old = try window(selecting: "Old")
+        let oldID = try XCTUnwrap(old.selected).id
+        XCTAssertEqual(old.clickCopyTextBadge(pasteboardChangeCount: 41), .copyText(.readFirst(id: oldID)))
+        XCTAssertEqual(old.waitingTextCopy, WaitingTextCopy(id: oldID, pasteboardChangeCount: 41))
+    }
+
     /// A request that doesn't wait (a ready row) records nothing.
     func testARequestThatDoesNotWaitRecordsNothing() throws {
         try save("Ready", minutes: -1, status: .done, text: "ready text")
@@ -220,7 +327,8 @@ final class SearchCopyTextTests: XCTestCase {
         XCTAssertEqual(try window(selecting: "Reading").copyTextBadge, .reading)
         XCTAssertEqual(try window(selecting: "Unreadable").copyTextBadge, .readAgain)
         XCTAssertNil(try window(selecting: "Blank").copyTextBadge, "no text: hidden")
-        XCTAssertNil(try window(selecting: "Old").copyTextBadge, "never read: hidden until ticket 07 reads on demand")
+        XCTAssertEqual(try window(selecting: "Old").copyTextBadge, .copyText,
+                       "never read: the same as a ready one, the press just takes longer (design §5)")
         XCTAssertNil(SearchWindowState().copyTextBadge, "no selection")
     }
 

@@ -361,6 +361,36 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
+    /// Queues row `id` for reading on request (ticket 07: Copy Text on a never-read row, "Read text again"): sets
+    /// `textStatus` to `.pending` if the row is analysed (`done`) and was never read (NULL) or `failed`. A row already
+    /// `pending` is left as it is. Nothing else changes; `textError` is kept until the read writes over it. Returns
+    /// whether the row is `pending` now; publishes `.updated` only when it set it, so an open search shows "Reading
+    /// text…".
+    @discardableResult
+    public func requestText(id: Int64) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            try db.query("""
+                UPDATE screenshots SET text_status = ?
+                WHERE id = ? AND status = ? AND (text_status IS NULL OR text_status = ?) RETURNING path
+                """, [.text(TextStatus.pending.rawValue), .int(id), .text(ProcessingStatus.done.rawValue),
+                      .text(TextStatus.failed.rawValue)]) {
+                changes.append(IndexChange(.updated, id: id, path: $0.text(0) ?? ""))
+            }
+            publish(changes)
+            if !changes.isEmpty { return true }
+            var pending = false
+            try db.query("SELECT 1 FROM screenshots WHERE id = ? AND text_status = ?",
+                         [.int(id), .text(TextStatus.pending.rawValue)]) { _ in pending = true }
+            return pending
+        }
+    }
+
+    /// Row `id` while its `textStatus` is `.pending`; nil otherwise (read meanwhile, gone, or never queued).
+    public func pendingTextRow(id: Int64) throws -> IndexedScreenshot? {
+        try select("WHERE id = ? AND text_status = ?", [.int(id), .text(TextStatus.pending.rawValue)]).first
+    }
+
     /// The text runner's next row: the newest with `textStatus == .pending`, by `COALESCE(captured_at, processed_at)`
     /// (when it was taken, else when it was processed), then newest id. Nil when nothing waits.
     public func newestPendingTextRow() throws -> IndexedScreenshot? {
