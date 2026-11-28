@@ -620,3 +620,5 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
     Mac:** Parag should move the backup off it some time.
   - The admin bypass on the environment and the ruleset is left as GitHub's default. Parag is the only admin, and
     tightening it would cost them time.
+- 2026-11-28: **PR #39 merged into `t3/wave1-search`** (`b6f9f8a`). **PR #40 (wave 1 → main)** opened; it merges once
+  CI is green. After that, main goes into `t3/wave2`, `t3/wave3` and `t3/auto-update`.
