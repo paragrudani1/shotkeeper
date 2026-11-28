@@ -8,6 +8,8 @@ import ShotkeeperCore
 /// The coordinator is the wiring point; behaviour that grows with features lives in its parts:
 /// - `capture` (`FolderCapture`): the watched folder and Process Existing.
 /// - `fileActions` (`FileActions`): undo and rename of processed files; re-sort, Bin and re-analyse go there.
+/// - `textRunner` (core `TextRecognitionRunner` with `VisionTextRecognizer`): reads the text of analysed screenshots.
+/// - `existingText` (`ExistingTextReading`): "Read Text in Existing Screenshots…" and "Stop Reading Text".
 /// - Test Connection is in `ConnectionTest.swift`.
 /// New parts follow the same shape: their own file, a small host protocol the coordinator implements.
 ///
@@ -68,6 +70,9 @@ final class AppCoordinator {
     @ObservationIgnored private(set) var index: ScreenshotIndex?
     @ObservationIgnored private var undoLog: UndoLog?
     @ObservationIgnored private var processor: ScreenshotProcessor?
+    /// Reads the text of new screenshots on this Mac (Vision), one at a time; started with the services, stopped on
+    /// quit. `pending` rows wait in the index for the next launch.
+    @ObservationIgnored private var textRunner: TextRecognitionRunner?
     @ObservationIgnored private(set) var queue: ProcessingQueue?
     /// The analyzer and the settings it was built from, replaced together on every rebuild. The processor reads this
     /// pair once right before `analyze` and decides consent on it (`UploadConsent.decide`), so a rebuild while a job
@@ -86,6 +91,8 @@ final class AppCoordinator {
     let capture: FolderCapture
     /// Undo and rename of processed files.
     @ObservationIgnored let fileActions: FileActions
+    /// "Read Text in Existing Screenshots…" (observable: the menu reads its progress and count).
+    let existingText: ExistingTextReading
     /// Extra listeners for pipeline events (setup's "Try it now" step), keyed by the id `addEventObserver` returned.
     @ObservationIgnored private var eventObservers: [UUID: @MainActor (ScreenshotEvent) -> Void] = [:]
     /// Shows a toast (set by the app delegate; nil in unit tests unless a test sets it).
@@ -108,6 +115,7 @@ final class AppCoordinator {
                                                         settings: store.current))
         self.capture = FolderCapture()
         self.fileActions = FileActions()
+        self.existingText = ExistingTextReading()
 
         let phaseSink = LockedValue<(@MainActor @Sendable (RuntimePhase) -> Void)?>(nil)
         let bytesSink = LockedValue<(@MainActor @Sendable (Int64) -> Void)?>(nil)
@@ -119,6 +127,7 @@ final class AppCoordinator {
         bytesSink.value = { [weak self] bytes in self?.recordDownloadBytes(bytes) }
         capture.host = self
         fileActions.host = self
+        existingText.host = self
 
         openStorage()
         rebuildAnalyzer()
@@ -216,6 +225,8 @@ final class AppCoordinator {
                 index: index, undoLog: undoLog)
             self.processor = processor
             fileActions.processor = processor
+            textRunner = TextRecognitionRunner(index: index, recognizer: VisionTextRecognizer())
+            existingText.attach(index: index, stateFile: AppPaths.readExistingTextFile(in: supportDirectory))
         } catch {
             indexProblem = UserFacingError.problem(for: error)
             startupError = "Could not open the index: \(StatusText.describe(error))"
@@ -227,6 +238,14 @@ final class AppCoordinator {
         guard !servicesStarted else { return }
         servicesStarted = true
         Task { await localRuntime.cleanUpAfterPreviousRun() }
+        // Not gated on the backend or Pause: reading is local, and rows are only `pending` after an analysis or the
+        // user's "Read Text in Existing Screenshots…". A run of that left at quit resumes first, so it counts every read.
+        let textRunner = self.textRunner
+        let existingText = self.existingText
+        Task {
+            await existingText.resume()
+            await textRunner?.start()
+        }
         startWatchingIfReady()
     }
 
@@ -238,7 +257,15 @@ final class AppCoordinator {
 
     func stopServices() {
         capture.stop()
+        if let textRunner { Task { await textRunner.stop() } }
         Task { await localRuntime.stop() }
+    }
+
+    /// Copy Text on a never-read row, or "Read text again" (wave 1 ticket 07): reads row `id` now, ahead of the queue
+    /// (`TextRecognitionRunner.readNow`). False when the index never opened or the row can't be queued.
+    func readTextNow(id: Int64) async throws -> Bool {
+        guard let textRunner else { return false }
+        return try await textRunner.readNow(id: id)
     }
 
     // MARK: Settings
@@ -511,6 +538,7 @@ final class AppCoordinator {
         recentItems = RecentItems.make(from: (try? index.recentProcessed(limit: RecentItems.limit)) ?? [])
         indexedCount = (try? index.stats())?.done
         undoCandidate = processor?.lastUndoable()
+        existingText.refreshCount()
     }
 
     private func scheduleMessageExpiry() {
@@ -703,7 +731,7 @@ private struct CommittedCredentialStore: CredentialStore {
     func removeSecret(for key: CredentialKey) throws {}
 }
 
-extension AppCoordinator: FolderCaptureHost, FileActionsHost {
+extension AppCoordinator: FolderCaptureHost, FileActionsHost, ExistingTextReadingHost {
     func beginProcessExistingRun(_ files: [URL]) {
         toastBatcher.beginRun(files)
     }
