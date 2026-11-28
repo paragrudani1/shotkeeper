@@ -28,6 +28,18 @@ struct MenuViewState {
     var showsPauseResume = true
     /// "Process Existing Screenshots…" only once a backend is usable (it refuses before setup).
     var showsProcessExisting = true
+    /// "Read Text in Existing Screenshots…": only when some screenshot needs reading (design §5). Not tied to setup:
+    /// reading is local.
+    var showsReadExistingText = false
+    /// Rows left in a "Read Text in Existing Screenshots…" run; nil when none runs. While set, "Stop Reading Text"
+    /// replaces the item and the status line reads "Reading text: N left".
+    var readingTextLeft: Int?
+    /// Files left in a "Sort Existing Screenshots…" run; nil when none runs. While set, the status line reads
+    /// "Sorting into subfolders: N left" and "Stop Sorting" shows under Process Existing Screenshots… (design §4).
+    var sortingLeft: Int?
+    /// "Check for Updates…" is enabled (Sparkle's `canCheckForUpdates`): false until the updater started and while a
+    /// check or an install runs. The row is always shown, also before setup.
+    var canCheckForUpdates = false
 
     /// Selectable rows in display order (keyboard ↑/↓ walks these).
     var rows: [MenuRowID] {
@@ -38,7 +50,15 @@ struct MenuViewState {
         if canUndo { rows.append(.undo) }
         if showsPauseResume { rows.append(isPaused ? .resume : .pause) }
         if showsProcessExisting { rows.append(.processExisting) }
-        rows += [.search, .settings, .about, .quit]
+        if sortingLeft != nil { rows.append(.stopSorting) }
+        if readingTextLeft != nil {
+            rows.append(.stopReadingText)
+        } else if showsReadExistingText {
+            rows.append(.readExistingText)
+        }
+        rows += [.search, .settings, .about]
+        if canCheckForUpdates { rows.append(.checkForUpdates) }
+        rows.append(.quit)
         return rows
     }
 
@@ -54,10 +74,12 @@ struct MenuViewState {
         let isError: Bool = { if case .error = coordinator.queueStatus { return true } else { return false } }()
         return MenuViewState(
             status: MenuText.status(queue: coordinator.queueStatus,
-                                    watchedFolderName: coordinator.watchedFolder?.lastPathComponent,
+                                    watchedFolderName: coordinator.capture.watchedFolder?.lastPathComponent,
                                     indexedCount: coordinator.indexedCount, failure: coordinator.failureText,
                                     notWatchingReason: coordinator.notWatchingReason,
-                                    skippingForConsent: coordinator.isSkippingForConsent, now: now),
+                                    skippingForConsent: coordinator.isSkippingForConsent,
+                                    readingTextLeft: coordinator.existingText.progress?.left,
+                                    sortingLeft: coordinator.fileActions.sorting.progress?.left, now: now),
             message: coordinator.lastMessage,
             showsFixSettings: isError,
             // Also after consent while no backend is usable yet (step 3 skipped): setup is where that is fixed.
@@ -66,13 +88,19 @@ struct MenuViewState {
             download: download,
             recents: coordinator.recentItems,
             now: now,
-            undoTitle: MenuText.undoItem(for: coordinator.undoCandidate),
-            canUndo: coordinator.undoCandidate != nil,
+            undoTitle: MenuText.undoItem(action: coordinator.undoAction),
+            // Not while a sort runs: Undo would take back the files moved so far while the run goes on. The run's
+            // one Undo All comes after it (spec "one Undo All"; design §4 shows only Stop Sorting meanwhile).
+            canUndo: coordinator.undoAction != nil && coordinator.fileActions.sorting.progress == nil,
             isPaused: coordinator.isPaused,
             searchShortcut: coordinator.activeSearchShortcut?.display,
             version: version,
-            showsPauseResume: coordinator.isWatching || coordinator.isPaused,
-            showsProcessExisting: coordinator.readiness == .ready)
+            showsPauseResume: coordinator.capture.isWatching || coordinator.isPaused,
+            showsProcessExisting: coordinator.readiness == .ready,
+            showsReadExistingText: coordinator.existingText.countToRead > 0,
+            readingTextLeft: coordinator.existingText.progress?.left,
+            sortingLeft: coordinator.fileActions.sorting.progress?.left,
+            canCheckForUpdates: coordinator.updates.canCheckForUpdates)
     }
 
     static var appVersion: String {
@@ -81,7 +109,9 @@ struct MenuViewState {
 }
 
 enum MenuRowID: Hashable {
-    case fixSettings, finishSetup, recent(Int64), undo, pause, resume, processExisting, search, settings, about, quit
+    case fixSettings, finishSetup, recent(Int64), undo, pause, resume, processExisting, stopSorting, readExistingText
+    case stopReadingText
+    case search, settings, about, checkForUpdates, quit
 }
 
 /// What the rows do. `reveal` is true for ⌥-click / ⌥-Return on a recent row.
@@ -154,11 +184,18 @@ struct MenuContentView: View {
                 }
             }
             if state.showsProcessExisting { row(.processExisting, "Process Existing Screenshots…") }
+            if state.sortingLeft != nil { row(.stopSorting, SortText.stopItem) }
+            if state.readingTextLeft != nil {
+                row(.stopReadingText, MenuText.stopReadingTextItem)
+            } else if state.showsReadExistingText {
+                row(.readExistingText, MenuText.readExistingTextItem)
+            }
             MenuDivider()
             row(.search, "Search…", shortcut: state.searchShortcut)
             row(.settings, "Settings…", shortcut: "⌘,")
             MenuDivider()
             row(.about, "About Shotkeeper", shortcut: state.version)
+            row(.checkForUpdates, "Check for Updates…", enabled: state.canCheckForUpdates)
             row(.quit, "Quit Shotkeeper", shortcut: "⌘Q")
         }
         .padding(5)

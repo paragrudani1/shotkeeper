@@ -171,45 +171,39 @@ final class ServerPIDFileTests: XCTestCase {
     }
 }
 
-final class SearchKeyTests: XCTestCase {
-    func testPlainKeys() {
-        XCTAssertEqual(SearchKey.plain(keyCode: 126, modifiers: []), .up)
-        XCTAssertEqual(SearchKey.plain(keyCode: 125, modifiers: []), .down)
-        XCTAssertEqual(SearchKey.plain(keyCode: 36, modifiers: []), .open)
-        XCTAssertEqual(SearchKey.plain(keyCode: 76, modifiers: []), .open)
-        XCTAssertEqual(SearchKey.plain(keyCode: 53, modifiers: []), .close)
-        XCTAssertEqual(SearchKey.plain(keyCode: 49, modifiers: []), .space)
+/// The AppKit side of the search keys: event flags → core `SearchKeyMap` (the table is tested in core).
+final class SearchKeyTranslationTests: XCTestCase {
+    func testPlainKeysIgnoreFunctionAndKeypadFlags() {
+        XCTAssertEqual(SearchKeyMap.plain(keyCode: 126, flags: []), .up)
         // Arrow keys carry .function/.numericPad flags on real events; those must not block the match.
-        XCTAssertEqual(SearchKey.plain(keyCode: 126, modifiers: [.function, .numericPad]), .up)
-        XCTAssertNil(SearchKey.plain(keyCode: 8, modifiers: []), "plain c is typing")
-        XCTAssertNil(SearchKey.plain(keyCode: 126, modifiers: [.shift]), "⇧↑ extends the text selection")
-        XCTAssertNil(SearchKey.plain(keyCode: 49, modifiers: [.shift]), "⇧Space is typing")
-        XCTAssertNil(SearchKey.plain(keyCode: 8, modifiers: [.command]), "⌘ keys go through performKeyEquivalent")
+        XCTAssertEqual(SearchKeyMap.plain(keyCode: 126, flags: [.function, .numericPad]), .up)
+        XCTAssertEqual(SearchKeyMap.plain(keyCode: 76, flags: [.numericPad]), .open)
+        XCTAssertNil(SearchKeyMap.plain(keyCode: 126, flags: [.shift]), "⇧↑ extends the text selection")
+        XCTAssertNil(SearchKeyMap.plain(keyCode: 8, flags: [.command]), "⌘ keys go through performKeyEquivalent")
     }
 
     func testCommandKeys() {
-        XCTAssertEqual(SearchKey.command(keyCode: 8, modifiers: [.command], characters: "c"), .copyImage)
-        XCTAssertEqual(SearchKey.command(keyCode: 15, modifiers: [.command], characters: "r"), .reveal)
-        XCTAssertEqual(SearchKey.command(keyCode: 16, modifiers: [.command], characters: "y"), .quickLook)
-        XCTAssertEqual(SearchKey.command(keyCode: 18, modifiers: [.command], characters: "1"), .chip(.all))
-        XCTAssertEqual(SearchKey.command(keyCode: 26, modifiers: [.command], characters: "7"), .chip(.design))
-        XCTAssertNil(SearchKey.command(keyCode: 28, modifiers: [.command], characters: "8"))
-        XCTAssertNil(SearchKey.command(keyCode: 8, modifiers: [.command, .shift], characters: "c"))
-        XCTAssertNil(SearchKey.command(keyCode: 8, modifiers: [], characters: "c"))
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 8, flags: [.command], characters: "c"), .copyImage)
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 8, flags: [.command, .capsLock], characters: "C"), .copyImage)
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 8, flags: [.command], characters: "с"), .copyImage, "Russian layout")
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 8, flags: [.command, .shift], characters: "c"), .copyText, "⇧⌘C copies the text (wave 1 ticket 06)")
+        XCTAssertNil(SearchKeyMap.command(keyCode: 8, flags: [], characters: "c"))
     }
 
-    func testCommandKeysWorkOnOtherLayouts() {
-        // Russian: the C key types "с" (Cyrillic); the physical key decides.
-        XCTAssertEqual(SearchKey.command(keyCode: 8, modifiers: [.command], characters: "с"), .copyImage)
-        // AZERTY: the 1 key types "&" without Shift.
-        XCTAssertEqual(SearchKey.command(keyCode: 18, modifiers: [.command], characters: "&"), .chip(.all))
-        // Dvorak: the key labelled C is a different physical key; the typed letter decides.
-        XCTAssertEqual(SearchKey.command(keyCode: 34, modifiers: [.command], characters: "c"), .copyImage)
-        XCTAssertNil(SearchKey.command(keyCode: 8, modifiers: [.command], characters: "j"), "Dvorak J on the QWERTY C key")
+    func testEventsAreReadByKeyCodeFlagsAndCharacters() throws {
+        let commandR = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+                                                      windowNumber: 0, context: nil, characters: "r",
+                                                      charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15))
+        XCTAssertEqual(SearchKeyMap.command(commandR), .reveal)
+        XCTAssertNil(SearchKeyMap.plain(commandR))
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                    windowNumber: 0, context: nil, characters: "\u{1b}",
+                                                    charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        XCTAssertEqual(SearchKeyMap.plain(escape), .close)
     }
 }
 
-final class SearchCopyTests: XCTestCase {
+final class WorkspaceCopyTests: XCTestCase {
     @MainActor
     func testCopyWritesOneItemWithThePNGBytesAndTheFileURL() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("copy-\(UUID().uuidString)")
@@ -224,20 +218,31 @@ final class SearchCopyTests: XCTestCase {
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("shotkeeper-test-\(UUID().uuidString)"))
         defer { pasteboard.releaseGlobally() }
 
-        XCTAssertTrue(SearchActions.copyImage(file, to: pasteboard))
+        XCTAssertTrue(WorkspaceActions.copyImage(file, to: pasteboard))
         XCTAssertEqual(pasteboard.pasteboardItems?.count, 1)
         let item = try XCTUnwrap(pasteboard.pasteboardItems?.first)
         XCTAssertEqual(item.data(forType: .png), png, "the file's own bytes")
         XCTAssertEqual(item.string(forType: .fileURL), file.absoluteString)
-        XCTAssertFalse(SearchActions.copyImage(directory.appendingPathComponent("gone.png"), to: pasteboard))
+        XCTAssertFalse(WorkspaceActions.copyImage(directory.appendingPathComponent("gone.png"), to: pasteboard))
+    }
+
+    /// Copy Text: one item with only plain text, so TextEdit (rich mode) and Slack paste no styling.
+    @MainActor
+    func testCopyTextWritesOneItemWithOnlyAString() throws {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("shotkeeper-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        XCTAssertTrue(WorkspaceActions.copyText("Order #A-20417\nTotal $248.12", to: pasteboard))
+        XCTAssertEqual(pasteboard.pasteboardItems?.count, 1)
+        let item = try XCTUnwrap(pasteboard.pasteboardItems?.first)
+        XCTAssertEqual(item.types, [.string])
+        XCTAssertEqual(item.string(forType: .string), "Order #A-20417\nTotal $248.12", "line breaks kept")
     }
 }
 
 @MainActor
 final class SearchViewModelTests: XCTestCase {
     nonisolated private static func row(_ name: String, type: ContentType = .other) -> IndexedScreenshot {
-        IndexedScreenshot(path: "/tmp/\(name).png", originalFilename: name, contentHash: name, processedAt: Date(),
-                          title: name, contentType: type, status: .done)
+        ScreenshotRow.make(name, processedAt: Date(), type: type)
     }
 
     nonisolated private static func page(_ names: [String], total: Int? = nil) -> ScreenshotSearchResult {
@@ -246,7 +251,7 @@ final class SearchViewModelTests: XCTestCase {
 
     func testEmptyQueryShowsRecentAndSelectsTheFirstRow() async {
         let queries = LockedValue<[ScreenshotQuery]>([])
-        let model = SearchViewModel(debounce: .milliseconds(10)) { query, _ in
+        let model = SearchViewModel(debounce: .milliseconds(10)) { query, _, _, _ in
             queries.withValue { $0.append(query) }
             return Self.page(["a", "b"], total: 214)
         }
@@ -258,9 +263,31 @@ final class SearchViewModelTests: XCTestCase {
         XCTAssertEqual(model.state.footerText, "Recent · 214 screenshots")
     }
 
+    func testSearchResolvesDatesWithTheModelsClockAndCalendar() async {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Kolkata")!
+        let clock = LockedValue(Date(timeIntervalSince1970: 1_795_000_000))
+        let received = LockedValue<[(Date, Calendar)]>([])
+        let model = SearchViewModel(debounce: .zero, now: { clock.value },
+                                    time: TimeLabel(calendar: calendar, locale: Locale(identifier: "en_US"))) { _, _, at, zone in
+            received.withValue { $0.append((at, zone)) }
+            return Self.page([])
+        }
+        model.refresh()
+        await model.waitForPendingSearch()
+        clock.withValue { $0 += 86_400 }
+        model.setText("receipt")
+        await model.waitForPendingSearch()
+        XCTAssertEqual(received.value.map { $0.0 }, [Date(timeIntervalSince1970: 1_795_000_000),
+                                                 Date(timeIntervalSince1970: 1_795_086_400)],
+                       "each search reads the clock again")
+        XCTAssertEqual(received.value.map { $0.1.timeZone }, [calendar.timeZone, calendar.timeZone])
+        XCTAssertEqual(model.state.now, received.value.last?.0, "the date wording uses the same instant")
+    }
+
     func testTypingIsDebouncedToTheLastQuery() async {
         let queries = LockedValue<[String]>([])
-        let model = SearchViewModel(debounce: .milliseconds(200)) { query, _ in
+        let model = SearchViewModel(debounce: .milliseconds(200)) { query, _, _, _ in
             queries.withValue { $0.append(query.text) }
             return Self.page([])
         }
@@ -275,7 +302,7 @@ final class SearchViewModelTests: XCTestCase {
     func testChipTagEscapeAndBatchRunTheRightQueries() async {
         let queries = LockedValue<[ScreenshotQuery]>([])
         let limits = LockedValue<[Int]>([])
-        let model = SearchViewModel(debounce: .zero) { query, limit in
+        let model = SearchViewModel(debounce: .zero) { query, limit, _, _ in
             queries.withValue { $0.append(query) }
             limits.withValue { $0.append(limit) }
             return Self.page(["a"], total: 5)
@@ -302,7 +329,7 @@ final class SearchViewModelTests: XCTestCase {
     }
 
     func testIndexUnavailableShowsTheErrorStateNotTheEmptyState() async {
-        let model = SearchViewModel(debounce: .zero) { _, _ in
+        let model = SearchViewModel(debounce: .zero) { _, _, _, _ in
             throw IndexUnavailableError(problem: UserFacingProblem(message: "the index file is damaged"))
         }
         model.refresh()
@@ -314,7 +341,7 @@ final class SearchViewModelTests: XCTestCase {
     }
 
     func testPillsHideAgain() async throws {
-        let model = SearchViewModel(debounce: .zero) { _, _ in Self.page([]) }
+        let model = SearchViewModel(debounce: .zero) { _, _, _, _ in Self.page([]) }
         model.showCopied()
         XCTAssertEqual(model.pill, .copied)
         try await Task.sleep(for: .seconds(SearchWindowState.copiedPillDuration + 0.4))
@@ -327,7 +354,7 @@ final class SearchViewModelTests: XCTestCase {
 
     func testHidingABatchViewSearchesAgain() async {
         let queries = LockedValue<[ScreenshotQuery]>([])
-        let model = SearchViewModel(debounce: .zero) { query, _ in
+        let model = SearchViewModel(debounce: .zero) { query, _, _, _ in
             queries.withValue { $0.append(query) }
             return query.paths == nil ? Self.page(["recent"]) : Self.page(["batch"])
         }
@@ -346,7 +373,7 @@ final class SearchViewModelTests: XCTestCase {
         receipt.keyText = "Total 8.25"
         try index.save(receipt)
         try index.save(Self.row("diagram", type: .design))
-        let model = SearchViewModel(debounce: .zero) { try index.search($0, limit: $1) }
+        let model = SearchViewModel(debounce: .zero) { try index.search($0, limit: $1, now: $2, calendar: $3) }
         model.setText("coffee")
         await model.waitForPendingSearch()
         XCTAssertEqual(model.state.items.map(\.path), ["/tmp/receipt.png"])

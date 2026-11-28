@@ -2,14 +2,15 @@
 
 # Shotkeeper
 
-Shotkeeper is a macOS 14+ menu-bar app. When you take a screenshot, it gives the file a short descriptive name, adds
+Shotkeeper is a macOS 15+ menu-bar app. When you take a screenshot, it gives the file a short descriptive name, adds
 a description and tags, and indexes it so you can search for it later. It does the same job as the app "Blinky". A
 vision model does the analysis. The default is Cloudflare Workers AI's **Clairic**, which runs in your own Cloudflare
 account. You can also use **Inkling 2 Mini** on your Mac (Shotkeeper installs and manages `mlx_lm.server` for it),
 Inkling 2 Mini in the cloud **through OpenRouter** with your own OpenRouter key, or any OpenAI-compatible server you
 run yourself.
 
-Status: version 0.1.0, early. Read [Known limits](#known-limits) before relying on it.
+Status: version 0.2.0, early. Read [Known limits](#known-limits) before relying on it. To install it, see
+[Install](#install).
 
 ## What it does
 
@@ -27,12 +28,25 @@ Status: version 0.1.0, early. Read [Known limits](#known-limits) before relying 
   comment. Both are written as extended attributes. You can turn this off with "Write Finder tags and comment".
 - **Search window.** Press **⌥⌘S** from anywhere, or use the menu's Search… item. It opens a floating, Spotlight-style
   panel backed by a SQLite FTS5 index of the title, description, tags, visible text (`key_text`, up to 500
-  characters), source app or site, and content type. With an empty query it shows your recent screenshots. Keys:
+  characters), source app or site, content type, and the text Shotkeeper read in the image. With an empty query it
+  shows your recent screenshots. Keys:
   - ↑ / ↓ select a result
   - Return opens it
   - ⌘C copies the image and its file URL
+  - ⇧⌘C copies the text in the screenshot (Copy Text)
   - ⌘R reveals it in Finder
-  - Esc closes the panel
+  - ⌘D opens the date filter, ⌘S the source filter
+  - Esc closes an open filter list, then clears the search and filters, then closes the panel
+- **Date and source filters.** The **Date** and **Source** pills at the end of the type chips narrow the results to
+  the day a screenshot was taken (Today, Yesterday, Last 7 days, Last 30 days, or a custom range) and to the app or
+  site it came from. Type in the source list to narrow it. ⌫ in an open list clears that filter, and **Clear
+  filters** resets type, date and source but keeps your words.
+- **Reads the text in screenshots, on your Mac.** After a new screenshot is analyzed, Shotkeeper reads the text in
+  it with Apple's on-device Vision text recognition, so the words become searchable. **Copy Text** (⇧⌘C, or the
+  badge on the preview image) puts that text on the clipboard as plain text. A screenshot whose text has not been
+  read yet is read when you ask for its text; "Read text again" retries one that could not be read.
+- **Read Text in Existing Screenshots…** (menu item) reads the text in screenshots that were indexed before, newest
+  first, on this Mac. The menu shows "Reading text: N left", and **Stop Reading Text** stops it.
 - **Undo.** Every rename or move is written to an undo log (`undo.jsonl`). The menu item **Undo Last Rename** reverses
   the most recent one and updates the index to match.
 - **Process Existing Screenshots** (menu item) queues screenshots that are already in the watched folder but are not
@@ -47,7 +61,8 @@ Status: version 0.1.0, early. Read [Known limits](#known-limits) before relying 
 - Other settings: requests per minute (default 30), longest image side sent to the model (default 1280 px), launch at
   login, and how long the local model server may sit idle before it stops (default 10 minutes).
 
-App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, `index.sqlite` and `undo.jsonl`.
+App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, `index.sqlite`, `undo.jsonl` and
+`read-existing-text.json` (the progress of a "Read Text in Existing Screenshots…" run).
 
 ## Privacy
 
@@ -60,9 +75,10 @@ App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, 
 - **OpenRouter (cloud):** each screenshot is downscaled on your Mac (longest side 1280 px by default) and sent to
   **OpenRouter** with your OpenRouter API key. OpenRouter passes it to a third-party provider that serves Inkling 2
   Mini, **Prime Intellect or io.net**, under their data policies. With the default model, requests are pinned to
-  exactly those two (`provider.only`). Every request asks OpenRouter for zero data retention (`zdr: true`) and for
-  providers that do not collect data (`data_collection: "deny"`); on 2026-11-22 both providers met both
-  (`docs/research/openrouter.md`). If no provider qualifies, OpenRouter refuses the request
+  exactly those two providers (`provider.only`). On 2026-11-28 Prime Intellect had three endpoints for the model and
+  io.net one; with `service_tier: "default"` requests reach only the standard ones. Every request asks OpenRouter for zero data retention (`zdr: true`) and
+  for providers that do not collect data (`data_collection: "deny"`); on 2026-11-28 every endpoint of the two
+  providers that a request can reach met both (`docs/research/openrouter.md`). If no endpoint qualifies, OpenRouter refuses the request
   instead of sending it elsewhere. OpenRouter itself does not store prompts unless you opt in to logging in your
   OpenRouter account; it keeps request metadata (token counts, latency), and it announced in-flight CSAM screening of
   all requests, ZDR included (planned from 2026-10-27). Read [OpenRouter's privacy policy](https://openrouter.ai/privacy) and the
@@ -73,6 +89,15 @@ App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, 
   Screenshots never leave the Mac. The internet is used only for the one-time install and model download.
 - **Custom endpoint:** screenshots go to the URL you enter. If that server is on another machine, they leave your Mac.
 - Screenshots that are excluded, or taken during a 10-minute pause, are not written to the index.
+- **Updates:** Shotkeeper never checks for updates by itself. When you choose **Check for Updates…**, it downloads
+  `appcast.xml` from this repository's GitHub Releases, and if you then choose to install, the update's zip, also from
+  github.com. GitHub sees an ordinary HTTPS request from your Mac. Nothing else is sent, and nothing happens without
+  the click. Sparkle's optional system profile (anonymous Mac and macOS details) stays off: Shotkeeper doesn't turn it
+  on, and Sparkle sends it only when it is enabled (Sparkle 2.10.1 `SPUUpdaterSettings.m`, `currentSendsSystemProfile`;
+  [Customizing Sparkle](https://sparkle-project.org/documentation/customization/), `SUEnableSystemProfiling`).
+- **Recognized text never leaves the Mac.** The text in your screenshots is read by Apple Vision on the Mac, with
+  every backend. It is stored only in `index.sqlite` and reaches the clipboard only when you use Copy Text. It is
+  never sent to a model, written into Finder tags or comments, or logged.
 
 **Which backend to use** (the setup window recommends one based on your Mac's memory, following the rules in
 `BackendRecommender`):
@@ -153,9 +178,33 @@ part. The request format was researched for `llama-server` and `mlx_lm.server`
 ([notes](docs/research/openai-compatible-chat.md)). LM Studio and Ollama also offer OpenAI-compatible endpoints, but
 Shotkeeper has not been tested against them.
 
-## Install the CI build
+## Install
 
-CI builds the app on every push. To install it:
+Needs macOS 15 or later.
+
+1. Download `Shotkeeper-<version>.zip` from the [latest release](https://github.com/paragrudani1/shotkeeper/releases/latest)
+   and double-click it to unzip.
+2. Move `Shotkeeper.app` to `/Applications` **before you open it**. Launch at login only works from there, and
+   updates replace the app where it is.
+3. Open it. Shotkeeper is signed with its own certificate but not notarized by Apple, so macOS blocks it the
+   first time. Open **System Settings → Privacy & Security**, scroll to the message about Shotkeeper, choose
+   **Open Anyway** and confirm. Or, in Terminal, run `xattr -dr com.apple.quarantine /Applications/Shotkeeper.app`
+   and open it again. You only do this once.
+4. It has no Dock icon; look for its icon in the menu bar.
+
+## Update
+
+Shotkeeper never checks for updates by itself. To check, open the Shotkeeper menu and choose **Check for
+Updates…**. If a newer version exists, you see what changed. Choose **Install Update**, and Shotkeeper
+replaces itself and relaunches. Updates are verified with the project's signing key before they are installed.
+
+[After an update, macOS may ask for permissions again. Which dialogs appear, if any, is measured in the first two
+releases (0.2.0 → 0.2.1) and written here then.]
+
+### Install a CI build (testers)
+
+CI builds the app on every push. It needs macOS 15 or later. A CI build counts as older than every release (its
+build number is 1), so **Check for Updates…** moves it to the latest release. To install it:
 
 1. In the repository's GitHub **Actions** tab, open a green **CI** run and download the `Shotkeeper-unsigned`
    artifact. Artifacts are kept for 14 days.
@@ -168,6 +217,15 @@ CI builds the app on every push. To install it:
 4. Move `Shotkeeper.app` to `/Applications`. **Launch at login** only works from there: `SMAppService` reports
    `notFound` for an app in any other location.
 5. Open it. It has no Dock icon; look for its icon in the menu bar.
+
+### Releases (maintainers)
+
+Pushing a tag `vMAJOR.MINOR.PATCH` runs `.github/workflows/release.yml`: it builds the app without secrets, signs
+it with the "Shotkeeper Release" certificate, and publishes `Shotkeeper-<version>.zip` and `appcast.xml` as the
+latest GitHub Release. `CHANGELOG.md` must have a `## <version> (<date>)` section first; it becomes the release
+notes. A run that fails before publishing leaves at most a draft release; delete that draft before re-running (the
+workflow stops before signing while a release or draft for the tag exists). Details:
+[docs/wiki/auto-update.md](docs/wiki/auto-update.md).
 
 ## Build from source
 
@@ -185,6 +243,9 @@ To build from the command line, use the same command as CI:
 xcodebuild build -project App/Shotkeeper.xcodeproj -scheme Shotkeeper -configuration Release \
   -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO
 ```
+
+Source builds include the updater. They count as build 1, older than every release, so **Check for Updates…**
+offers the latest release.
 
 Core library tests: run `swift test` at the repository root. This works on macOS and on Linux.
 
@@ -236,25 +297,28 @@ A full-screen screenshot costs 1,242 + 7 × 1,000 = **8,242 input tokens**. For 
 
 | Price | Per 1,000 full-screen screenshots |
 |---|---|
-| Promo, $0.10 / M input tokens (until 2026-12-01) | 8.242 × $0.10 ≈ **$0.82** |
-| Standard, $0.24 / M input tokens | 8.242 × $0.24 ≈ **$1.98** |
+| Standard, $0.24 / M input tokens (from 2026-12-01; the app quotes this price) | 8.242 × $0.24 ≈ **$1.98** |
+| Launch promo, $0.10 / M input tokens (2026-10-19 until 2026-12-01) | 8.242 × $0.10 ≈ $0.82 |
 
-The earlier estimate from the docs ($0.46 promo / $1.11 standard) assumed 4 image copies per call and was about
-1.8× too low. Screenshots of part of the screen that are smaller than 1280 px cost less, and retries count toward
-`usage.input_tokens`. Setting the longest side to 1024 px cuts a full-screen screenshot to 1,242 + 7 × 640 = 5,722
-tokens ($0.57 promo / $1.37 standard per 1,000), but small text gets harder to read. Each field costs about one image
-copy, so dropping a field (for example `description`) would save roughly an eighth.
+The earlier estimate from the docs ($1.11 standard; $0.46 at the promo price) assumed 4 image copies per call and was
+about 1.8× too low. Screenshots of part of the screen that are smaller than 1280 px cost less, and retries count
+toward `usage.input_tokens`. Setting the longest side to 1024 px cuts a full-screen screenshot to 1,242 + 7 × 640 =
+5,722 tokens ($1.37 per 1,000 at the standard price, $0.57 at the promo price), but small text gets harder to read.
+Each field costs about one image copy, so dropping a field (for example `description`) would save roughly an eighth.
 
 ## Cost (OpenRouter)
 
-**Not measured yet.** OpenRouter's list prices for Inkling 2 Mini on 2026-11-22: Prime Intellect $0.075 per million
-input tokens and $0.30 per million output tokens; io.net $0.08 and $0.35. OpenRouter picks the provider per request.
+**Not measured yet.** OpenRouter's list prices for Inkling 2 Mini on 2026-11-28: Prime Intellect standard $0.06 per
+million input tokens and $0.24 per million output tokens (it was $0.075 and $0.30 on 2026-11-22); io.net $0.08 and
+$0.35 (unchanged). OpenRouter picks the endpoint per request. Every request sends `service_tier: "default"`, so it
+is never served by Prime Intellect's priority `fast` endpoint ($0.15 and $0.60).
 The docs do not say how many input tokens one screenshot costs for this model, so the app shows no price until a live
 test measures it (`OpenRouterPricing.measuredUSDPerThousandScreenshots`). Every response reports what you were
 charged in `usage.cost` (US dollars); `shotkeeper-cli analyze --backend openrouter` prints it.
 
 ## Known limits
 
+- **Needs macOS 15 or later.** Earlier versions are not supported (decided 2026-11-28).
 - **OpenRouter has not been tested live.** No key was available on 2026-11-22, so the backend is built and tested only
   against responses written from OpenRouter's docs. Unverified until the first live call: that both providers really
   skip reasoning with `effort: "none"`, that they return `logprobs`, how strictly they follow the JSON schema, and the
@@ -264,21 +328,23 @@ charged in `usage.cost` (US dollars); `shotkeeper-cli analyze --backend openrout
   receipt). The request was accepted and parsed, and titles came back in sentence case. Small samples: tags can be
   sparse (one tag for the code screenshot), and US-style dates like `11/08/2026` came back invalid
   (`invalid_printed_temporal`), so no date was stored.
-- **Clairic is a preview model.** Cloudflare's terms say they may stop offering it. The promo price ends 2026-12-01.
-- **The macOS app has been built and unit-tested in CI (`macos-latest`) but never run on a real Mac.** None of the
-  following has been tried: menu-bar rendering, window focus, the search panel's keys on a real keyboard, FSEvents on
-  a real Desktop, Keychain prompts on an ad-hoc-signed build, launch at login (`SMAppService`), or the whole local
-  runtime (uv install, `hf download` progress parsing, model loading).
+- **Clairic is a preview model.** Cloudflare's terms say they may stop offering it. Its $0.10 launch promo runs only
+  until 2026-12-01 (`docs/research/clairic/pricing-2026-11-28.md`); the app quotes the standard $0.24 per M input
+  tokens.
+- **The macOS app has had one run on a real Mac so far** (2026-11-28), and nothing looked wrong. It is built and
+  unit-tested in CI (`macos-latest`); that first run was a look, not a full check of every path.
 - **The local runtime depends on an unmerged mlx-lm pull request** (#2086). The 2-bit and 3-bit builds are in
   mlx-vlm format and may need mlx-vlm instead of mlx-lm.
-- **The build is unsigned and not notarized.** It is ad-hoc signed, and you have to remove the quarantine flag
-  yourself.
+- **Signed with a self-signed certificate, not notarized.** The first open needs **Open Anyway** in System Settings →
+  Privacy & Security (see [Install](#install)). CI builds are only ad-hoc signed.
 - **The Finder comment may not show in Get Info.** It is written as an extended attribute, while Get Info reads
   comments from `.DS_Store`. Spotlight does index it.
 - The index's content hash is size + modification time + the first 64 KiB of the file. It detects files Shotkeeper
   has already seen, but it is not a security hash.
-- There is a single global search shortcut, ⌥⌘S, and it cannot be changed yet. If another app already uses it, the
-  menu shows "Hotkey ⌥⌘S unavailable".
+- There is a single global search shortcut, ⌥⌘S by default. Change it with the recorder in Settings → General →
+  Search shortcut. If macOS refuses a shortcut, Settings says why next to the recorder and the previous shortcut keeps
+  working. A shortcut that another app also uses may not be detected: it can register and then reach only one of
+  the two apps.
 
 ## Architecture
 
@@ -288,14 +354,16 @@ charged in `usage.cost` (US dollars); `shotkeeper-cli analyze --backend openrout
   catalog, backend recommender, install/download/server command lines). It has no third-party dependencies.
 - **`App/`**: the macOS app, defined in `App/project.yml` for XcodeGen and written in Swift 6 language mode. It
   contains `AppCoordinator`, the FSEvents folder watcher, ImageIO downscaling, the extended-attribute writer, Keychain
-  storage, the global hotkey, the search panel, `SMAppService` launch at login, and the `mlx_lm.server` process
-  manager.
+  storage, the global hotkey, the search panel, `SMAppService` launch at login, the `mlx_lm.server` process
+  manager, and Check for Updates… through [Sparkle](https://sparkle-project.org) 2.10.1, the app's only third-party
+  dependency.
 - **Seams:** the core defines protocols that the app implements. The main one is `ScreenshotAnalyzer`, which turns an
   image into a title, description, tags and text. Clairic, OpenRouter, local Inkling and a custom endpoint all sit
   behind it (OpenRouter, local Inkling and a custom endpoint share one OpenAI-compatible client), and
   the pipeline reads the current analyzer for each screenshot, so switching backends takes effect immediately. The
   others are `ImagePreparer`, `FileMetadataWriter` and `CredentialStore`.
-- **`Sources/shotkeeper-cli`**: a command-line tool for making one live analyzer call.
+- **`Sources/shotkeeper-cli`**: a command-line tool for making one live analyzer call, and `release-plan`, which the
+  release workflow uses for the version, build number and release notes.
 
 More detail:
 

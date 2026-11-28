@@ -14,6 +14,8 @@ enum AppPaths {
     static func settingsFile(in directory: URL) -> URL { directory.appendingPathComponent("settings.json") }
     static func indexFile(in directory: URL) -> URL { directory.appendingPathComponent("index.sqlite") }
     static func undoLogFile(in directory: URL) -> URL { directory.appendingPathComponent("undo.jsonl") }
+    /// The counts of a "Read Text in Existing Screenshots…" run, kept across a quit (core `ReadExistingText`).
+    static func readExistingTextFile(in directory: URL) -> URL { directory.appendingPathComponent("read-existing-text.json") }
 }
 
 /// `AppSettings` persisted as JSON. Thread-safe: the pipeline reads `current` from background tasks
@@ -63,7 +65,7 @@ final class SettingsStore: @unchecked Sendable {
         if (try? JSONSerialization.jsonObject(with: data)) == nil {
             // Not JSON at all: keep a copy for the user before defaults replace it on the next save.
             let backup = url.appendingPathExtension("unreadable")
-            try? FileManager.default.removeItem(at: backup)
+            try? FileManager.default.removeItem(at: backup)  // lint-allow: file-op (our previous backup)
             try? FileManager.default.copyItem(at: url, to: backup)
         }
         return AppSettings.decode(data)

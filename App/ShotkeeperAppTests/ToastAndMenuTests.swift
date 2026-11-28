@@ -33,7 +33,8 @@ final class ToastPanelTests: XCTestCase {
     func testControllerShowsReplacesAndDismisses() {
         let controller = ToastController(handlers: .init(undo: { _ in .restored(RestoredToast(restoredPaths: ["/a.png"])) },
                                                          rename: { toast, _ in .success(toast) },
-                                                         viewInSearch: { _ in }, fixSettings: {}))
+                                                         useSuggestedName: { toast in .success(toast) },
+            viewInSearch: { _ in }, fixSettings: {}))
         controller.show(.renamed(Fixtures.renamed), on: NSScreen.main)
         XCTAssertTrue(controller.isVisible)
         XCTAssertEqual(controller.model.countdown?.isRunning, true)
@@ -54,6 +55,7 @@ final class ToastPanelTests: XCTestCase {
                 renamedTo = name
                 return .success(toast.edited(to: URL(fileURLWithPath: "/d/\(name).png"), undoRecordID: UUID()))
             },
+            useSuggestedName: { toast in .success(toast) },
             viewInSearch: { _ in }, fixSettings: {}))
         controller.show(.renamed(Fixtures.renamed), on: NSScreen.main)
         controller.beginEdit()
@@ -76,6 +78,7 @@ final class ToastPanelTests: XCTestCase {
         let controller = ToastController(handlers: .init(
             undo: { _ in .restored(RestoredToast(restoredPaths: [])) },
             rename: { _, _ in .failure(UserFacingError.problem(for: ManualRenameError.unusableName("..."))) },
+            useSuggestedName: { toast in .success(toast) },
             viewInSearch: { _ in }, fixSettings: {}))
         controller.show(.renamed(Fixtures.renamed), on: NSScreen.main)
         controller.beginEdit()
@@ -147,6 +150,45 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(state.rows, [.fixSettings, .recent(9), .undo, .search, .settings, .about, .quit])
     }
 
+    func testCheckForUpdatesSitsBetweenAboutAndQuitAndIsSkippedWhileDisabled() {
+        var state = MenuViewState(status: MenuStatusSummary(dot: .green, headline: "", detail: ""), now: Date(),
+                                  undoTitle: "Undo", canUndo: false, isPaused: false, searchShortcut: "⌥⌘S", version: "1",
+                                  canCheckForUpdates: true)
+        XCTAssertEqual(state.rows, [.pause, .processExisting, .search, .settings, .about, .checkForUpdates, .quit])
+        // Before setup it is still there: updating doesn't depend on a backend.
+        state.showsFinishSetup = true
+        state.showsPauseResume = false
+        state.showsProcessExisting = false
+        XCTAssertEqual(state.rows, [.finishSetup, .search, .settings, .about, .checkForUpdates, .quit])
+        // While a check or an install runs, the row is disabled and ↑/↓ goes from About straight to Quit.
+        state.canCheckForUpdates = false
+        XCTAssertEqual(state.rows, [.finishSetup, .search, .settings, .about, .quit])
+        let highlight = MenuHighlight()
+        highlight.row = .about
+        highlight.move(1, in: state.rows)
+        XCTAssertEqual(highlight.row, .quit)
+        highlight.move(-1, in: state.rows)
+        XCTAssertEqual(highlight.row, .about)
+    }
+
+    /// Wave 1 ticket 08: "Read Text in Existing Screenshots…" under "Process Existing Screenshots…" when some
+    /// screenshot needs reading, and "Stop Reading Text" in its place while a run goes on.
+    func testReadTextRows() {
+        var state = MenuViewState(status: MenuStatusSummary(dot: .green, headline: "", detail: ""), now: Date(),
+                                  undoTitle: "Undo", canUndo: false, isPaused: false, searchShortcut: "⌥⌘S", version: "1")
+        XCTAssertFalse(state.rows.contains(.readExistingText), "hidden when nothing needs reading")
+        state.showsReadExistingText = true
+        XCTAssertEqual(state.rows, [.pause, .processExisting, .readExistingText, .search, .settings, .about, .quit])
+        state.readingTextLeft = 142
+        XCTAssertEqual(state.rows, [.pause, .processExisting, .stopReadingText, .search, .settings, .about, .quit])
+        state.showsProcessExisting = false
+        state.showsPauseResume = false
+        XCTAssertEqual(state.rows, [.stopReadingText, .search, .settings, .about, .quit], "reading needs no setup")
+        // With auto-update: "Check for Updates…" still sits between About and Quit.
+        state.canCheckForUpdates = true
+        XCTAssertEqual(state.rows, [.stopReadingText, .search, .settings, .about, .checkForUpdates, .quit])
+    }
+
     func testStatusIconsAreTemplates() {
         for status: QueueStatus in [.idle, .processing(current: URL(fileURLWithPath: "/a"), remaining: 0),
                                     .paused(until: nil), .offline, .error("x")] {
@@ -162,9 +204,7 @@ final class MenuTests: XCTestCase {
 @MainActor
 final class CoordinatorFeedbackTests: TempDirectoryTestCase {
     private func makeCoordinator() -> AppCoordinator {
-        AppCoordinator(supportDirectory: directory.appendingPathComponent("support"), credentials: InMemoryCredentialStore(),
-                       physicalMemoryBytes: 16 * 1_073_741_824, applicationSupport: directory,
-                       logDirectory: directory.appendingPathComponent("logs"))
+        AppCoordinator.forTesting(in: directory)
     }
 
     private func renamedEvent(_ n: Int) -> ScreenshotEvent {
@@ -215,10 +255,10 @@ final class CoordinatorFeedbackTests: TempDirectoryTestCase {
         let toast = RenamedToast(originalURL: desktop.appendingPathComponent("Screenshot 1.png"), currentURL: file,
                                  undoRecordIDs: [])
 
-        guard case .failure(let problem) = coordinator.renameFromToast(toast, to: "///") else { return XCTFail() }
+        guard case .failure(let problem) = coordinator.fileActions.rename(toast, to: "///") else { return XCTFail() }
         XCTAssertEqual(problem.message, "that name cannot be used as a file name")
 
-        guard case .success(let edited) = coordinator.renameFromToast(toast, to: "Tweet: semiconductor flashcards") else {
+        guard case .success(let edited) = coordinator.fileActions.rename(toast, to: "Tweet: semiconductor flashcards") else {
             return XCTFail()
         }
         XCTAssertEqual(edited.currentURL.lastPathComponent, "Tweet - semiconductor flashcards.png")
@@ -226,12 +266,12 @@ final class CoordinatorFeedbackTests: TempDirectoryTestCase {
         XCTAssertEqual(coordinator.undoCandidate?.id, edited.undoRecordIDs.first)
         XCTAssertEqual(MenuText.undoItem(for: coordinator.undoCandidate), "Undo: Tweet - semiconductor flashcards")
 
-        guard case .restored(let restored) = coordinator.undoFromToast(ids: edited.undoRecordIDs) else { return XCTFail() }
+        guard case .restored(let restored) = coordinator.fileActions.undo(ids: edited.undoRecordIDs) else { return XCTFail() }
         XCTAssertEqual(restored.title, "Tweet")
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
         XCTAssertNil(coordinator.undoCandidate)
 
-        guard case .error(let error) = coordinator.undoFromToast(ids: edited.undoRecordIDs) else { return XCTFail() }
+        guard case .error(let error) = coordinator.fileActions.undo(ids: edited.undoRecordIDs) else { return XCTFail() }
         XCTAssertEqual(error.title, "Could not undo: that rename was already undone")
     }
 

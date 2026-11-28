@@ -1,0 +1,93 @@
+import Foundation
+import ShotkeeperCore
+
+/// What `FileActions` reports back to the coordinator (the menu message, recents, the toast).
+@MainActor
+protocol FileActionsHost: AnyObject {
+    /// The menu's last message (an error that the menu shows for 30 s).
+    var lastMessage: String? { get set }
+    /// An action worked: a stale error in the menu goes away.
+    func clearMessageAfterSuccess()
+    /// Re-reads the menu's recents, the "Undo: <title>" target and the index count.
+    func refreshHistory()
+    /// Shows a toast, or the menu message when rename toasts are off (a sort's toasts and errors show either way).
+    func showToast(_ content: ToastContent)
+}
+
+/// Changes to a user's file after it was processed: undo (menu and toast) and the toast's "Edit name". Every change
+/// goes through `ScreenshotProcessor`, which uses `FileOrganizer` and writes the undo record (CODING_STANDARDS #1).
+///
+/// Features that act on processed files (sort into subfolders, move to the Bin, analyze again) add their action
+/// here, in a `FileActions+<Feature>.swift` file, instead of in `AppCoordinator`.
+@MainActor
+final class FileActions {
+    /// Set by the coordinator once the index opened; nil when it did not (every action then reports that).
+    /// Assigned exactly once, in `AppCoordinator.openStorage()`: it cannot go through `init` because the coordinator
+    /// must initialize this stored `let` before it may call its own methods, and the processor comes from one of them.
+    /// Nothing reassigns it afterwards.
+    var processor: ScreenshotProcessor? {
+        didSet { sorting.processor = processor }
+    }
+    weak var host: (any FileActionsHost)? {
+        didSet { sorting.host = host }
+    }
+    /// "Sort Existing Screenshots…" (`FileActions+Subfolders.swift`; observable for Settings and the menu).
+    let sorting = SortExistingRun()
+    /// Analyze Again's settings, request issuer and queue (`FileActions+Retitle.swift`); the coordinator.
+    weak var analyzeAgainHost: (any AnalyzeAgainHost)?
+
+    static let indexNotOpen = UserFacingProblem(message: "the index is not open")
+
+    /// The menu's Undo (⌘Z): the most recent rename or move ("Undo: <title>", "Undo Move: <title>"), or the whole
+    /// last sort ("Undo Sort: 180 screenshots"). Shows the "restored" or "Moved back" toast. Does nothing while a sort
+    /// runs (the menu disables the row then): it would undo part of the run while the run goes on.
+    func undoLast() {
+        guard let processor, sorting.progress == nil else { return }
+        do {
+            let result = try processor.undoLastAction()
+            host?.refreshHistory()
+            guard !result.restored.isEmpty else {
+                host?.lastMessage = "Cannot undo: the files were moved or renamed since."
+                return
+            }
+            host?.clearMessageAfterSuccess()
+            host?.showToast(.restored(RestoredToast(restored: result.restored, failedCount: result.failed.count)))
+        } catch {
+            host?.lastMessage = StatusText.describe(error)
+        }
+    }
+
+    /// The toast's Undo / Undo All. Returns the toast to show next.
+    func undo(ids: [UUID]) -> ToastContent {
+        guard let processor else { return .error(ErrorToast(.undo, Self.indexNotOpen)) }
+        defer { host?.refreshHistory() }
+        if ids.count == 1 {
+            do {
+                let record = try processor.undo(id: ids[0])
+                host?.clearMessageAfterSuccess()
+                return .restored(RestoredToast(restored: [record]))
+            } catch {
+                return .error(ErrorToast(.undo, UserFacingError.problem(for: error)))
+            }
+        }
+        let result = processor.undo(ids: ids)
+        if result.restored.isEmpty {
+            return .error(ErrorToast(.undo, UserFacingProblem(message: "the files were moved or renamed since")))
+        }
+        host?.clearMessageAfterSuccess()
+        return .restored(RestoredToast(restored: result.restored, failedCount: result.failed.count))
+    }
+
+    /// The toast's "Edit name": rename through the pipeline's rules, update the index, write an undo record.
+    func rename(_ toast: RenamedToast, to name: String) -> Result<RenamedToast, UserFacingProblem> {
+        guard let processor else { return .failure(Self.indexNotOpen) }
+        do {
+            let result = try processor.rename(toast.currentURL, to: name)
+            host?.clearMessageAfterSuccess()
+            host?.refreshHistory()
+            return .success(toast.edited(to: result.finalURL, undoRecordID: result.undoRecordID))
+        } catch {
+            return .failure(UserFacingError.problem(for: error))
+        }
+    }
+}

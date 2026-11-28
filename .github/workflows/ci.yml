@@ -1,8 +1,14 @@
 name: CI
 
+# Triggers (2026-11-28): every PR push used to run the whole workflow twice (push + pull_request), and docs-only
+# commits queued the slow macOS job. PR branches now run once, via pull_request; pushes run only on main and the
+# integration branches (merges land there). Changes that touch only docs/ or Markdown skip CI.
 on:
   push:
+    branches: [main, 't3/wave*', 't3/auto-update', 't3/clean-up']
+    paths-ignore: ['docs/**', '**/*.md']
   pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
 
 permissions:
   contents: read
@@ -22,6 +28,25 @@ jobs:
         run: apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev
 
       - uses: actions/checkout@v5
+
+      - name: Lint on Linux (bash 5, GNU grep/sed)
+        run: |
+          scripts/lint.sh --self-test
+          scripts/lint.sh
+
+      - name: Signing script self-test (fake codesign)
+        run: scripts/sign-app.sh --self-test
+
+      - name: Info.plist check self-test (fake plutil)
+        run: scripts/check-app-plist.sh --self-test
+
+      # Release workflow scripts (ticket 09), with a fake security/openssl, a fake generate_appcast and a fake
+      # curl/ditto/plutil.
+      - name: Release script self-tests (fakes)
+        run: |
+          scripts/import-signing-cert.sh --self-test
+          scripts/make-appcast.sh --self-test
+          scripts/fetch-sparkle-tools.sh --self-test
 
       - name: Cache SwiftPM build
         uses: actions/cache@v4
@@ -47,17 +72,34 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # lint.sh is written for macOS's own bash 3.2 and BSD grep/sed; this is the step that proves it (2026-11-28).
+      - name: Lint on macOS (bash 3.2, BSD grep/sed)
+        run: |
+          /bin/bash --version | head -1
+          /bin/bash scripts/lint.sh --self-test
+          /bin/bash scripts/lint.sh
+
+      # Shared with the release workflow (auto-update spec, release flow job 1 step 1), so the two can't drift.
       - name: Select newest stable Xcode
         id: xcode
+        run: /bin/bash scripts/select-xcode.sh
+
+      # macOS's own bash 3.2 and BSD tools; on macOS the self-test also signs a throwaway Sparkle-shaped bundle
+      # with the real codesign, so the Sparkle order runs before Sparkle is linked (ticket 06).
+      - name: Signing script self-test (bash 3.2, throwaway bundle)
         run: |
-          set -euo pipefail
-          ls -d /Applications/Xcode*.app
-          XCODE="$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|_RC|Release_Candidate' | sort -V | tail -1)"
-          sudo xcode-select -s "$XCODE/Contents/Developer"
-          xcodebuild -version
-          swift --version
-          sw_vers
-          echo "version=$(xcodebuild -version | head -1 | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+          /bin/bash --version | head -1
+          /bin/bash scripts/sign-app.sh --self-test
+
+      # Fake plutil, then the real one on generated plists (ticket 07).
+      - name: Info.plist check self-test (bash 3.2, real plutil)
+        run: /bin/bash scripts/check-app-plist.sh --self-test
+
+      - name: Release script self-tests (bash 3.2, fakes)
+        run: |
+          /bin/bash scripts/import-signing-cert.sh --self-test
+          /bin/bash scripts/make-appcast.sh --self-test
+          /bin/bash scripts/fetch-sparkle-tools.sh --self-test
 
       - name: Cache SwiftPM build
         uses: actions/cache@v4
@@ -68,6 +110,16 @@ jobs:
 
       - name: swift test (package)
         run: swift test
+
+      - name: Vision measurement tool (type-check and sample run)
+        run: |
+          set -euo pipefail
+          # Ticket 05: scripts/measure-vision.swift is macOS only and outside the package and the app.
+          # docs/research/vision-ocr-settings.md. Type-check it, then run it the way Parag will, on generated images.
+          xcrun swiftc -typecheck scripts/measure-vision.swift
+          SAMPLE="$RUNNER_TEMP/vision-sample"
+          xcrun swift scripts/measure-vision.swift --make-sample "$SAMPLE"
+          xcrun swift scripts/measure-vision.swift "$SAMPLE" --check
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -145,7 +197,7 @@ jobs:
             echo "=== actool: $name"
             xcrun actool "$@" --compile "$dir" --output-format human-readable-text --notices --warnings --errors \
               --output-partial-info-plist "$dir/partial-info.plist" --app-icon AppIcon --target-device mac \
-              --minimum-deployment-target 14.0 --platform macosx 2>&1 | tee "$dir/actool.log"
+              --minimum-deployment-target 15.0 --platform macosx 2>&1 | tee "$dir/actool.log"
             ls -l "$dir"
             [ -f "$dir/partial-info.plist" ] && plutil -p "$dir/partial-info.plist"
             if [ -f "$dir/AppIcon.icns" ]; then
@@ -155,13 +207,17 @@ jobs:
             [ -f "$dir/Assets.car" ] && xcrun assetutil --info "$dir/Assets.car" \
               | grep -E '"(AssetType|Name|RenditionName|Appearance|PixelWidth|Idiom)"' | sort | uniq -c | head -60 || true
           }
+          # Absolute paths, as Xcode passes them: actool can hand the call to an ibtoold server that xcodebuild
+          # left running with cwd App/, which resolves relative paths against its own cwd (App/App/...). See
+          # docs/wiki/macos-ci.md, 2026-11-28.
+          ICON="$GITHUB_WORKSPACE/App/Shotkeeper/AppIcon.icon"
+          XCASSETS="$GITHUB_WORKSPACE/App/Shotkeeper/Assets.xcassets"
           # Informational: the .icon alone, and with the (undocumented) flag that stops actool from generating
           # the pre-26 fallback images from the .icon.
-          compile icon-only App/Shotkeeper/AppIcon.icon || true
-          compile no-fallback-generation App/Shotkeeper/AppIcon.icon App/Shotkeeper/Assets.xcassets \
-            --enable-icon-stack-fallback-generation=disabled || true
+          compile icon-only "$ICON" || true
+          compile no-fallback-generation "$ICON" "$XCASSETS" --enable-icon-stack-fallback-generation=disabled || true
           # The app target's inputs, as Xcode passes them. This one must be clean.
-          compile built App/Shotkeeper/AppIcon.icon App/Shotkeeper/Assets.xcassets
+          compile built "$ICON" "$XCASSETS"
           if grep -qiE 'warning|error' "$RUNNER_TEMP/actool-built/actool.log"; then
             echo "::error::actool reported warnings or errors for AppIcon.icon + Assets.xcassets"
             exit 1
@@ -177,15 +233,102 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Ad-hoc sign and zip the app
+      # Built with CODE_SIGNING_ALLOWED=NO; the ad-hoc seal keeps the bundle launchable on Apple silicon after the
+      # user clears quarantine. Not notarized. Same script and verification as the release job, which passes the
+      # release identity instead of `-` (auto-update spec, "The existing CI job uses the same signing script").
+      - name: Sign the app inside-out (ad-hoc) and verify
+        run: /bin/bash scripts/sign-app.sh - "$DERIVED_DATA/Build/Products/Release/Shotkeeper.app"
+
+      # Same check as the release build job, which passes the planned versions (auto-update spec, release flow job 1
+      # step 4). The CI build is always 0.1.0 (1). --require-public-key (ticket 08): a missing, empty or malformed
+      # SUPublicEDKey fails the build, since Sparkle would refuse to start.
+      - name: Check the update keys in Info.plist
         run: |
           set -euo pipefail
           APP="$DERIVED_DATA/Build/Products/Release/Shotkeeper.app"
-          # Built with CODE_SIGNING_ALLOWED=NO; an ad-hoc seal (no identity) keeps the bundle launchable on
-          # Apple silicon after the user clears quarantine. Not notarized.
-          codesign --force --deep --sign - "$APP"
-          codesign --verify --deep --strict --verbose=2 "$APP"
-          /usr/libexec/PlistBuddy -c 'Print :LSUIElement' -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist"
+          echo "Sparkle.framework version: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
+            "$APP/Contents/Frameworks/Sparkle.framework/Resources/Info.plist")"
+          /bin/bash scripts/check-app-plist.sh --require-public-key --version 0.1.0 --build 1 "$APP"
+
+      # Ticket 09 (proposed there): the release plan for the newest CHANGELOG.md section, so a malformed changelog
+      # fails on push rather than on the tag. The rehearsal below uses its notes and zip name.
+      - name: Release plan for the newest CHANGELOG.md section
+        run: |
+          set -euo pipefail
+          NEWEST="$(awk '/^## [0-9]/ { print $2; exit }' CHANGELOG.md)"
+          swift build --product shotkeeper-cli
+          "$(swift build --show-bin-path)/shotkeeper-cli" release-plan --tag "v$NEWEST" --previous none \
+            --changelog CHANGELOG.md --out "$RUNNER_TEMP/release-plan" > "$RUNNER_TEMP/release-plan.env"
+          cat "$RUNNER_TEMP/release-plan.env"
+
+      # Ticket 09: the release's publish steps on every push, with a throwaway "Shotkeeper Release" identity and a
+      # throwaway EdDSA key, on a copy of the app (the CI artifact stays ad-hoc). Proves the temporary keychain, the
+      # real codesign with --keychain and a SHA-1 identity, the DR shape, fetching Sparkle's zip and checking it
+      # against the pinned SHA-256 (scripts/fetch-sparkle-tools.sh, as publish does), the notes file name and the
+      # appcast checks before a tag does. The key is the base64 of a 32-byte ed25519 seed, the format
+      # `generate_keys -x` exports (Sparkle 2.10.1 common_cli/Secret.swift); OpenSSL 3 (Homebrew) makes it, and
+      # checks generate_appcast's signature over the zip (publish relies on make-appcast.sh's checks alone).
+      #
+      # On purpose, the app is CI's 0.1.0 / build 1 (project.yml's dev defaults), while the zip name, the notes and
+      # the download prefix come from the newest CHANGELOG.md section's plan, which is usually a later version.
+      # generate_appcast reads the versions from the app, so --version 0.1.0 --build 1 below are the app's; what this
+      # proves about the plan is that its zip name and notes file pair up in generate_appcast.
+      - name: Release rehearsal (throwaway identity and EdDSA key)
+        run: |
+          set -euo pipefail
+          APP="$DERIVED_DATA/Build/Products/Release/Shotkeeper.app"
+          W="$RUNNER_TEMP/rehearsal"
+          KC="$W/rehearsal.keychain-db"
+          mkdir -p "$W/signed" "$W/mismatch"
+          trap 'if [ -e "$KC" ]; then security delete-keychain "$KC" || true; fi' EXIT
+          /bin/bash scripts/fetch-sparkle-tools.sh "$W/sparkle" "$APP"
+          GA="$W/sparkle/bin/generate_appcast"
+          brew list --versions openssl@3 || brew install openssl@3
+          OSSL="$(brew --prefix openssl@3)/bin/openssl"
+          "$OSSL" version
+          "$OSSL" genpkey -algorithm ed25519 -out "$W/ed.pem"
+          "$OSSL" pkey -in "$W/ed.pem" -pubout -out "$W/ed-pub.pem"
+          SEED="$("$OSSL" pkey -in "$W/ed.pem" -outform DER | tail -c 32 | base64)"
+          PUB="$("$OSSL" pkey -in "$W/ed.pem" -pubout -outform DER | tail -c 32 | base64)"
+          ARCHIVE="$(sed -n 's/^archive_name=//p' "$RUNNER_TEMP/release-plan.env")"
+          NOTES="$(sed -n 's/^notes_html_file=//p' "$RUNNER_TEMP/release-plan.env")"
+          VERSION="$(sed -n 's/^version=//p' "$RUNNER_TEMP/release-plan.env")"
+          PREFIX="https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/"
+
+          # Sign a copy that carries the throwaway public key, with the throwaway identity.
+          ditto "$APP" "$W/signed/Shotkeeper.app"
+          plutil -replace SUPublicEDKey -string "$PUB" "$W/signed/Shotkeeper.app/Contents/Info.plist"
+          /bin/bash scripts/import-signing-cert.sh --throwaway "$KC"
+          SHA1="$(security find-identity -p codesigning "$KC" | grep -Eo '[0-9A-F]{40} "Shotkeeper Release"' \
+            | sort -u | cut -d' ' -f1)"
+          /bin/bash scripts/sign-app.sh --keychain "$KC" "$SHA1" "$W/signed/Shotkeeper.app"
+          ditto -c -k --sequesterRsrc --keepParent "$W/signed/Shotkeeper.app" "$W/signed/$ARCHIVE"
+          SPARKLE_ED_PRIVATE_KEY="$SEED" /bin/bash scripts/make-appcast.sh --version 0.1.0 --build 1 \
+            "$GA" "$W/signed/$ARCHIVE" "$NOTES" "$PREFIX" "$W/appcast.xml"
+          SIG="$(grep -o 'sparkle:edSignature="[^"]*"' "$W/appcast.xml" | sed 's/^sparkle:edSignature="//; s/"$//')"
+          printf '%s' "$SIG" | base64 -D > "$W/sig.bin"
+          "$OSSL" pkeyutl -verify -pubin -inkey "$W/ed-pub.pem" -rawin -in "$W/signed/$ARCHIVE" -sigfile "$W/sig.bin"
+
+          # The app as built carries Parag's public key, which the throwaway key doesn't match: generate_appcast only
+          # warns and writes no signature, and make-appcast.sh must refuse that.
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$W/mismatch/$ARCHIVE"
+          if SPARKLE_ED_PRIVATE_KEY="$SEED" /bin/bash scripts/make-appcast.sh \
+               "$GA" "$W/mismatch/$ARCHIVE" "$NOTES" "$PREFIX" "$W/mismatch-appcast.xml" > "$W/mismatch.log" 2>&1; then
+            cat "$W/mismatch.log"
+            echo "::error::make-appcast.sh accepted an appcast signed with a key that doesn't match SUPublicEDKey"
+            exit 1
+          fi
+          # Both signs of a wrong key: generate_appcast's warning and the item without a signature.
+          grep "does not match" "$W/mismatch.log"
+          grep "no sparkle:edSignature" "$W/mismatch.log"
+          echo "Release rehearsal: ok"
+
+      - name: Zip the app
+        run: |
+          set -euo pipefail
+          APP="$DERIVED_DATA/Build/Products/Release/Shotkeeper.app"
+          /usr/libexec/PlistBuddy -c 'Print :LSUIElement' -c 'Print :CFBundleIdentifier' \
+            -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist"
           mkdir -p build/artifacts
           ditto -c -k --keepParent "$APP" build/artifacts/Shotkeeper-unsigned.zip
           ls -lh build/artifacts
@@ -197,3 +340,17 @@ jobs:
           path: build/artifacts/Shotkeeper-unsigned.zip
           if-no-files-found: error
           retention-days: 14
+
+      # What a user downloads must still verify (ticket 06): fetch the uploaded artifact back, unzip, verify.
+      - name: Download the app artifact back
+        uses: actions/download-artifact@v4
+        with:
+          name: Shotkeeper-unsigned
+          path: ${{ runner.temp }}/artifact-check
+
+      - name: Verify the downloaded artifact
+        run: |
+          set -euo pipefail
+          CHECK="$RUNNER_TEMP/artifact-check"
+          ditto -x -k "$CHECK/Shotkeeper-unsigned.zip" "$CHECK/unzipped"
+          codesign --verify --deep --strict --verbose=2 "$CHECK/unzipped/Shotkeeper.app"

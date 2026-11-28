@@ -47,14 +47,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Unit tests run inside this app (TEST_HOST); do not grab the hotkey or watch folders then.
         guard !RuntimeEnvironment.isRunningUnitTests else { return }
         let coordinator = self.coordinator
-        let undo: ([UUID]) -> ToastContent = { ids in coordinator.undoFromToast(ids: ids) }
+        let undo: ([UUID]) -> ToastContent = { ids in coordinator.fileActions.undo(ids: ids) }
         let rename: (RenamedToast, String) -> Result<RenamedToast, UserFacingProblem> = { toast, name in
-            coordinator.renameFromToast(toast, to: name)
+            coordinator.fileActions.rename(toast, to: name)
         }
         let viewInSearch: ([String]) -> Void = { [weak self] paths in self?.searchPanel.showBatch(paths) }
         // Problems with "Fix Settings…" are missing or rejected credentials or endpoints: the Model tab.
         let fixSettings: () -> Void = { [weak self] in self?.showSettings(tab: .model) }
+        let useSuggestedName: (RenamedToast) -> Result<RenamedToast, UserFacingProblem> = { toast in
+            coordinator.fileActions.useSuggestedName(toast)
+        }
         let toast = ToastController(handlers: ToastController.Handlers(undo: undo, rename: rename,
+                                                                       useSuggestedName: useSuggestedName,
                                                                        viewInSearch: viewInSearch, fixSettings: fixSettings))
         self.toast = toast
         coordinator.onToast = { content in toast.show(content, on: ToastPlacement.screenForNewScreenshot()) }
@@ -62,7 +66,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = StatusItemController(coordinator: coordinator) { [weak self] row, reveal in
             self?.perform(row, reveal: reveal)
         }
-        searchPanel.onProcessExisting = { Task { _ = await coordinator.processExistingScreenshots() } }
+        searchPanel.onProcessExisting = { Task { _ = await coordinator.capture.processExistingScreenshots() } }
+        if let index = coordinator.index { searchPanel.indexChanges = { index.changes() } }
+        searchPanel.resultActions.readText = { id in try await coordinator.readTextNow(id: id) }
+        searchPanel.resultActions.rename = { rowID, name in
+            try await coordinator.fileActions.renameFromSearch(rowID: rowID, to: name)
+        }
+        // Analyze Again (wave 2 ticket 08): availability from the gate, the request and the front-of-queue job from
+        // `FileActions`, the jobs and results from the coordinator. A result while the panel is hidden is a toast,
+        // shown even with rename toasts off (design §7).
+        searchPanel.resultActions.renameToSuggestion = { rowID, title in
+            try await coordinator.fileActions.useSuggestedName(rowID: rowID, title: title)
+        }
+        searchPanel.resultActions.analyzeAgainAvailability = { coordinator.analyzeAgainAvailability }
+        searchPanel.resultActions.enqueueAnalyzeAgain = { rowID in coordinator.fileActions.analyzeAgain(rowID: rowID) }
+        // The consent card grants exactly as Settings' confirmation does (ticket 09: no second granting path).
+        searchPanel.resultActions.grantConsent = { request in
+            coordinator.allowUploads(to: request.destination, endpoint: request.endpoint,
+                                     openRouterModel: request.openRouterModel)
+        }
+        searchPanel.resultActions.fixSettings = { [weak self] in self?.showSettings(tab: .model) }
+        searchPanel.resultActions.undoRecord = { id in try coordinator.fileActions.undoFromSearch(recordID: id) }
+        coordinator.onAnalyzeAgainJobs = { [weak self] jobs in self?.searchPanel.resultActions.analyzeAgainJobsChanged(jobs) }
+        coordinator.onAnalyzeAgainResult = { [weak self] rowID, result in
+            guard let self else { return }
+            if self.searchPanel.isVisible {
+                self.searchPanel.resultActions.analyzeAgainFinished(rowID: rowID, result)
+            } else {
+                coordinator.showToast(.analyzedAgain(rowID: rowID, result))
+            }
+        }
+        searchPanel.organizedFolder = { coordinator.settings.organizedFolder }
+        coordinator.existingText.onRowsPutBack = { [weak self] ids in self?.searchPanel.resultActions.readsCancelled(ids) }
         settingsOpener.prepare()
         // Closing Settings commits tokens being typed (the field's onDisappear may not run before the window goes).
         _ = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
@@ -100,17 +135,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .recent(let id):
             guard let item = coordinator.recentItems.first(where: { $0.id == id }) else { return }
             let url = URL(fileURLWithPath: item.path)
-            if reveal { SearchActions.reveal(url) } else { SearchActions.open(url) }
-        case .undo: coordinator.undoLastRename()
+            if reveal { WorkspaceActions.reveal(url) } else { WorkspaceActions.open(url) }
+        case .undo: coordinator.fileActions.undoLast()
         case .pause: coordinator.pause(minutes: 10)
         case .resume: coordinator.resume()
-        case .processExisting: Task { _ = await coordinator.processExistingScreenshots() }
+        case .processExisting: Task { _ = await coordinator.capture.processExistingScreenshots() }
+        case .stopSorting: coordinator.fileActions.sorting.stop()
+        case .readExistingText: confirmReadExistingText()
+        case .stopReadingText: Task { await coordinator.existingText.stop() }
         case .search: showSearch()
         case .about:
             NSApp.activate()
             NSApp.orderFrontStandardAboutPanel(nil)
+        case .checkForUpdates:
+            // The menu panel is already closed (StatusItemController.run). Dock-less app: activate so Sparkle's
+            // window comes to the front, as About does (auto-update spec, story 7).
+            NSApp.activate()
+            coordinator.updates.checkForUpdates()
         case .quit: NSApplication.shared.terminate(nil)
         }
+    }
+
+    /// "Read Text in Existing Screenshots…": asks first with the count (design §5), then queues them. Nothing is
+    /// uploaded and no consent applies: Vision reads them on this Mac (`ExistingTextReading`).
+    private func confirmReadExistingText() {
+        let count = coordinator.existingText.refreshCount()
+        guard count > 0 else { return }
+        let copy = MenuText.readExistingTextConfirm(count: count)
+        let alert = NSAlert()
+        alert.messageText = copy.title
+        alert.informativeText = copy.message
+        alert.addButton(withTitle: copy.confirmButton) // the first button is the default (↩)
+        alert.addButton(withTitle: copy.cancelButton) // AppKit gives a "Cancel" button Esc
+        // An LSUIElement app is not active after a click in its menu: bring the alert to the front (real-Mac check).
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task { await coordinator.existingText.start() }
     }
 
     /// - Parameter tab: switch to this tab, also when the window is already open.
@@ -161,10 +221,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let index = coordinator.index
         // The index opens once at launch; when it failed, search shows the error state, never the empty state.
         let problem = coordinator.indexProblem ?? UserFacingProblem(message: "the index is not open")
-        return SearchViewModel { query, limit in
+        return SearchViewModel(search: { query, limit, now, calendar in
             guard let index else { throw IndexUnavailableError(problem: problem) }
-            return try index.search(query, limit: limit)
-        }
+            return try index.search(query, limit: limit, now: now, calendar: calendar)
+        }, sources: {
+            guard let index else { throw IndexUnavailableError(problem: problem) }
+            return try index.sources()
+        })
     }
 }
 

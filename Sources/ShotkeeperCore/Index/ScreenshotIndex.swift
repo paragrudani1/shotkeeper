@@ -4,6 +4,38 @@ public enum ProcessingStatus: String, Codable, Sendable, CaseIterable {
     case pending, done, failed, skipped
 }
 
+/// Where a row's on-device text recognition stands (`IndexedScreenshot.textStatus`; nil = never requested).
+public enum TextStatus: String, Codable, Sendable, CaseIterable {
+    /// Queued: the runner reads it (newest first, `ScreenshotIndex.newestPendingTextRow()`).
+    case pending
+    /// Read; the text is in `recognizedText`.
+    case done
+    /// Read, and the image has no text (`recognizedText` nil). Stored as `none`; not named `.none` in Swift, where
+    /// `textStatus == .none` would compare against Optional's nil.
+    case noText = "none"
+    /// The read failed; `textError` says why.
+    case failed
+}
+
+/// The text state a row had before "Read Text in Existing Screenshots…" queued it: what Stop puts back
+/// (`IndexedScreenshot.textStatusBeforeRun`, column `text_status_before_run`). A row's `textStatus` NULL means "never
+/// requested", so this is its own type: here nil means "not queued by a run".
+public enum TextStatusBeforeRun: String, Codable, Sendable, CaseIterable {
+    /// `textStatus` was nil (never requested): Stop sets it back to nil.
+    case notRequested = "not_requested"
+    /// `textStatus` was `.failed`: Stop sets it back to `.failed`. The reason stays in `textError` while the row is
+    /// queued (a read writes over it), so it needs no copy.
+    case failed
+}
+
+/// Whose title a row has (`IndexedScreenshot.titleSource`, migration 4; nil reads as `.model`).
+public enum TitleSource: String, Codable, Sendable, CaseIterable {
+    /// The model's title, or the original name when it was kept.
+    case model
+    /// A name the user typed (the toast's or the search window's Edit name). Analyze Again keeps it.
+    case user
+}
+
 /// One row of the index.
 public struct IndexedScreenshot: Equatable, Sendable {
     /// Assigned by the index; 0 for a row not yet saved.
@@ -31,13 +63,33 @@ public struct IndexedScreenshot: Equatable, Sendable {
     public var note: String?
     /// The user put this file back to its original name with Undo: never process it again (migration 2).
     public var restoredByUndo: Bool
+    /// The screenshot's text, read on the Mac (lines joined with "\n"); nil until read, or when it has none
+    /// (migration 3). Never sent anywhere; never put in `textError`, `lastError`, `note` or a log.
+    public var recognizedText: String?
+    /// nil = never requested (rows indexed before migration 3 stay nil until the user asks).
+    public var textStatus: TextStatus?
+    /// The recognizer id plus its settings (e.g. `vision-r3-accurate-h1/96-lc0`), so a settings change can find
+    /// rows to re-read.
+    public var textRecognizedBy: String?
+    /// Short reason for `textStatus == .failed` (e.g. "file missing"). Never contains recognized text. Kept while a
+    /// failed row is queued again (`pending`), until the read writes over it.
+    public var textError: String?
+    /// Set while the row is `pending` because "Read Text in Existing Screenshots…" queued it: the state Stop puts
+    /// back. nil for every other row, also a `pending` one queued by a new screenshot or by `requestText(id:)`.
+    /// Cleared when the row is read, asked for (`requestText`), saved as a fresh entry, or put back.
+    public var textStatusBeforeRun: TextStatusBeforeRun?
+    /// Whether `title` is the model's or one the user typed (migration 4). nil = from before migration 4 and not
+    /// renamed by the user then: read it as `.model`.
+    public var titleSource: TitleSource?
 
     public init(id: Int64 = 0, path: String, originalFilename: String, contentHash: String, capturedAt: Date? = nil,
                 processedAt: Date? = nil, title: String? = nil, titleConfidence: Double? = nil, sourceAppOrSite: String? = nil,
                 contentType: ContentType? = nil, description: String? = nil, tags: [String] = [], keyText: String? = nil,
                 dateMentioned: String? = nil, producedBy: String? = nil, billedInputTokens: Int? = nil,
                 status: ProcessingStatus = .pending, lastError: String? = nil, note: String? = nil,
-                restoredByUndo: Bool = false) {
+                restoredByUndo: Bool = false, recognizedText: String? = nil, textStatus: TextStatus? = nil,
+                textRecognizedBy: String? = nil, textError: String? = nil,
+                textStatusBeforeRun: TextStatusBeforeRun? = nil, titleSource: TitleSource? = nil) {
         self.id = id
         self.path = path
         self.originalFilename = originalFilename
@@ -58,6 +110,19 @@ public struct IndexedScreenshot: Equatable, Sendable {
         self.lastError = lastError
         self.note = note
         self.restoredByUndo = restoredByUndo
+        self.recognizedText = recognizedText
+        self.textStatus = textStatus
+        self.textRecognizedBy = textRecognizedBy
+        self.textError = textError
+        self.textStatusBeforeRun = textStatusBeforeRun
+        self.titleSource = titleSource
+    }
+
+    /// `pending` because "Read Text in Existing Screenshots…" queued it, and not read yet: Stop puts it back.
+    /// False for a row queued by a new screenshot's analysis. The index's SQL uses the same rule,
+    /// `ScreenshotIndex.queuedByRunCondition`; change both together.
+    public var isQueuedByReadExisting: Bool {
+        textStatus == .pending && textStatusBeforeRun != nil
     }
 
     /// Copies the analysis fields in.
@@ -75,6 +140,18 @@ public struct IndexedScreenshot: Equatable, Sendable {
     }
 }
 
+/// What one text recognition of a row found; written by
+/// `ScreenshotIndex.setRecognizedText(_:recognizedBy:id:ifContentHash:ifPath:)`.
+public enum TextRecognitionResult: Equatable, Sendable {
+    /// The joined lines → `.done`.
+    case text(String)
+    /// The image has no text → `.noText`, `recognizedText` nil.
+    case noText
+    /// The read failed → `.failed`, `reason` in `textError`. A short reason ("file missing", an error code), never
+    /// recognized text.
+    case failed(reason: String)
+}
+
 /// What the search window asks the index for (see `ScreenshotIndex.search(_:limit:)`).
 public struct ScreenshotQuery: Equatable, Sendable {
     /// Free text; empty = no text filter (recent first).
@@ -83,11 +160,18 @@ public struct ScreenshotQuery: Equatable, Sendable {
     public var contentType: ContentType?
     /// Only these paths (a batch from the toast); nil = the whole index.
     public var paths: [String]?
+    /// Only screenshots taken on these days (`COALESCE(captured_at, processed_at)`); nil = any time.
+    public var date: DateFilter?
+    /// Only screenshots from this app or site, in any spelling with the same `SourceKey`; nil = every source.
+    public var source: SourceKey?
 
-    public init(text: String = "", contentType: ContentType? = nil, paths: [String]? = nil) {
+    public init(text: String = "", contentType: ContentType? = nil, paths: [String]? = nil, date: DateFilter? = nil,
+                source: SourceKey? = nil) {
         self.text = text
         self.contentType = contentType
         self.paths = paths
+        self.date = date
+        self.source = source
     }
 }
 
@@ -234,6 +318,38 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
+    /// `updatePath(from:to:)` for row `id` only, and only while that row still has `oldPath`: the check and the
+    /// update are one transaction. Analyze Again uses it when its write conflicts after it moved the file, so the row
+    /// follows the file without a lookup-then-update gap in which another action could move the row (review of
+    /// PR #45). Returns false, writing nothing, when the row is gone or has another path.
+    @discardableResult
+    public func updatePath(id: Int64, from oldPath: String, to newPath: String) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            let updated = try db.transaction {
+                var found = false
+                try db.query("SELECT 1 FROM screenshots WHERE id = ? AND path = ? LIMIT 1",
+                             [.int(id), .text(oldPath)]) { _ in found = true }
+                guard found else { return false }
+                if oldPath == newPath { return true }
+                try db.query("DELETE FROM screenshots WHERE path = ? AND id != ? RETURNING id",
+                             [.text(newPath), .int(id)]) {
+                    changes.append(IndexChange(.removed, id: $0.int64(0), path: newPath))
+                }
+                try db.run("UPDATE screenshots SET path = ? WHERE id = ?", [.text(newPath), .int(id)])
+                changes.append(IndexChange(.updated, id: id, path: newPath))
+                return true
+            }
+            publish(changes)
+            return updated
+        }
+    }
+
+    /// The row with this id, wherever its file is now (ids are stable across renames and moves).
+    public func lookup(id: Int64) throws -> IndexedScreenshot? {
+        try select("WHERE id = ? LIMIT 1", [.int(id)]).first
+    }
+
     public func lookup(byPath path: String) throws -> IndexedScreenshot? {
         try select("WHERE path = ? LIMIT 1", [.text(path)]).first
     }
@@ -266,13 +382,298 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
+    /// A manual rename's title write (`ScreenshotProcessor.rename`): sets the row at `path` to `title` and `source`,
+    /// and appends `note` to its note ("a; b"; a nil `note` leaves the note as it is), in one statement. Not a
+    /// read-modify-`save`: a text read or a Stop of "Read Text in Existing Screenshots…" between the read and the save
+    /// would be undone by writing the old text columns back. A typed name passes `.user` and `renamedByUserNote`
+    /// (migration 4's backfill finds `"; renamed by the user"` at the end of a note: keep that form); "Use This Name"
+    /// passes the model's title, `.model` and nil. Returns false when no row has that path; publishes `.updated`
+    /// otherwise.
+    @discardableResult
+    public func recordTitle(path: String, title: String, source: TitleSource, note: String?) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            let note: SQLiteValue = .optional(note)
+            try db.query("""
+                UPDATE screenshots SET title = ?, title_source = ?,
+                    note = CASE WHEN ? IS NULL THEN note WHEN note IS NULL THEN ? ELSE note || '; ' || ? END
+                WHERE path = ? RETURNING id
+                """, [.text(title), .text(source.rawValue), note, note, note, .text(path)]) {
+                changes.append(IndexChange(.updated, id: $0.int64(0), path: path))
+            }
+            publish(changes)
+            return !changes.isEmpty
+        }
+    }
+
+    /// A manual rename's index write when the file moved (`ScreenshotProcessor.rename`): the row at `oldPath` gets
+    /// `newPath`, `title`, `source` and `note` (appended as in `recordTitle`) in ONE transaction, so a search can never
+    /// read the new path with the old title (wave 2 ticket 07 open item, fixed in ticket 08: a refresh between two
+    /// writes cleared the pending rename and lost the "no longer matches" line). A stale row already at `newPath` is
+    /// replaced, as `updatePath` does. Returns false when no row had `oldPath`. Publishes the replaced row's
+    /// `.removed` and one `.updated` for the row.
+    @discardableResult
+    public func recordRename(from oldPath: String, to newPath: String, title: String, source: TitleSource,
+                             note: String?) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            let updated = try db.transaction {
+                var id: Int64?
+                try db.query("SELECT id FROM screenshots WHERE path = ? LIMIT 1", [.text(oldPath)]) { id = $0.int64(0) }
+                guard let id else { return false }
+                if oldPath != newPath {
+                    try db.query("DELETE FROM screenshots WHERE path = ? RETURNING id", [.text(newPath)]) {
+                        changes.append(IndexChange(.removed, id: $0.int64(0), path: newPath))
+                    }
+                }
+                let note: SQLiteValue = .optional(note)
+                try db.run("""
+                    UPDATE screenshots SET path = ?, title = ?, title_source = ?,
+                        note = CASE WHEN ? IS NULL THEN note WHEN note IS NULL THEN ? ELSE note || '; ' || ? END
+                    WHERE id = ?
+                    """, [.text(newPath), .text(title), .text(source.rawValue), note, note, note, .int(id)])
+                guard db.changes > 0 else { return false }
+                changes.append(IndexChange(.updated, id: id, path: newPath))
+                return true
+            }
+            publish(changes)
+            return updated
+        }
+    }
+
+    /// Columns Analyze Again writes (`saveAnalyzedAgain`): the analysis, its bookkeeping and the fingerprint. Not the
+    /// text columns (the text runner's and "Read Text in Existing Screenshots…"'s), not `title_source` or
+    /// `restored_by_undo` (Edit name's, Use This Name's and Undo's), not `original_filename` or `captured_at`.
+    static let analyzedAgainColumns: Set<String> = [
+        "content_hash", "processed_at", "title", "title_confidence", "source_app_or_site", "content_type",
+        "description", "tags", "key_text", "date_mentioned", "produced_by", "billed_input_tokens", "status",
+        "last_error", "note",
+    ]
+
+    /// Analyze Again's write (`ScreenshotProcessor.reanalyze`), conditional like the text runner's: writes `entry`'s
+    /// `analyzedAgainColumns` (plus `text_status = pending` and a cleared `text_status_before_run` when the content
+    /// hash changed) and moves the row to `entry.path`, in one transaction, only if row `read.id` still has what the
+    /// re-analysis read and decided on: the same `path`, `content_hash`, `title`, `title_source` (nil = `model`) and
+    /// `restored_by_undo`, and `status = done`. Returns false and writes nothing otherwise: a sort, a Stop's or an
+    /// Undo's move, an Edit name, a Use This Name or a `process` run got there first (review open item, ticket 08).
+    /// A text read or a "Read Text in Existing Screenshots…" Stop meanwhile is not a conflict: those columns are not
+    /// written, so neither is undone.
+    ///
+    /// A stale row already at `entry.path` (when it differs) is replaced, as `updatePath` does. Publishes `.updated`
+    /// (and the stale row's `.removed`) only when it wrote.
+    @discardableResult
+    public func saveAnalyzedAgain(_ entry: IndexedScreenshot, ifUnchangedSince read: IndexedScreenshot) throws -> Bool {
+        let hashChanged = entry.contentHash != read.contentHash
+        let columns = Self.columns.filter { Self.analyzedAgainColumns.contains($0.name) }
+        var assignments = columns.map { "\($0.name) = ?" } + ["path = ?"]
+        var bindings = columns.map { $0.bind(entry) } + [.text(entry.path)]
+        if hashChanged {
+            assignments += ["text_status = ?", "text_status_before_run = NULL"]
+            bindings.append(.text(TextStatus.pending.rawValue))
+        }
+        let condition: [SQLiteValue] = [
+            .int(read.id), .text(read.path), .text(read.contentHash), .optional(read.title),
+            .text((read.titleSource ?? .model).rawValue), .int(read.restoredByUndo ? 1 : 0),
+            .text(ProcessingStatus.done.rawValue),
+        ]
+        return try lock.withLock {
+            var changes: [IndexChange] = []
+            let wrote = try db.transaction {
+                var unchanged = false
+                try db.query("""
+                    SELECT 1 FROM screenshots WHERE id = ? AND path = ? AND content_hash = ? AND title IS ?
+                        AND COALESCE(title_source, 'model') = ? AND restored_by_undo = ? AND status = ?
+                    """, condition) { _ in unchanged = true }
+                guard unchanged else { return false }
+                if entry.path != read.path {
+                    try db.query("DELETE FROM screenshots WHERE path = ? AND id != ? RETURNING id",
+                                 [.text(entry.path), .int(read.id)]) {
+                        changes.append(IndexChange(.removed, id: $0.int64(0), path: entry.path))
+                    }
+                }
+                try db.run("UPDATE screenshots SET \(assignments.joined(separator: ", ")) WHERE id = ?",
+                           bindings + [.int(read.id)])
+                changes.append(IndexChange(.updated, id: read.id, path: entry.path))
+                return true
+            }
+            publish(changes)
+            return wrote
+        }
+    }
+
+    /// The note a manual rename adds.
+    static let renamedByUserNote = "renamed by the user"
+
+    /// The conditional text write (spec "Text recognition: when it runs"): sets the text columns of row `id` only if
+    /// its `content_hash` still equals `contentHash` (the one read before recognizing), its `path` still equals `path`
+    /// (the file that was read) and its `textStatus` is still `.pending`. Returns whether it applied; publishes
+    /// `.updated` only then. A stale hash means the file changed during the read and the processor saved the row
+    /// again, so the late result is dropped (story 45). A changed path means the file was renamed or moved back by
+    /// Undo during the read: a "file missing" or Vision error from the old path must not stick, so the row stays
+    /// `pending` and is read again at its new path.
+    ///
+    /// Sets `textStatus` from `result` (`.done`, `.noText`, `.failed`), `recognizedText` (nil unless `.text`),
+    /// `textError` (nil unless `.failed`) and `textRecognizedBy`, and clears `textStatusBeforeRun` (the row is read,
+    /// so it is no longer a run's to put back); nothing else, so the analysis and `status` stay.
+    /// Privacy: the recognized text goes only into `recognized_text`. A failure reason must never contain it, and
+    /// nothing here logs it.
+    @discardableResult
+    public func setRecognizedText(_ result: TextRecognitionResult, recognizedBy: String, id: Int64,
+                                  ifContentHash contentHash: String, ifPath path: String) throws -> Bool {
+        let (status, text, error): (TextStatus, String?, String?) = switch result {
+        case .text(let text): (.done, text, nil)
+        case .noText: (.noText, nil, nil)
+        case .failed(let reason): (.failed, nil, reason)
+        }
+        return try lock.withLock {
+            var changes: [IndexChange] = []
+            try db.query("""
+                UPDATE screenshots SET text_status = ?, recognized_text = ?, text_error = ?, text_recognized_by = ?,
+                    text_status_before_run = NULL
+                WHERE id = ? AND content_hash = ? AND path = ? AND text_status = ? RETURNING path
+                """, [.text(status.rawValue), .optional(text), .optional(error), .text(recognizedBy), .int(id),
+                      .text(contentHash), .text(path), .text(TextStatus.pending.rawValue)]) {
+                changes.append(IndexChange(.updated, id: id, path: $0.text(0) ?? ""))
+            }
+            publish(changes)
+            return !changes.isEmpty
+        }
+    }
+
+    /// Queues row `id` for reading on request (ticket 07: Copy Text on a never-read row, "Read text again"): sets
+    /// `textStatus` to `.pending` if the row is analyzed (`done`) and was never read (NULL) or `failed`. A row already
+    /// `pending` stays so; if "Read Text in Existing Screenshots…" queued it, it leaves that run (`textStatusBeforeRun`
+    /// cleared), so Stop no longer puts back a row the user asked for (ticket 08). `textError` is kept until the read
+    /// writes over it. Returns whether the row is `pending` now; publishes `.updated` only when it changed the row, so
+    /// an open search shows "Reading text…" and the run counts the row out.
+    @discardableResult
+    public func requestText(id: Int64) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            try db.query("""
+                UPDATE screenshots SET text_status = ?, text_status_before_run = NULL
+                WHERE id = ? AND status = ?
+                    AND (text_status IS NULL OR text_status = ? OR \(Self.queuedByRunCondition))
+                RETURNING path
+                """, [.text(TextStatus.pending.rawValue), .int(id), .text(ProcessingStatus.done.rawValue),
+                      .text(TextStatus.failed.rawValue)] + Self.queuedByRunBindings) {
+                changes.append(IndexChange(.updated, id: id, path: $0.text(0) ?? ""))
+            }
+            publish(changes)
+            if !changes.isEmpty { return true }
+            var pending = false
+            try db.query("SELECT 1 FROM screenshots WHERE id = ? AND text_status = ?",
+                         [.int(id), .text(TextStatus.pending.rawValue)]) { _ in pending = true }
+            return pending
+        }
+    }
+
+    /// Row `id` while its `textStatus` is `.pending`; nil otherwise (read meanwhile, gone, or never queued).
+    public func pendingTextRow(id: Int64) throws -> IndexedScreenshot? {
+        try select("WHERE id = ? AND text_status = ?", [.int(id), .text(TextStatus.pending.rawValue)]).first
+    }
+
+    /// The text runner's next row: the newest with `textStatus == .pending`, by `COALESCE(captured_at, processed_at)`
+    /// (when it was taken, else when it was processed), then newest id. Nil when nothing waits.
+    public func newestPendingTextRow() throws -> IndexedScreenshot? {
+        try select("WHERE text_status = ? ORDER BY \(Self.takenAt("screenshots")) DESC, id DESC LIMIT 1",
+                   [.text(TextStatus.pending.rawValue)]).first
+    }
+
+    // MARK: Read Text in Existing Screenshots (wave 1 ticket 08)
+
+    /// The rows "Read Text in Existing Screenshots…" would read (spec "Existing rows on request"): analyzed (`done`)
+    /// rows whose text was never requested (`textStatus` nil) or could not be read (`.failed`).
+    public func existingTextToReadCount() throws -> Int {
+        try lock.withLock {
+            var count = 0
+            try db.query("SELECT COUNT(*) FROM screenshots WHERE \(Self.existingTextToReadCondition)",
+                         Self.existingTextToReadBindings) {
+                count = Int($0.int64(0))
+            }
+            return count
+        }
+    }
+
+    /// Marks the rows `existingTextToReadCount()` counts `pending`, so the text runner reads them (newest first, like
+    /// every `pending` row). Returns their ids; publishes `.updated` for each (that wakes the runner).
+    ///
+    /// The state to go back to on Stop is kept in the row, so it survives a quit: `text_status_before_run` is
+    /// `not_requested` or `failed` (`TextStatusBeforeRun`); a failed row keeps its reason in `text_error`.
+    /// `text_recognized_by` is left as it was. The runner's conditional write clears the column when the row is read,
+    /// `requestText(id:)` when the user asks for the row, and the processor's fresh entry for a re-analyzed file; such
+    /// rows stay `pending` on Stop.
+    @discardableResult
+    public func queueExistingForText() throws -> [Int64] {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            try db.query("""
+                UPDATE screenshots SET text_status = ?,
+                    text_status_before_run = CASE WHEN text_status IS NULL THEN ? ELSE ? END
+                WHERE \(Self.existingTextToReadCondition) RETURNING id, path
+                """, [.text(TextStatus.pending.rawValue), .text(TextStatusBeforeRun.notRequested.rawValue),
+                      .text(TextStatusBeforeRun.failed.rawValue)] + Self.existingTextToReadBindings) {
+                changes.append(IndexChange(.updated, id: $0.int64(0), path: $0.text(1) ?? ""))
+            }
+            publish(changes)
+            return changes.map(\.id)
+        }
+    }
+
+    /// Stop: rows still `pending` from `queueExistingForText()` go back to never requested (nil, no reason) or
+    /// `.failed` with the reason they kept. Rows already read, rows the user asked for, and rows queued by new
+    /// screenshots are not touched. Returns their ids; publishes `.updated` for each. A read in progress for one of
+    /// them is then refused by the conditional write.
+    @discardableResult
+    public func unqueueExistingText() throws -> [Int64] {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            try db.query("""
+                UPDATE screenshots SET
+                    text_status = CASE WHEN text_status_before_run = ? THEN ? ELSE NULL END,
+                    text_error = CASE WHEN text_status_before_run = ? THEN text_error ELSE NULL END,
+                    text_status_before_run = NULL
+                WHERE \(Self.queuedByRunCondition) RETURNING id, path
+                """, [.text(TextStatusBeforeRun.failed.rawValue), .text(TextStatus.failed.rawValue),
+                      .text(TextStatusBeforeRun.failed.rawValue)] + Self.queuedByRunBindings) {
+                changes.append(IndexChange(.updated, id: $0.int64(0), path: $0.text(1) ?? ""))
+            }
+            publish(changes)
+            return changes.map(\.id)
+        }
+    }
+
+    /// Ids of the rows still `pending` from `queueExistingForText()` (a run to continue after a relaunch).
+    public func queuedExistingTextIDs() throws -> [Int64] {
+        try lock.withLock {
+            var ids: [Int64] = []
+            try db.query("SELECT id FROM screenshots WHERE \(Self.queuedByRunCondition)", Self.queuedByRunBindings) {
+                ids.append($0.int64(0))
+            }
+            return ids
+        }
+    }
+
+    /// The rows "Read Text in Existing Screenshots…" reads; bind `existingTextToReadBindings` for its `?`s.
+    private static let existingTextToReadCondition = "status = ? AND (text_status IS NULL OR text_status = ?)"
+    private static var existingTextToReadBindings: [SQLiteValue] {
+        [.text(ProcessingStatus.done.rawValue), .text(TextStatus.failed.rawValue)]
+    }
+
+    /// The one SQL copy of the "queued by a run" rule: `pending` because "Read Text in Existing Screenshots…" queued it,
+    /// and not read yet (`IndexedScreenshot.isQueuedByReadExisting` on a loaded row). Bind `queuedByRunBindings` for
+    /// its `?`.
+    private static let queuedByRunCondition = "(text_status = ? AND text_status_before_run IS NOT NULL)"
+    private static var queuedByRunBindings: [SQLiteValue] { [.text(TextStatus.pending.rawValue)] }
+
     /// E.g. pending/failed rows to re-enqueue at launch.
     public func entries(withStatus status: ProcessingStatus, limit: Int = 500) throws -> [IndexedScreenshot] {
         try select("WHERE status = ? ORDER BY id LIMIT ?", [.text(status.rawValue), .int(Int64(limit))])
     }
 
-    /// Free-text search. Each term is prefix-matched and all terms must match (AND). Ranked by bm25 with
-    /// title > tags > description > source > key text. An empty (or punctuation-only) query returns `recent(limit:)`.
+    /// Free-text search. Each term is prefix-matched and all terms must match (AND), each in any FTS column, the
+    /// recognized text included. Ranked by bm25 with title > tags > description > source > key text > recognized text
+    /// (`ftsColumns`). An empty (or punctuation-only) query returns `recent(limit:)`.
     public func search(_ text: String, limit: Int = 50) throws -> [IndexedScreenshot] {
         guard let match = Self.ftsQuery(text) else { return try recent(limit: limit) }
         return try lock.withLock {
@@ -288,14 +689,45 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
-    /// The search window's query: free text (same rules as `search(_:limit:)`), an optional content-type chip and an
-    /// optional set of paths (a batch from the toast's "View in Search"), all combined with AND. Only `done` rows
-    /// (analyzed screenshots) are considered, so `totalCount` matches the menu's "214 screenshots in the index".
-    /// Text → bm25 rank; no text → most recently processed first.
-    public func search(_ query: ScreenshotQuery, limit: Int = 50) throws -> ScreenshotSearchResult {
+    /// The search window's query: free text (same rules as `search(_:limit:)`), an optional content-type chip, an
+    /// optional set of paths (a batch from the toast's "View in Search"), an optional date filter and an optional
+    /// source, all combined with AND. Only `done` rows (analyzed screenshots) are considered, so `totalCount` matches the menu's
+    /// "214 screenshots in the index". The date filter is resolved here, against `now` and `calendar`, so "today" is
+    /// today on every call (spec story 5).
+    /// The source is resolved to the raw spellings in the index with that key; a key with no rows left finds nothing.
+    /// Text → bm25 rank; no text → most recently processed first, or with a date or source filter newest taken first
+    /// (the date the rows show, so the list and its labels agree).
+    public func search(_ query: ScreenshotQuery, limit: Int = 50, now: Date = Date(),
+                       calendar: Calendar = .current) throws -> ScreenshotSearchResult {
+        try lock.withLock {
+            let spellings = try query.source.map(sourceSpellings) ?? []
+            let sql = Self.searchSQL(query, sourceSpellings: spellings, now: now, calendar: calendar)
+            var result = ScreenshotSearchResult(rows: [], matchCount: 0, totalCount: 0)
+            try db.query(sql.select, sql.bindings + [.int(Int64(max(0, limit)))]) { result.rows.append(Self.row($0)) }
+            try db.query(sql.count, sql.bindings) { result.matchCount = Int($0.int64(0)) }
+            try db.query("SELECT COUNT(*) FROM screenshots WHERE status = 'done'") { result.totalCount = Int($0.int64(0)) }
+            return result
+        }
+    }
+
+    /// The raw `source_app_or_site` values whose `SourceKey` is `key` (any status, so a row analyzed later still
+    /// matches). Reads only the `screenshots_source_app_or_site` index. Call with the lock held.
+    private func sourceSpellings(_ key: SourceKey) throws -> [String] {
+        var spellings: [String] = []
+        try db.query("SELECT DISTINCT source_app_or_site FROM screenshots WHERE source_app_or_site IS NOT NULL") {
+            if let raw = $0.text(0), SourceKey(raw) == key { spellings.append(raw) }
+        }
+        return spellings
+    }
+
+    /// The statements `search(_:limit:now:calendar:)` runs: `select` ends in `LIMIT ?` (bind the limit after
+    /// `bindings`), `count` takes `bindings` alone. `sourceSpellings` are the raw values `query.source` stands for.
+    /// Internal so a test can check their query plan.
+    static func searchSQL(_ query: ScreenshotQuery, sourceSpellings: [String] = [], now: Date,
+                          calendar: Calendar) -> (select: String, count: String, bindings: [SQLiteValue]) {
         var conditions = ["s.status = 'done'"]
         var bindings: [SQLiteValue] = []
-        let match = Self.ftsQuery(query.text)
+        let match = ftsQuery(query.text)
         if let match {
             conditions.append("screenshots_fts MATCH ?")
             bindings.append(.text(match))
@@ -307,24 +739,54 @@ public final class ScreenshotIndex: @unchecked Sendable {
         if let paths = query.paths {
             // One JSON-array binding instead of one `?` per path: a batch can hold hundreds of files.
             // json_each: https://www.sqlite.org/json1.html#jeach (built into SQLite since 3.38).
-            let json = (try? JSONEncoder().encode(paths)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
             conditions.append("s.path IN (SELECT value FROM json_each(?))")
-            bindings.append(.text(json))
+            bindings.append(.text(jsonArray(paths)))
+        }
+        if query.source != nil {
+            // The spellings of the chosen source, the same pattern as the batch paths (spec "Filtering by source").
+            conditions.append("s.source_app_or_site IN (SELECT value FROM json_each(?))")
+            bindings.append(.text(jsonArray(sourceSpellings)))
+        }
+        if let date = query.date {
+            // The date the result row and the preview's "Taken" show (`SearchResultItem.date`). The same expression
+            // as the `screenshots_taken_at` index (migration 3), so SQLite can use it.
+            let days = date.interval(now: now, calendar: calendar)
+            conditions.append("\(takenAt()) >= ? AND \(takenAt()) < ?")
+            bindings += [.optional(days.lowerBound), .optional(days.upperBound)]
         }
         let from = match == nil
             ? "FROM screenshots s"
             : "FROM screenshots_fts JOIN screenshots s ON s.id = screenshots_fts.rowid"
         let whereClause = "WHERE " + conditions.joined(separator: " AND ")
-        let order = match == nil
-            ? "ORDER BY COALESCE(s.processed_at, s.captured_at, 0) DESC, s.id DESC"
-            : "ORDER BY bm25(screenshots_fts, \(Self.bm25Weights)), s.id DESC"
-        return try lock.withLock {
-            var result = ScreenshotSearchResult(rows: [], matchCount: 0, totalCount: 0)
-            try db.query("SELECT \(Self.selectColumns("s")) \(from) \(whereClause) \(order) LIMIT ?",
-                         bindings + [.int(Int64(max(0, limit)))]) { result.rows.append(Self.row($0)) }
-            try db.query("SELECT COUNT(*) \(from) \(whereClause)", bindings) { result.matchCount = Int($0.int64(0)) }
-            try db.query("SELECT COUNT(*) FROM screenshots WHERE status = 'done'") { result.totalCount = Int($0.int64(0)) }
-            return result
+        let order = match != nil ? "ORDER BY bm25(screenshots_fts, \(bm25Weights)), s.id DESC"
+            : query.date != nil || query.source != nil ? "ORDER BY \(takenAt()) DESC, s.id DESC"
+            : "ORDER BY COALESCE(s.processed_at, s.captured_at, 0) DESC, s.id DESC"
+        return ("SELECT \(selectColumns("s")) \(from) \(whereClause) \(order) LIMIT ?",
+                "SELECT COUNT(*) \(from) \(whereClause)", bindings)
+    }
+
+    /// A JSON array of strings: the `tags` column and the `json_each` bindings.
+    private static func jsonArray(_ values: [String]) -> String {
+        (try? JSONEncoder().encode(values)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+    }
+
+    /// When a screenshot was taken, else when it was processed: what the date filter, the result rows and the text
+    /// runner's order use. `alias` is the table name or alias the columns are qualified with.
+    private static func takenAt(_ alias: String = "s") -> String {
+        "COALESCE(\(alias).captured_at, \(alias).processed_at)"
+    }
+
+    /// The source list for the source filter: one `SourceFacet` per `SourceKey` over all analyzed (`done`) rows,
+    /// highest count first, then by name. Rows without a source are left out. Counts cover the whole index, not a query
+    /// (wave 1 spec, "Filter model"). Groups by raw value in SQL, then merges the groups by key in Swift.
+    public func sources() throws -> [SourceFacet] {
+        try lock.withLock {
+            var spellings: [(raw: String, count: Int)] = []
+            try db.query("""
+                SELECT source_app_or_site, COUNT(*) FROM screenshots
+                WHERE status = 'done' AND source_app_or_site IS NOT NULL GROUP BY source_app_or_site
+                """) { spellings.append(($0.text(0) ?? "", Int($0.int64(1)))) }
+            return SourceFacet.merge(spellings)
         }
     }
 
@@ -355,14 +817,26 @@ public final class ScreenshotIndex: @unchecked Sendable {
 
     // MARK: - Schema
 
-    /// FTS column order: title, tags, description, key_text, source_app_or_site.
-    static let bm25Weights = "10.0, 6.0, 3.0, 1.0, 2.0"
+    /// The `screenshots_fts` columns in FTS order, each with its bm25 weight: the one list the FTS table, its triggers
+    /// (migration 3 on) and `bm25Weights` come from, so they cannot drift apart. Kept apart from `columns` because
+    /// FTS order and weights are not column properties.
+    ///
+    /// 2026-11-28 (wave 1, ticket 01): recognized text joins the match at the lowest weight, so a title hit counts 20x
+    /// a hit only in the text (spec "FTS match and ranking"). Changing this list needs a new migration that rebuilds
+    /// FTS with it; migration 3 must then get its own frozen copy of today's list (shipped steps never change).
+    static let ftsColumns: [(name: String, weight: Double)] = [
+        ("title", 10), ("tags", 6), ("description", 3), ("key_text", 1), ("source_app_or_site", 2),
+        ("recognized_text", 0.5),
+    ]
+
+    /// `bm25()` weights in `ftsColumns` order: "10.0, 6.0, 3.0, 1.0, 2.0, 0.5".
+    static let bm25Weights = ftsColumns.map { String($0.weight) }.joined(separator: ", ")
 
     /// Every column except `id`, in table order. The one place a column is declared: `CREATE TABLE` (migration 1),
     /// `ALTER TABLE ... ADD COLUMN` (later migrations), the upsert, its bindings and the row read all come from here.
     ///
     /// Adding a column (2026-11-28): append one entry with the next `addedIn` version, add
-    /// `SQLiteMigration(version: n, statements: addColumns("new_column"))` to `migrations`, and add `n: ["new_column"]`
+    /// `SQLiteMigration(version: n, statements: addColumns("new_column"))` to `migrations`, and append `(n, ["new_column"])`
     /// to the test's `shippedColumns`. The migration line names its columns, so two PRs that both take version n add
     /// different lines at the same spot and git reports a conflict; keeping both lines fails the versions test, and a
     /// column moved to the wrong migration fails the `addedIn` and `shippedColumns` tests. The second PR to merge
@@ -383,7 +857,7 @@ public final class ScreenshotIndex: @unchecked Sendable {
         IndexColumn("content_type", "TEXT", bind: { .optional($0.contentType?.rawValue) },
                     read: { $0.contentType = $1.text.flatMap(ContentType.init(rawValue:)) }),
         IndexColumn("description", "TEXT", bind: { .optional($0.description) }, read: { $0.description = $1.text }),
-        IndexColumn("tags", "TEXT NOT NULL DEFAULT '[]'", bind: { .text(tagsJSON($0.tags)) },
+        IndexColumn("tags", "TEXT NOT NULL DEFAULT '[]'", bind: { .text(jsonArray($0.tags)) },
                     read: { $0.tags = $1.text.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? [] }),
         IndexColumn("key_text", "TEXT", bind: { .optional($0.keyText) }, read: { $0.keyText = $1.text }),
         IndexColumn("date_mentioned", "TEXT", bind: { .optional($0.dateMentioned) }, read: { $0.dateMentioned = $1.text }),
@@ -398,6 +872,23 @@ public final class ScreenshotIndex: @unchecked Sendable {
         // restart or when its content fingerprint changes.
         IndexColumn("restored_by_undo", "INTEGER NOT NULL DEFAULT 0", addedIn: 2,
                     bind: { .int($0.restoredByUndo ? 1 : 0) }, read: { $0.restoredByUndo = ($1.int ?? 0) != 0 }),
+        // 2026-11-28 (wave 1, ticket 01): on-device text recognition. Rows from before get NULLs (not requested).
+        IndexColumn("recognized_text", "TEXT", addedIn: 3,
+                    bind: { .optional($0.recognizedText) }, read: { $0.recognizedText = $1.text }),
+        IndexColumn("text_status", "TEXT", addedIn: 3, bind: { .optional($0.textStatus?.rawValue) },
+                    read: { $0.textStatus = $1.text.flatMap(TextStatus.init(rawValue:)) }),
+        IndexColumn("text_recognized_by", "TEXT", addedIn: 3,
+                    bind: { .optional($0.textRecognizedBy) }, read: { $0.textRecognizedBy = $1.text }),
+        IndexColumn("text_error", "TEXT", addedIn: 3,
+                    bind: { .optional($0.textError) }, read: { $0.textError = $1.text }),
+        // 2026-11-28 (wave 1, ticket 08): what "Read Text in Existing Screenshots…" puts back on Stop. Added to
+        // migration 3 before it shipped (Parag's decision; wiki "search-filters-and-text", ticket 08).
+        IndexColumn("text_status_before_run", "TEXT", addedIn: 3, bind: { .optional($0.textStatusBeforeRun?.rawValue) },
+                    read: { $0.textStatusBeforeRun = $1.text.flatMap(TextStatusBeforeRun.init(rawValue:)) }),
+        // 2026-11-28 (wave 2, ticket 02): whose title the row has. NULL = the model's (rows from before, see
+        // migration 4's backfill).
+        IndexColumn("title_source", "TEXT", addedIn: 4, bind: { .optional($0.titleSource?.rawValue) },
+                    read: { $0.titleSource = $1.text.flatMap(TitleSource.init(rawValue:)) }),
     ]
 
     /// Applied in order by `SQLiteDatabase.migrate`; `user_version` is the last one applied. Versions are 1, 2, 3, ...
@@ -436,6 +927,23 @@ public final class ScreenshotIndex: @unchecked Sendable {
             """,
         ]),
         SQLiteMigration(version: 2, statements: addColumns("restored_by_undo")),
+        SQLiteMigration(version: 3, statements:
+            addColumns("recognized_text", "text_status", "text_recognized_by", "text_error", "text_status_before_run")
+                + rebuildFTS(ftsColumns.map(\.name)) + [
+            // Story 23: the date filter's condition, matched exactly by the expression (SQLite uses an expression index
+            // only for the identical expression: https://www.sqlite.org/expridx.html).
+            "CREATE INDEX screenshots_taken_at ON screenshots(COALESCE(captured_at, processed_at))",
+            "CREATE INDEX screenshots_source_app_or_site ON screenshots(source_app_or_site)",
+            // The text runner's queue: only `pending` rows are in it (https://www.sqlite.org/partialindex.html).
+            "CREATE INDEX screenshots_text_pending ON screenshots(text_status) WHERE text_status = 'pending'",
+        ]),
+        // Wave 2 (spec "Index schema"): names typed in the toast before this migration count as the user's. They are
+        // found by the note `rename(_:to:)` has appended at the end since `02e6420`: the whole note, or its last `; `
+        // part (GLOB is case-sensitive). Not anywhere in the note: `process` notes can quote an error that contains the
+        // model's title. Every other row stays NULL (= the model's). `title_source` is not an FTS column.
+        SQLiteMigration(version: 4, statements: addColumns("title_source") + [
+            "UPDATE screenshots SET title_source = 'user' WHERE note = 'renamed by the user' OR note GLOB '*; renamed by the user'",
+        ]),
     ]
 
     /// Upsert by path; returns the row id.
@@ -459,8 +967,44 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
-    private static func tagsJSON(_ tags: [String]) -> String {
-        (try? JSONEncoder().encode(tags)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+    /// Replaces `screenshots_fts` and its three triggers with ones over `ftsColumns`, then refills it from
+    /// `screenshots`. An FTS5 table cannot gain a column, so it is dropped and created again. The `'rebuild'` command
+    /// discards the full-text index and rebuilds it from the external content table (https://www.sqlite.org/fts5.html,
+    /// "The 'rebuild' Command"). The triggers follow
+    /// "External Content Tables" on the same page (an update deletes the old values, then inserts the new ones).
+    static func rebuildFTS(_ ftsColumns: [String]) -> [String] {
+        let list = ftsColumns.joined(separator: ", ")
+        let old = ftsColumns.map { "old.\($0)" }.joined(separator: ", ")
+        let new = ftsColumns.map { "new.\($0)" }.joined(separator: ", ")
+        return [
+            "DROP TRIGGER screenshots_ai",
+            "DROP TRIGGER screenshots_ad",
+            "DROP TRIGGER screenshots_au",
+            "DROP TABLE screenshots_fts",
+            """
+            CREATE VIRTUAL TABLE screenshots_fts USING fts5(
+                \(list),
+                content='screenshots', content_rowid='id', tokenize='unicode61 remove_diacritics 2'
+            )
+            """,
+            """
+            CREATE TRIGGER screenshots_ai AFTER INSERT ON screenshots BEGIN
+                INSERT INTO screenshots_fts(rowid, \(list)) VALUES (new.id, \(new));
+            END
+            """,
+            """
+            CREATE TRIGGER screenshots_ad AFTER DELETE ON screenshots BEGIN
+                INSERT INTO screenshots_fts(screenshots_fts, rowid, \(list)) VALUES ('delete', old.id, \(old));
+            END
+            """,
+            """
+            CREATE TRIGGER screenshots_au AFTER UPDATE OF \(list) ON screenshots BEGIN
+                INSERT INTO screenshots_fts(screenshots_fts, rowid, \(list)) VALUES ('delete', old.id, \(old));
+                INSERT INTO screenshots_fts(rowid, \(list)) VALUES (new.id, \(new));
+            END
+            """,
+            "INSERT INTO screenshots_fts(screenshots_fts) VALUES ('rebuild')",
+        ]
     }
 
     /// `id` then every column, so `row(_:)` finds each value at the position its column has in this list.

@@ -2,8 +2,18 @@ import Foundation
 import Observation
 import ShotkeeperCore
 
-/// Wires core to the platform: settings file, index, undo log, the active analyzer, processing queue, folder
-/// watcher, and the managed local model server. Everything the menu, setup, settings and search UI do goes through here.
+/// Wires core to the platform: settings file, index, undo log, the active analyzer, processing queue, and the managed
+/// local model server. Everything the menu, setup, settings and search UI do goes through here.
+///
+/// The coordinator is the wiring point; behaviour that grows with features lives in its parts:
+/// - `capture` (`FolderCapture`): the watched folder and Process Existing.
+/// - `fileActions` (`FileActions`): undo and rename of processed files, "Sort Existing Screenshots…"
+///   (`fileActions.sorting`), Analyze Again (`FileActions+Retitle.swift`); the Bin goes there.
+/// - `updates` (`UpdateChecks`): "Check for Updates…" through Sparkle; started with the services.
+/// - `textRunner` (core `TextRecognitionRunner` with `VisionTextRecognizer`): reads the text of analyzed screenshots.
+/// - `existingText` (`ExistingTextReading`): "Read Text in Existing Screenshots…" and "Stop Reading Text".
+/// - Test Connection is in `ConnectionTest.swift`.
+/// New parts follow the same shape: their own file, a small host protocol the coordinator implements.
 ///
 /// `startServices()` is separate from `init` so unit tests can build a coordinator (temp folder, in-memory
 /// credentials) without watching folders or registering anything with the system.
@@ -30,16 +40,14 @@ final class AppCoordinator {
         }
     }
     private var message = ExpiringMessage()
-    private(set) var watchedFolder: URL?
-    /// The folder watcher runs. It starts only once the backend is usable (core `BackendGate`): nothing is queued,
-    /// and later uploaded, before the user chose where screenshots go. Once started it keeps running for the
-    /// session, so a token removed later shows the "Needs attention" hold instead of silently ignoring screenshots.
-    private(set) var isWatching = false
     /// Whether the chosen backend may analyze screenshots now. Updated on every settings or secret change.
     private(set) var readiness: BackendReadiness = .notConfigured("Starting")
-    /// The menu's "Recent" rows (last 5 processed), the "Undo: <title>" target and the index count.
+    /// The menu's "Recent" rows (last 5 processed), the Undo target and the index count.
     private(set) var recentItems: [RecentItem] = []
-    private(set) var undoCandidate: UndoRecord?
+    /// What the menu's Undo takes back: the newest record, or the whole last sort (`UndoAction.isBatch`).
+    private(set) var undoAction: UndoAction?
+    /// The newest undoable record ("Undo: <title>").
+    var undoCandidate: UndoRecord? { undoAction?.records.last }
     private(set) var indexedCount: Int?
     /// Bumped after each rename; the menu bar icon pulses when it changes.
     private(set) var renamePulse = 0
@@ -67,25 +75,40 @@ final class AppCoordinator {
     @ObservationIgnored private(set) var index: ScreenshotIndex?
     @ObservationIgnored private var undoLog: UndoLog?
     @ObservationIgnored private var processor: ScreenshotProcessor?
+    /// Reads the text of new screenshots on this Mac (Vision), one at a time; started with the services, stopped on
+    /// quit. `pending` rows wait in the index for the next launch.
+    @ObservationIgnored private var textRunner: TextRecognitionRunner?
     @ObservationIgnored private(set) var queue: ProcessingQueue?
     /// The analyzer and the settings it was built from, replaced together on every rebuild. The processor reads this
     /// pair once right before `analyze` and decides consent on it (`UploadConsent.decide`), so a rebuild while a job
     /// prepares its image cannot send that job to a backend the decision did not cover.
     @ObservationIgnored private let analyzerBox: LockedValue<AnalyzerSnapshot>
     @ObservationIgnored private var statusTask: Task<Void, Never>?
-    @ObservationIgnored private var watcher: FolderWatcher?
-    @ObservationIgnored private var watchTask: Task<Void, Never>?
-    @ObservationIgnored private var detector = ScreenshotDetector()
+    @ObservationIgnored private var jobStatesTask: Task<Void, Never>?
+    /// Analyze Again jobs by row id, from the queue's per-job states and the handler's results (core).
+    @ObservationIgnored private(set) var analyzeAgain = AnalyzeAgainTracker()
+    @ObservationIgnored private let analyzeAgainSink = LockedValue<(@MainActor @Sendable (AnalyzeAgainSignal) -> Void)?>(nil)
+    /// Analyze Again jobs changed (the search panel's row indicators and status line). Set by the app delegate.
+    @ObservationIgnored var onAnalyzeAgainJobs: (([Int64: QueueJobState]) -> Void)?
+    /// An Analyze Again job ended: the panel shows it, or a toast when the panel is hidden. Set by the app delegate.
+    @ObservationIgnored var onAnalyzeAgainResult: ((Int64, AnalyzeAgainResult) -> Void)?
     @ObservationIgnored private var servicesStarted = false
     @ObservationIgnored private var messageExpiryTask: Task<Void, Never>?
     @ObservationIgnored private var toastBatcher = ToastBatcher()
     @ObservationIgnored private var lastSoundAt: Date?
     @ObservationIgnored private let eventSink = LockedValue<(@MainActor @Sendable (ScreenshotEvent) -> Void)?>(nil)
-    /// Issues "Process Existing Screenshots…" requests (the destination selected at the click). The queue carries each
-    /// with its job for the whole job; all are invalidated when the backend, endpoint or grants change.
-    @ObservationIgnored let processExistingRequests = ProcessExistingRequests()
-    /// Called on the main actor after Process Existing's folder scan (tests change the destination here).
-    @ObservationIgnored var afterProcessExistingScan: (() -> Void)?
+    /// Issues the user's upload requests ("Process Existing Screenshots…"; the destination selected at the click). The
+    /// queue carries each with its job for the whole job; all are invalidated when the backend, endpoint or grants
+    /// change.
+    @ObservationIgnored let userUploadRequests = UserUploadRequests()
+    /// The watched folder and Process Existing (observable: the menu reads `watchedFolder` and `isWatching`).
+    let capture: FolderCapture
+    /// Undo and rename of processed files.
+    @ObservationIgnored let fileActions: FileActions
+    /// "Check for Updates…" (observable: the menu reads `canCheckForUpdates`).
+    let updates: UpdateChecks
+    /// "Read Text in Existing Screenshots…" (observable: the menu reads its progress and count).
+    let existingText: ExistingTextReading
     /// Extra listeners for pipeline events (setup's "Try it now" step), keyed by the id `addEventObserver` returned.
     @ObservationIgnored private var eventObservers: [UUID: @MainActor (ScreenshotEvent) -> Void] = [:]
     /// Shows a toast (set by the app delegate; nil in unit tests unless a test sets it).
@@ -106,6 +129,10 @@ final class AppCoordinator {
         self.settings = store.current
         self.analyzerBox = LockedValue(AnalyzerSnapshot(analyzer: UnconfiguredAnalyzer(backendID: "none", reason: "Starting"),
                                                         settings: store.current))
+        self.capture = FolderCapture()
+        self.fileActions = FileActions()
+        self.updates = UpdateChecks()
+        self.existingText = ExistingTextReading()
 
         let phaseSink = LockedValue<(@MainActor @Sendable (RuntimePhase) -> Void)?>(nil)
         let bytesSink = LockedValue<(@MainActor @Sendable (Int64) -> Void)?>(nil)
@@ -115,10 +142,16 @@ final class AppCoordinator {
                                               onDownloadBytes: { bytes in Task { @MainActor in bytesSink.value?(bytes) } })
         phaseSink.value = { [weak self] phase in self?.applyRuntimePhase(phase) }
         bytesSink.value = { [weak self] bytes in self?.recordDownloadBytes(bytes) }
+        capture.host = self
+        fileActions.host = self
+        fileActions.sorting.watchedFolder = { [weak self] in self?.capture.folderToWatch }
+        existingText.host = self
 
         openStorage()
         rebuildAnalyzer()
         eventSink.value = { [weak self] event in self?.handle(event) }
+        analyzeAgainSink.value = { [weak self] signal in self?.handle(signal) }
+        fileActions.analyzeAgainHost = self
         buildQueue()
         refreshHistory()
         Task { await localRuntime.refresh(for: localVariant) }
@@ -166,11 +199,11 @@ final class AppCoordinator {
     /// The menu's second line while the folder is not watched because no backend is usable ("Not watching yet"),
     /// nil while watching or about to start.
     var notWatchingReason: String? {
-        isWatching ? nil : BackendGate.statusReason(for: readiness)
+        capture.isWatching ? nil : BackendGate.statusReason(for: readiness)
     }
 
     /// Watching, but the selected backend's destination is not allowed: new screenshots are skipped.
-    var isSkippingForConsent: Bool { isWatching && readiness == .needsConsent }
+    var isSkippingForConsent: Bool { capture.isWatching && readiness == .needsConsent }
 
     var statusLine: String {
         if let startupError { return "Error: \(startupError)" }
@@ -205,39 +238,56 @@ final class AppCoordinator {
             let box = analyzerBox
             self.index = index
             self.undoLog = undoLog
-            self.processor = ScreenshotProcessor(
+            let processor = ScreenshotProcessor(
                 snapshot: { box.value },
                 imagePreparer: SettingsDrivenImagePreparer(settings: { store.current }),
                 metadataWriter: XattrMetadataWriter(),
                 index: index, undoLog: undoLog)
+            self.processor = processor
+            fileActions.processor = processor
+            textRunner = TextRecognitionRunner(index: index, recognizer: VisionTextRecognizer())
+            existingText.attach(index: index, stateFile: AppPaths.readExistingTextFile(in: supportDirectory))
         } catch {
             indexProblem = UserFacingError.problem(for: error)
             startupError = "Could not open the index: \(StatusText.describe(error))"
         }
     }
 
-    /// Watching, login item, leftover-server cleanup, and re-queueing interrupted work. Not called by unit tests.
+    /// Watching, login item, leftover-server cleanup, re-queueing interrupted work, and the updater (which does not
+    /// start under unit tests, some of which call this).
     func startServices() {
         guard !servicesStarted else { return }
         servicesStarted = true
+        updates.start()
         Task { await localRuntime.cleanUpAfterPreviousRun() }
+        // Not gated on the backend or Pause: reading is local, and rows are only `pending` after an analysis or the
+        // user's "Read Text in Existing Screenshots…". A run of that left at quit resumes first, so it counts every read.
+        let textRunner = self.textRunner
+        let existingText = self.existingText
+        Task {
+            await existingText.resume()
+            await textRunner?.start()
+        }
         startWatchingIfReady()
     }
 
     /// Starts the watcher (and re-queues interrupted work) once services run and the backend is usable.
     private func startWatchingIfReady() {
-        guard servicesStarted, !isWatching, readiness == .ready else { return }
-        isWatching = true
-        restartWatcher()
-        if let index, let queue, let pending = try? index.entries(withStatus: .pending) {
-            Task { for entry in pending { await queue.enqueue(URL(fileURLWithPath: entry.path)) } }
-        }
+        guard servicesStarted, readiness == .ready else { return }
+        capture.startWatching()
     }
 
     func stopServices() {
-        watchTask?.cancel()
-        watcher?.stop()
+        capture.stop()
+        if let textRunner { Task { await textRunner.stop() } }
         Task { await localRuntime.stop() }
+    }
+
+    /// Copy Text on a never-read row, or "Read text again" (wave 1 ticket 07): reads row `id` now, ahead of the queue
+    /// (`TextRecognitionRunner.readNow`). False when the index never opened or the row can't be queued.
+    func readTextNow(id: Int64) async throws -> Bool {
+        guard let textRunner else { return false }
+        return try await textRunner.readNow(id: id)
     }
 
     // MARK: Settings
@@ -253,8 +303,8 @@ final class AppCoordinator {
         let destinationChanged = new.backend != old.backend || new.customEndpointURL != old.customEndpointURL
             || new.uploadGrants != old.uploadGrants
             || OpenRouterBackend.effectiveModel(new.openRouterModel) != OpenRouterBackend.effectiveModel(old.openRouterModel)
-        // A Process Existing request was for the destination selected then: never carried to another one.
-        if destinationChanged { processExistingRequests.invalidateAll() }
+        // A user upload request was for the destination selected then: never carried to another one.
+        if destinationChanged { userUploadRequests.invalidateAll() }
         if destinationChanged || new.clairicAccountID != old.clairicAccountID || new.customModelName != old.customModelName
             || new.openRouterModel != old.openRouterModel
             || new.localModelVariantID != old.localModelVariantID { // consent un-holds cloud backends
@@ -270,7 +320,7 @@ final class AppCoordinator {
             let rate = max(1, new.requestsPerMinute)
             Task { await queue.setRequestsPerMinute(rate) }
         }
-        if new.watchedFolderOverride != old.watchedFolderOverride, isWatching { restartWatcher() }
+        if new.watchedFolderOverride != old.watchedFolderOverride { capture.watchedFolderSettingChanged() }
         if new.idleTimeoutMinutes != old.idleTimeoutMinutes {
             let minutes = new.idleTimeoutMinutes
             Task { await localRuntime.setIdleTimeout(minutes: minutes) }
@@ -425,12 +475,31 @@ final class AppCoordinator {
         let configuration = ProcessingQueue.Configuration(concurrency: 1,
                                                           requestsPerMinute: max(1, settings.requestsPerMinute))
         let sink = eventSink
-        let requests = processExistingRequests
-        let queue = ProcessingQueue(configuration: configuration, jobHandler: { url, request in
+        let analyzeSink = analyzeAgainSink
+        let requests = userUploadRequests
+        let queue = ProcessingQueue(configuration: configuration, jobHandler: { job, request in
             // Checked on every attempt: a destination change since the click makes it count as none.
-            let processExisting = requests.authorization(for: request)
+            let userRequest = requests.authorization(for: request)
+            let url: URL
+            switch job {
+            case .process(let file):
+                url = file
+            case .reanalyze(let rowID):
+                // Analyze Again (wave 2 ticket 08). The result reaches the panel (or a toast); an attempt that throws
+                // is recorded and rethrown for the queue's retries and holds (the tracker reports the failure once
+                // the queue gives up).
+                do {
+                    let report = try await processor.reanalyzeWithReport(rowID: rowID, request: userRequest)
+                    await MainActor.run { analyzeSink.value?(.finished(rowID, report)) }
+                } catch {
+                    let problem = UserFacingError.problem(for: error)
+                    await MainActor.run { analyzeSink.value?(.attemptFailed(rowID, problem)) }
+                    throw error
+                }
+                return
+            }
             do {
-                let report = try await processor.processWithReport(url, processExisting: processExisting)
+                let report = try await processor.processWithReport(url, userRequest: userRequest)
                 await MainActor.run { sink.value?(.processed(report)) }
             } catch {
                 if UserFacingError.shouldNotify(error) {
@@ -448,10 +517,18 @@ final class AppCoordinator {
                 self?.queueStatus = status
             }
         }
+        jobStatesTask = Task { [weak self] in
+            for await update in await queue.jobUpdates() {
+                guard !Task.isCancelled else { break }
+                self?.analyzeAgainJobsUpdated(update)
+            }
+        }
     }
 
     // MARK: Menu actions
 
+    /// Pause for N minutes. Analyze Again jobs still waiting are dropped by the queue, and a press while paused is
+    /// refused (`analyzeAgainAvailability`): story 50, nothing is sent after the Pause ends without a new press.
     func pause(minutes: Int, now: Date = Date()) {
         let until = now.addingTimeInterval(TimeInterval(minutes) * 60)
         // Skip (not just hold) screenshots captured in the window: that is what "pause" promises for privacy.
@@ -459,7 +536,8 @@ final class AppCoordinator {
         if let queue { Task { await queue.pause(until: until) } }
     }
 
-    /// Holds the queue until `resume()`; screenshots taken meanwhile are processed afterwards.
+    /// Holds the queue until `resume()`; screenshots taken meanwhile are processed afterwards. Analyze Again jobs are
+    /// dropped, as for a timed Pause.
     func pauseIndefinitely() {
         if let queue { Task { await queue.pause(until: nil) } }
     }
@@ -467,53 +545,6 @@ final class AppCoordinator {
     func resume() {
         updateSettings { $0.excludeRules.resume() }
         if let queue { Task { await queue.resume() } }
-    }
-
-    /// The menu's "Undo: <title>" (⌘Z): the most recent rename. Shows the "restored" toast.
-    func undoLastRename() {
-        guard let processor else { return }
-        do {
-            let record = try processor.undoLast()
-            message.clearAfterSuccess()
-            refreshHistory()
-            showToast(.restored(RestoredToast(restoredPaths: [record.from])))
-        } catch {
-            lastMessage = StatusText.describe(error)
-        }
-    }
-
-    /// The toast's Undo / Undo All. Returns the toast to show next.
-    func undoFromToast(ids: [UUID]) -> ToastContent {
-        guard let processor else { return .error(ErrorToast(.undo, UserFacingProblem(message: "the index is not open"))) }
-        defer { refreshHistory() }
-        if ids.count == 1 {
-            do {
-                let record = try processor.undo(id: ids[0])
-                message.clearAfterSuccess()
-                return .restored(RestoredToast(restoredPaths: [record.from]))
-            } catch {
-                return .error(ErrorToast(.undo, UserFacingError.problem(for: error)))
-            }
-        }
-        let result = processor.undo(ids: ids)
-        if result.restored.isEmpty {
-            return .error(ErrorToast(.undo, UserFacingProblem(message: "the files were moved or renamed since")))
-        }
-        message.clearAfterSuccess()
-        return .restored(RestoredToast(restoredPaths: result.restored.map(\.from), failedCount: result.failed.count))
-    }
-
-    /// The toast's "Edit name": rename through the pipeline's rules, update the index, write an undo record.
-    func renameFromToast(_ toast: RenamedToast, to name: String) -> Result<RenamedToast, UserFacingProblem> {
-        guard let processor else { return .failure(UserFacingProblem(message: "the index is not open")) }
-        do {
-            let result = try processor.rename(toast.currentURL, to: name)
-            message.clearAfterSuccess()
-            refreshHistory()
-            return .success(toast.edited(to: result.finalURL, undoRecordID: result.undoRecordID))
-        } catch {
-            return .failure(UserFacingError.problem(for: error))
-        }
     }
 
     // MARK: Pipeline events (toast, recents, sound, pulse)
@@ -540,10 +571,18 @@ final class AppCoordinator {
         }
     }
 
-    private func showToast(_ content: ToastContent) {
-        if settings.showRenameToast { onToast?(content) } else if case .restored(let restored) = content {
+    /// Shows `content`, or with rename toasts off, a restored file's line as the menu message. A sort's toasts and
+    /// errors show either way (`ToastContent.showsWhenRenameToastsAreOff`).
+    func showToast(_ content: ToastContent) {
+        if settings.showRenameToast || content.showsWhenRenameToastsAreOff {
+            onToast?(content)
+        } else if case .restored(let restored) = content {
             lastMessage = "\(restored.label): \(restored.title)"
         }
+    }
+
+    func clearMessageAfterSuccess() {
+        message.clearAfterSuccess()
     }
 
     /// Re-reads the recent list, the undo target and the index count.
@@ -551,7 +590,8 @@ final class AppCoordinator {
         guard let index else { return }
         recentItems = RecentItems.make(from: (try? index.recentProcessed(limit: RecentItems.limit)) ?? [])
         indexedCount = (try? index.stats())?.done
-        undoCandidate = processor?.lastUndoable()
+        undoAction = processor?.lastUndoAction()
+        existingText.refreshCount()
     }
 
     private func scheduleMessageExpiry() {
@@ -561,67 +601,6 @@ final class AppCoordinator {
             try? await Task.sleep(nanoseconds: UInt64(ExpiringMessage.lifetime * 1_000_000_000) + 50_000_000)
             guard !Task.isCancelled else { return }
             self?.message.expire(at: Date())
-        }
-    }
-
-    /// Queues every screenshot in the watched folder that the index does not hold yet.
-    func processExistingScreenshots() async -> Int {
-        guard let index, let queue else { return 0 }
-        // Queued files would be analyzed (uploaded) as soon as a backend became usable: not before setup.
-        guard readiness == .ready else {
-            if case .notConfigured(let reason) = readiness {
-                lastMessage = "Finish setup first: \(reason)"
-            } else {
-                lastMessage = "Finish setup first"
-            }
-            return 0
-        }
-        // The destination the user is asking for: the one selected now, at the click.
-        let target = UploadTarget(settings: settings)
-        let generation = processExistingRequests.generation
-        let folder = watchedFolder ?? currentWatchedFolder().folder
-        let detector = self.detector
-        let candidates = await Task.detached {
-            ExistingScreenshotScanner.candidates(in: folder, detector: detector,
-                                                 isIndexed: ExistingScreenshotScanner.indexedCheck(index))
-        }.value
-        afterProcessExistingScan?()
-        // The processor honours it only while that destination is selected and allowed. A backend, endpoint or grant
-        // change during the scan: nothing is queued, the user asks again for the destination now selected.
-        guard let request = processExistingRequests.request(for: target, madeIn: generation) else {
-            lastMessage = "The destination changed. Run Process Existing again."
-            return 0
-        }
-        toastBatcher.beginRun(candidates)
-        for url in candidates { await queue.enqueue(url, processExisting: request) }
-        lastMessage = candidates.isEmpty ? "No unprocessed screenshots in \(folder.lastPathComponent)"
-            : "Queued \(candidates.count) screenshot\(candidates.count == 1 ? "" : "s")"
-        return candidates.count
-    }
-
-    // MARK: Watching
-
-    private func currentWatchedFolder() -> (folder: URL, prefix: String?) {
-        let location = ScreenshotLocation.current()
-        let prefix = location.namePrefix == ScreenshotLocation.defaultNamePrefix ? nil : location.namePrefix
-        return (settings.watchedFolderOverride ?? location.folder, prefix)
-    }
-
-    private func restartWatcher() {
-        watchTask?.cancel()
-        watcher?.stop()
-        let (folder, prefix) = currentWatchedFolder()
-        detector = ScreenshotDetector(customPrefix: prefix)
-        watchedFolder = folder
-        let watcher = FolderWatcher(folder: folder)
-        self.watcher = watcher
-        watcher.start()
-        watchTask = Task { [weak self] in
-            for await event in watcher.events {
-                guard !Task.isCancelled, let self else { break }
-                guard self.detector.isScreenshot(event.url), let queue = self.queue else { continue }
-                await queue.enqueue(event.url)
-            }
         }
     }
 
@@ -733,37 +712,6 @@ final class AppCoordinator {
         try? index?.lookup(byPath: path)
     }
 
-    /// Runs one analysis of a generated image with the given (unsaved) settings and secrets.
-    func testConnection(settings candidate: AppSettings, secrets: [CredentialKey: String]) async -> Result<String, AnalyzerFailure> {
-        let store = InMemoryCredentialStore()
-        for key in [CredentialKey.cloudflareAPIToken, .customEndpointAPIKey, .openRouterAPIKey] {
-            let override = secrets[key]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let override, !override.isEmpty {
-                try? store.setSecret(override, for: key)
-            } else if let saved = (try? credentials.secret(for: key)) ?? nil {
-                try? store.setSecret(saved, for: key)
-            }
-        }
-        // Only a generated image is sent here, never a user file, so the consent gate does not apply. The grants
-        // live on this copy only; nothing is saved.
-        var candidate = candidate
-        candidate = BackendGate.granting(.cloudflare, in: candidate, at: .distantPast)
-        candidate = BackendGate.granting(.openRouter,
-                                         expectedOpenRouterModel: OpenRouterBackend.effectiveModel(candidate.openRouterModel),
-                                         in: candidate, at: .distantPast)
-        candidate = BackendGate.granting(.customEndpoint, expectedEndpoint: CustomEndpointIdentity(url: candidate.customEndpointURL),
-                                         in: candidate, at: .distantPast)
-        let analyzer = AnalyzerFactory.make(settings: candidate, credentials: store, localRuntime: localRuntime,
-                                            physicalMemoryBytes: physicalMemoryBytes)
-        do {
-            let payload = try ConnectionTestImage.payload()
-            let analysis = try await analyzer.analyze(payload, context: ConnectionTestImage.context)
-            return .success(ConnectionTestImage.summary(analysis))
-        } catch {
-            return .failure(AnalyzerFailure(message: ConnectionTestText.failure(error, backend: candidate.backend)))
-        }
-    }
-
     /// Free space on the volume of `url` (or its nearest existing parent), nil when unknown.
     nonisolated static func freeDiskBytes(near url: URL) -> Int64? {
         var candidate = url
@@ -822,10 +770,6 @@ extension AppCoordinator {
     }
 }
 
-struct AnalyzerFailure: Error, Equatable {
-    var message: String
-}
-
 /// Reads committed values for the keys being typed and the Keychain for the rest. Read-only.
 private struct CommittedCredentialStore: CredentialStore {
     let base: any CredentialStore
@@ -838,4 +782,66 @@ private struct CommittedCredentialStore: CredentialStore {
 
     func setSecret(_ value: String, for key: CredentialKey) throws {}
     func removeSecret(for key: CredentialKey) throws {}
+}
+
+extension AppCoordinator: FolderCaptureHost, FileActionsHost, ExistingTextReadingHost, AnalyzeAgainHost {
+    func beginProcessExistingRun(_ files: [URL]) {
+        toastBatcher.beginRun(files)
+    }
+
+    func analyzeAgainEnqueued(_ rowID: Int64) {
+        analyzeAgain.enqueued(rowID)
+        onAnalyzeAgainJobs?(analyzeAgain.jobs)
+    }
+
+    func analyzeAgainNotEnqueued(_ rowID: Int64) {
+        analyzeAgain.notEnqueued(rowID)
+        onAnalyzeAgainJobs?(analyzeAgain.jobs)
+    }
+}
+
+/// What the queue handler tells the main actor about an Analyze Again job.
+enum AnalyzeAgainSignal: Sendable {
+    case finished(Int64, ReanalysisReport)
+    case attemptFailed(Int64, UserFacingProblem)
+}
+
+extension AppCoordinator {
+    /// Whether the search panel may offer Analyze Again now (UI only; `UploadConsent.decide` decides). Paused (either
+    /// Pause in the menu) refuses at the press (story 50); core decides from the queue's status and the settings'
+    /// pause window.
+    var analyzeAgainAvailability: AnalyzeAgainAvailability {
+        guard index != nil else { return .noIndex(reason: FileActions.indexNotOpen.message) }
+        return AnalyzeAgainAvailability(settings: settings, readiness: readiness, generation: userUploadRequests.generation,
+                                        queueStatus: queueStatus)
+    }
+
+    /// Internal so tests can deliver a handler signal without a model.
+    func handle(_ signal: AnalyzeAgainSignal) {
+        switch signal {
+        case .attemptFailed(let rowID, let problem):
+            analyzeAgain.attemptFailed(rowID, problem)
+        case .finished(let rowID, let report):
+            analyzeAgain.finished(rowID)
+            switch report.outcome {
+            case .updated:
+                message.clearAfterSuccess()
+                refreshHistory()  // the menu's "Undo: <new title>"
+            case .notSaved(.some, _, _):
+                refreshHistory()  // not saved, but renamed or moved: the menu's Undo takes it back too
+            case .notSaved, .refused, .skipped:
+                break
+            }
+            onAnalyzeAgainJobs?(analyzeAgain.jobs)
+            onAnalyzeAgainResult?(rowID, .finished(report))
+        }
+    }
+
+    /// A queue update. A job that left without a result was dropped by a Pause ("Not analyzed: Shotkeeper is
+    /// paused…", nothing sent) or failed. Internal so tests can deliver an update without a queue.
+    func analyzeAgainJobsUpdated(_ update: QueueJobUpdate) {
+        let ended = analyzeAgain.update(update)
+        onAnalyzeAgainJobs?(analyzeAgain.jobs)
+        for (rowID, result) in ended { onAnalyzeAgainResult?(rowID, result) }
+    }
 }

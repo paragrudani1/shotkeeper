@@ -4,6 +4,11 @@
   - `ShotkeeperCore`: Foundation-only, builds on Linux. Clairic + local analyzers, filename sanitizer, file organizer, undo log,
     SQLite FTS5 index, processing queue, pipeline, settings model, model-runtime planning logic (quant picker, command lines).
   - `CSQLite`: system module for Linux only; Apple platforms `import SQLite3`. No third-party dependencies (decided to cut CI risk).
+    - 2026-11-28 (auto-update ticket 07): **the only exception is Sparkle 2.10.1**, approved by Parag 2026-11-28
+      ([workflow](workflow.md)). Pinned with `exactVersion: 2.10.1` in `App/project.yml`, linked by the app target only
+      (the root `Package.swift`, core, CLI and Linux build never depend on it), imported only in
+      `App/Shotkeeper/Coordinator/UpdateChecks.swift` (lint rule `sparkle-import`). Upgrading Sparkle is its own PR
+      that re-runs the real-Mac checks ([auto-update](auto-update.md)).
   - `shotkeeper-cli`: Linux-capable CLI used to run live analyzer calls from this box.
   - macOS app (XcodeGen `project.yml`): AppKit/SwiftUI, FSEvents watcher, ImageIO downscale, xattrs, Keychain, SMAppService,
     hotkey, process management for `mlx_lm.server`. Depends on the local package.
@@ -23,3 +28,10 @@
 - 2026-11-21: first complete version on `main` at `c53afa2` (PRs #1 app, #2 app review fixes). CI run 44908642660 green:
   `linux-core` (170 core tests) and `macos-app` (package tests + app tests, artifact `Shotkeeper-unsigned`).
   Not yet verified: a live Clairic call (no credentials), any run on a real Mac, the local MLX runtime.
+- 2026-11-28: **Minimum raised to macOS 15** (Parag, wave 3 decision D1, against the recommendation to keep 14).
+  Source: the 2026-11-28 "Wave 3 decisions" line in [workflow](workflow.md), on branch `t3/roadmap-2026-11` until it
+  merges. Changed: `Package.swift` `.macOS(.v15)`, `App/project.yml` deployment target 15.0, the CI actool
+  `--minimum-deployment-target`, README and the AGENTS.md availability example. No `#available`/`@available(macOS …)`
+  checks existed, so none were removed. Supersedes story 50 of the wave 1 spec ("as a user on macOS 14") and the
+  "Vision runs on macOS 14" check in wave 1 ticket 04: there are no macOS 14 users now. Research notes that say
+  "targets 14.0" are dated snapshots and stay as written.

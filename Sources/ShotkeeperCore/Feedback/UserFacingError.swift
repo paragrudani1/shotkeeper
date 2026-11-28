@@ -31,6 +31,7 @@ public enum UserFacingError {
         case let error as AnalyzerError: return analyzer(error)
         case let error as FileOrganizerError: return UserFacingProblem(message: organizer(error))
         case let error as UndoError: return UserFacingProblem(message: undo(error))
+        case let error as SubfolderProblem: return UserFacingProblem(message: error.description)  // names a folder only
         case let error as ManualRenameError:
             switch error {
             case .unusableName: return UserFacingProblem(message: "that name cannot be used as a file name")

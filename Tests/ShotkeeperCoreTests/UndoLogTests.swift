@@ -108,4 +108,54 @@ final class UndoLogTests: XCTestCase {
     func testMissingLogFileIsEmpty() throws {
         XCTAssertEqual(try UndoLog(fileURL: logURL).records(), [])
     }
+
+    func testABatchSurvivesRestartAndOldLinesWithoutOneStillRead() throws {
+        let old = #"{"from":"/d/a.png","id":"6F1A0D8E-35A2-4C8B-9C55-8D3E5A1B7C01","kind":"move","timestamp":"2026-11-21T10:00:00Z","to":"/d/b.png"}"#
+        try FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data((old + "\n").utf8).write(to: logURL)
+        let batch = UUID()
+        let from = try dir.file("Screenshot.png")
+        let to = try FileOrganizer().organize(from, stem: nil, into: dir.url.appendingPathComponent("Receipts"))
+        let record = try UndoLog(fileURL: logURL).append(from: from, to: to, at: t0, batch: batch)
+
+        XCTAssertEqual(try UndoLog(fileURL: logURL).records().map(\.batch), [nil, batch])
+        XCTAssertEqual(try UndoLog(fileURL: logURL).records().last, record)
+    }
+
+    func testUndoingSeveralIdsKeepsGoingAfterAFailure() throws {
+        let log = UndoLog(fileURL: logURL)
+        let a = try renamed("Screenshot A.png", to: "Invoice A", log: log)
+        let b = try renamed("Screenshot B.png", to: "Invoice B", log: log)
+        try dir.file("Screenshot A.png", contents: "someone else's")   // A's old name is taken now
+
+        let result = try log.undo(ids: [b.record.id, a.record.id, UUID()])
+
+        XCTAssertEqual(result.restored, [b.record])
+        XCTAssertEqual(result.failed.count, 2)
+        XCTAssertEqual(read(a.to), "Screenshot A.png", "not moved over the other file")
+        XCTAssertEqual(read(b.from), "Screenshot B.png")
+        XCTAssertEqual(try UndoLog(fileURL: logURL).records(), [a.record], "B's undo line was written")
+    }
+
+    /// The final flush of a batch undo fails after the files are back: they are still reported as restored (the
+    /// index must follow them), and the problem comes back separately (review of PR #41).
+    func testABatchUndoWhoseFlushFailsStillReportsTheRestoredFiles() throws {
+        let failing = Locked(false)
+        let log = UndoLog(fileURL: logURL, organizer: FileOrganizer()) { handle in
+            if failing.get { throw CocoaError(.fileWriteUnknown) }
+            try handle.synchronize()
+        }
+        let a = try renamed("Screenshot A.png", to: "Invoice A", log: log)
+        let b = try renamed("Screenshot B.png", to: "Invoice B", log: log)
+        failing.set(true)
+
+        let result = try log.undo(ids: [b.record.id, a.record.id])
+
+        XCTAssertEqual(result.restored, [b.record, a.record])
+        XCTAssertEqual(result.failed, [])
+        XCTAssertNotNil(result.logError)
+        XCTAssertEqual(read(a.from), "Screenshot A.png")
+        XCTAssertEqual(read(b.from), "Screenshot B.png")
+        XCTAssertEqual(try UndoLog(fileURL: logURL).records(), [], "the undo lines were written, only not flushed")
+    }
 }

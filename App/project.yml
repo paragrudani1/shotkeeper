@@ -4,13 +4,13 @@ name: Shotkeeper
 options:
   bundleIdPrefix: dev.shotkeeper
   deploymentTarget:
-    macOS: "14.0"
+    macOS: "15.0"
   createIntermediateGroups: true
   developmentLanguage: en
 
 settings:
   base:
-    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
@@ -25,17 +25,24 @@ packages:
   # The Swift package at the repository root (path is relative to this spec).
   Shotkeeper:
     path: ..
+  # The one third-party dependency (Parag, 2026-11-28; docs/wiki/architecture.md). App target only: the root
+  # Package.swift (core, CLI, Linux) never depends on it. Pinned exactly; upgrading is its own PR with the real-Mac
+  # checks (auto-update spec, "Dependency"). Only Coordinator/UpdateChecks.swift imports it (lint rule sparkle-import).
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 
 targets:
   Shotkeeper:
     type: application
     platform: macOS
-    deploymentTarget: "14.0"
+    deploymentTarget: "15.0"
     sources:
       - path: Shotkeeper
     dependencies:
       - package: Shotkeeper
         product: ShotkeeperCore
+      - package: Sparkle
     info:
       path: Shotkeeper/Info.plist
       properties:
@@ -47,6 +54,24 @@ targets:
         # Menu-bar only: no Dock icon, no main menu.
         LSUIElement: true
         NSHumanReadableCopyright: ""
+        # Sparkle (auto-update spec, "Info.plist keys"; Sparkle "Customizing Sparkle",
+        # https://sparkle-project.org/documentation/customization/ ). Checks are manual only (Parag, 2026-11-28).
+        # scripts/check-app-plist.sh checks the built app in CI (with --require-public-key since ticket 08).
+        SUFeedURL: https://github.com/paragrudani1/shotkeeper/releases/latest/download/appcast.xml
+        # NO: no automatic checks by default, and no "check automatically?" question (asked only while unset).
+        SUEnableAutomaticChecks: false
+        # Default NO already; explicit.
+        SUAutomaticallyUpdate: false
+        # NO: "disallow automatic updates and require manual installation every time"; the update window then
+        # hides its "Automatically download and install updates" checkbox (Sparkle 2.10.1 SUUpdateAlert.m).
+        SUAllowsAutomaticUpdates: false
+        # Check the EdDSA signature before extracting the update ("EdDSA signing is required to use this setting").
+        # With it on and no SUPublicEDKey, Sparkle 2.10.1 refuses to start (SPUUpdater.m, startUpdater:).
+        SUVerifyUpdateBeforeExtraction: true
+        # Parag's public EdDSA key (auto-update ticket 03, P2.6; created 2026-11-28). Public and safe to commit; the
+        # private key is only in the `release` environment secret and Parag's backup. Updates signed with any other
+        # key are refused. Base64 of a 32-byte ed25519 key (Sparkle 2.10.1 SUSignatures.m, SUPublicKeys).
+        SUPublicEDKey: Qaz+5CKOEA5FxThRdNJ78pS8D1dQ6bno0vGRRI+egOc=
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.shotkeeper.Shotkeeper
@@ -63,7 +88,7 @@ targets:
   ShotkeeperAppTests:
     type: bundle.unit-test
     platform: macOS
-    deploymentTarget: "14.0"
+    deploymentTarget: "15.0"
     sources:
       - path: ShotkeeperAppTests
     dependencies:
