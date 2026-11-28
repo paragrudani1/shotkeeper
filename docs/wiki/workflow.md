@@ -447,3 +447,15 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   indexed at first reading. The agent stores the words reversed in `render.swift`, because the first run's `mdfind`
   matched the script itself, not the images. The scheduled check now also runs `grep -rl qzovernight .` to prove no
   text file caused a hit. **Parag's Mac is on IST (UTC+5:30).**
+- 2026-11-28: **PR #30 merged into `t3/wave2`** (`59cfd16`; wave 2 04, subfolders). Then `t3/wave1-search` (Copy
+  Text, #32) was merged into `t3/wave2` (`b413b1b`; the index conflict was combined, 622 Linux tests pass).
+- 2026-11-28: **Shortcuts probe built in CI** (run 46149736973, `t3/probe-shortcuts` at `c1f3b4e`).
+  `Metadata.appintents` lists `FindProbeScreenshots` and `OpenProbePanel`; the app is ad-hoc signed, bundle id
+  `dev.shotkeeper.probe`, macOS 15. The Mac agent installs it, then Parag checks Shortcuts → Apps by hand.
+- 2026-11-28: **Vision measurement** on the Mac (M4, 16 GB, macOS 27.0.1, battery), using a synthetic set of 20
+  images. `.accurate` found 47–48 of 48 strings at about 0.1 s each; `.fast` was unusable (no code, no Japanese or
+  Arabic). Language correction off (on breaks code with "URL (string:"). Automatic detection on. **Parag chose
+  1/32** (Apple's default) over the spec rule's 1/128, because every lower height missed one spreadsheet number.
+  One 28.9 s first-run outlier means no short timeout. Known errors: junk characters after table numbers, slashed 0
+  read as ø. The real-screenshot timing run was skipped: the tool needs `strings.txt`, and the agent wouldn't print
+  file names. Constants become `vision-r3-accurate-h1/32-lc0`; an agent is updating PR #18 with them.
