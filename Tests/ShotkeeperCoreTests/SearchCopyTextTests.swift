@@ -41,7 +41,7 @@ final class SearchCopyTextTests: XCTestCase {
     func testAResultCarriesItsTextAndStatus() throws {
         try save("Terminal error", minutes: -1, status: .done, text: "error: no such module 'Vision'\nline 2")
         try save("Never read", minutes: -2, status: nil)
-        try save("Unreadable", minutes: -3, status: .failed, error: "file missing")
+        try save("Unreadable", minutes: -3, status: .failed, error: TextRecognitionRunner.fileMissingReason)
         let items = try window(selecting: "Terminal error").items
         let byTitle = Dictionary(uniqueKeysWithValues: items.map { ($0.title, $0) })
         XCTAssertEqual(byTitle["Terminal error"]?.recognizedText, "error: no such module 'Vision'\nline 2")
@@ -49,7 +49,7 @@ final class SearchCopyTextTests: XCTestCase {
         XCTAssertNil(byTitle["Never read"]?.textStatus)
         XCTAssertNil(byTitle["Never read"]?.recognizedText)
         XCTAssertEqual(byTitle["Unreadable"]?.textStatus, .failed)
-        XCTAssertEqual(byTitle["Unreadable"]?.textError, "file missing")
+        XCTAssertEqual(byTitle["Unreadable"]?.textError, TextRecognitionRunner.fileMissingReason)
     }
 
     // MARK: Seam 2: the copy outcome per text status
@@ -196,7 +196,7 @@ final class SearchCopyTextTests: XCTestCase {
         XCTAssertEqual(blank.resolveWaitingTextCopy(pasteboardChangeCount: 41), .perform(.noText))
         var broken = try window(selecting: "Broken")
         _ = broken.requestCopyText(pasteboardChangeCount: 41)
-        try read("Broken", as: .failed(reason: "file missing"), in: &broken)
+        try read("Broken", as: .failed(reason: TextRecognitionRunner.fileMissingReason), in: &broken)
         XCTAssertEqual(broken.resolveWaitingTextCopy(pasteboardChangeCount: 41), .perform(.failed(fileMissing: true)))
     }
 
