@@ -696,3 +696,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   output now reaches secret steps only as data. I fixed both nits myself in `fa971e3`: the `.p12` and keychain go in
   their own `$RUNNER_TEMP/keys` folder rather than the folder the build zip is unpacked into, and the identity check is
   a whole-string match. Waiting on CI.
+- 2026-11-28: PR 43 merged into `t3/auto-update` as `426440c` via merge-if-green at `fa971e3`; CI run 46173836600 passed,
+  including the rehearsal with the Sparkle fetch. Opened PR 44 (`t3/auto-update` → main, merges cleanly) and started a
+  high-effort final review covering P1–P5, seams, the first release and future updatability. The `v0.2.0` tag follows
+  merge.
