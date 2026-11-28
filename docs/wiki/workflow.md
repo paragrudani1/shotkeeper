@@ -394,3 +394,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   (subfolders) will now conflict in `ScreenshotProcessor` property visibility and `destinationFolder`; it also owes the
   "Analyze Again moves to the new type's folder" test. Started: review of #30, the macOS 15 minimum PR (against main)
   and the Mac probe on Parag's MacBook Air.
+- 2026-11-28: **PR #28 merged into `t3/wave1-search`** (`c4b239c`; wave 1 06, Copy Text). The chief of staff checked
+  `search-text-copied-light`, `search-text-failed-dark` and `search-source-long-dark` from run 46145736511 before
+  merging. The badge, the white warning symbol and the pills now hug their text; a long source is cut off with its ✕.
+- 2026-11-28: **PR #31** (macOS 15 minimum, against main) opened. The chief of staff replaced an unverified API example
+  in the AGENTS.md availability line (`defa6d8`). Known conflicts with the new minimum: wave 1 spec story 50 and
+  ticket 04 mention macOS 14; specs stay verbatim, and the wiki records that D1 supersedes them.
