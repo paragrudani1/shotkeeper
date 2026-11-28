@@ -96,7 +96,9 @@ deviations go here. Ticket 02 created this page; later tickets append dated line
   query text, titles or paths.
 - CI `macos-app`, step "Check App Intents metadata" after the Release build: fails if `Shotkeeper.app` lacks
   `Contents/Resources/Metadata.appintents`, or its `extract.actionsdata` lacks one of `EXPECTED_INTENTS` (now
-  `FindScreenshotsIntent`) among the keys of `actions`. File and shape pinned from the probe's CI run 46149736973
+  `FindScreenshotsIntent`) among the keys of `actions`, or if `FindScreenshotsIntent`'s parameter names are not
+  exactly `text, contentType, date, source, limit` (`actions.<intent>.parameters[].name`, as run 46160170106 printed
+  them; added 2026-11-28, PR 34 review). File and shape pinned from the probe's CI run 46149736973
   (2026-11-28: `extract.actionsdata` + `version.json`; `actions` keyed `FindProbeScreenshots`, `OpenProbePanel`). The
   step also prints each action's parameter names, so the first run on this PR confirms the file for the real app.
 - README: a "Shortcuts" section with one line on the action and where to find it (the editor's action search).
@@ -110,6 +112,13 @@ deviations go here. Ticket 02 created this page; later tickets append dated line
   user's first launch shows setup 1 s later. The real-Mac check reads the `launch` and `shortcuts` log lines to record
   what an intent launch looks like (Apple event, default flag, ms from launch to `perform()`), and whether 1 s is
   enough; the result goes here.
+- 2026-11-28 (PR 34 review, approved by Parag 2026-11-28): **the launch gate is the 1 s delay plus the "an intent
+  started" flag only.** `launchIsDefaultLaunch` no longer hides setup: Apple's page says it is also false "if the app
+  had saved state that will be restored" (https://developer.apple.com/documentation/appkit/nsapplication/launchisdefaultuserinfokey),
+  so a user's own launch could lose setup. It is still logged (category `launch`). Opening the app again while setup is
+  unfinished (`applicationShouldHandleReopen`) shows setup, also after an intent launch; `LaunchSetupGate.showsSetupOnReopen`.
+  Setup shown by the launch delay or a reopen never restarts a setup window that is already open (it comes to the
+  front). The intent's log line also gives the ms since `applicationDidFinishLaunching` ("before" if it started first).
 - 2026-11-28: **"with setup unfinished the action returns an empty list"** holds because nothing is indexed before
   setup finishes: the index opens (empty) at launch and the action returns `[]`, not an error. There is no separate
   setup check in the intent, so a user who re-runs setup from Settings still finds the screenshots already indexed.
@@ -118,10 +127,12 @@ deviations go here. Ticket 02 created this page; later tickets append dated line
 - 2026-11-28: **[Δ design] no Source placeholder.** The design note asks for the placeholder "App or site".
   `String.IntentInputOptions` has only keyboard type, capitalization, multiline, autocorrect, smart quotes and smart
   dashes (https://developer.apple.com/documentation/swift/string/intentinputoptions), and `docs/research/` has no
-  placeholder API. Shortcuts shows the parameter title "Source" in the empty field instead.
+  placeholder API. Shortcuts shows the parameter title "Source" in the empty field instead. Approved by Parag
+  2026-11-28.
 - 2026-11-28: **[Δ design] the result variable is not named "Screenshots".** No documented API sets the display name
   of an intent's result (`ReturnsValue` has none, https://developer.apple.com/documentation/appintents/returnsvalue).
   As the design note foresaw, the next step sees the action's title. The real-Mac check records what it shows.
+  Approved by Parag 2026-11-28.
 - 2026-11-28: **Type, Date and Limit are non-optional with defaults** (Any, Any time, 1), Text and Source are
   `String?`. None is required in Shortcuts, so a blank action means "the newest screenshot". These types are part of
   what saved shortcuts store: keep them.
@@ -133,5 +144,10 @@ deviations go here. Ticket 02 created this page; later tickets append dated line
   `LaunchSetupGateTests`. The intent, enums and registration compile only in CI (`macos-app`); the app test
   `ShortcutsOptionsTests` runs there too. The CI step was run locally against fake bundles: passes with the intent
   named, fails with it missing and with no `Metadata.appintents`.
+- 2026-11-28 (PR 34 review fixes): `scripts/lint.sh` and the Linux core tests green (646 tests);
+  `LaunchSetupGateTests` now has 5 tests (adds `testReopeningAfterAnIntentLaunchShowsSetup`,
+  `testLaunchFinishedIsRecordedForTheIntentLog`). The frozen-parameter check was run locally on a fake
+  `extract.actionsdata`: passes with the five names, fails with one renamed. The reopen path has no app seam: it is a
+  real-Mac check, with "setup comes to the front on a first launch from Finder".
 - Pending: `macos-app` CI on the PR, and the real-Mac checks (PR body): the action in the editor's action search,
   `SK Find`/`SK Find 3` results, files unchanged in place, launch with Shotkeeper quit, the Desktop privacy prompt.

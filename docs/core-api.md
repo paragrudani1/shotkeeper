@@ -233,10 +233,13 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `FindScreenshotsIntent` calls: `run`, with a nil index (never opened) or a search error turned into
     **`FindScreenshotsFailure.message`**, the approved Shortcuts error copy (design `shortcuts-actions.md` §4).
 - **Setup/** (first-run setup; the app renders it)
-  - **`LaunchSetupGate`** (`Setup/LaunchSetupGate.swift`, wave 3 ticket 03): `showsSetup(hasSeenPrivacyNotice:
-    isDefaultLaunch:)` is false once an App Intent called `intentStarted()` in this process, or when AppKit's
-    `launchIsDefaultLaunch` is false. The app asks it `intentGrace` (1 s) after launch, so a launch made to run Find
-    Screenshots in the background opens no setup window.
+  - **`LaunchSetupGate`** (`Setup/LaunchSetupGate.swift`, wave 3 ticket 03): `showsSetupAtLaunch(hasSeenPrivacyNotice:)`
+    is false once an App Intent called `intentStarted()` in this process. The app asks it `intentGrace` (1 s) after
+    launch, so a launch made to run Find Screenshots in the background opens no setup window. AppKit's
+    `launchIsDefaultLaunch` is not an input (also false when saved state is restored). `showsSetupOnReopen(
+    hasSeenPrivacyNotice:)` is for the user opening the running app again: true while setup is unseen, whatever
+    intents ran. `launchFinished(at:)` / `launchFinishedInstant` record `applicationDidFinishLaunching` for the intent's
+    log line.
   - **`UploadConsent.decide(target:grants:capturedAt:userRequest:) -> UploadDecision`** (`Setup/UploadConsent.swift`):
     THE consent decision (CODING_STANDARDS #2), pure. `.allow` for `UploadTarget.thisMac`; for a cloud target only
     when a grant covers the target AND (`capturedAt >= grantedAt` OR a `UserUploadAuthorization` made for the same

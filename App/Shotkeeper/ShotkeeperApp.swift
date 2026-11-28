@@ -62,10 +62,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Unit tests run inside this app (TEST_HOST); do not grab the hotkey or watch folders then.
         guard !RuntimeEnvironment.isRunningUnitTests else { return }
+        launchGate.launchFinished()
         // NSApplication.launchIsDefaultUserInfoKey (https://developer.apple.com/documentation/appkit/nsapplication/launchisdefaultuserinfokey):
-        // false when the launch was "in some other sense not a 'default' launch". Absent → nil.
-        let isDefaultLaunch = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool
-        let isDefault = isDefaultLaunch.map { String($0) } ?? "absent"
+        // false also when "the app had saved state that will be restored", so it is only logged for the real-Mac
+        // check, never used to hide setup (docs/wiki/shortcuts-spotlight.md, ticket 03).
+        let isDefault = (notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool).map { String($0) } ?? "absent"
         Self.launchLog.info("Launch is default: \(isDefault, privacy: .public)")
         let coordinator = self.coordinator
         let undo: ([UUID]) -> ToastContent = { ids in coordinator.fileActions.undo(ids: ids) }
@@ -100,22 +101,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         searchHotKey = hotKey
         coordinator.registerSearchShortcut = { hotKey.use($0) }
         coordinator.startSearchShortcut()
-        if !coordinator.settings.hasSeenPrivacyNotice { showSetupUnlessAnIntentLaunchedTheApp(isDefaultLaunch: isDefaultLaunch) }
+        if !coordinator.settings.hasSeenPrivacyNotice { showSetupUnlessAnIntentLaunchedTheApp() }
     }
 
-    /// First launch: setup opens after `LaunchSetupGate.intentGrace`, unless an App Intent started meanwhile or macOS
-    /// says this isn't a default launch. Then the menu's "Finish Setup…" opens it later (ticket 03, wave 3).
-    private func showSetupUnlessAnIntentLaunchedTheApp(isDefaultLaunch: Bool?) {
+    /// First launch: setup opens after `LaunchSetupGate.intentGrace`, unless an App Intent started meanwhile. Then
+    /// reopening the app or the menu's "Finish Setup…" opens it later (ticket 03, wave 3).
+    private func showSetupUnlessAnIntentLaunchedTheApp() {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(LaunchSetupGate.intentGrace))
             guard let self else { return }
-            guard launchGate.showsSetup(hasSeenPrivacyNotice: coordinator.settings.hasSeenPrivacyNotice,
-                                        isDefaultLaunch: isDefaultLaunch) else {
-                Self.launchLog.info("Setup not shown at launch: started by an intent or not a default launch")
+            guard launchGate.showsSetupAtLaunch(hasSeenPrivacyNotice: coordinator.settings.hasSeenPrivacyNotice) else {
+                Self.launchLog.info("Setup not shown at launch: an intent started first")
                 return
             }
-            showSetup()
+            showSetupKeepingAnOpenFlow()
         }
+    }
+
+    /// The user opened the app again while it runs (Finder, Dock, Spotlight): with setup unfinished, that shows setup,
+    /// also after an intent launch kept it closed (https://developer.apple.com/documentation/appkit/nsapplicationdelegate/applicationshouldhandlereopen(_:hasvisiblewindows:)).
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !RuntimeEnvironment.isRunningUnitTests,
+              launchGate.showsSetupOnReopen(hasSeenPrivacyNotice: coordinator.settings.hasSeenPrivacyNotice) else {
+            return true
+        }
+        showSetupKeepingAnOpenFlow()
+        return false
+    }
+
+    /// Setup at launch or reopen: an open setup window comes to the front where the user left it, not back at step 1.
+    private func showSetupKeepingAnOpenFlow() {
+        if windows.bringToFront(id: "setup") { return }
+        showSetup()
     }
 
     private nonisolated static func fourCharacters(_ code: UInt32?) -> String {

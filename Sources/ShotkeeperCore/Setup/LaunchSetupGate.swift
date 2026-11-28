@@ -10,19 +10,35 @@ public final class LaunchSetupGate: @unchecked Sendable {
 
     private let lock = NSLock()
     private var intentRan = false
+    private var launchFinishedAt: ContinuousClock.Instant?
 
     public init() {}
 
-    /// An App Intent started in this process. Setup then stays closed for the rest of this launch.
+    /// An App Intent started in this process. Setup then stays closed at launch (`showsSetupAtLaunch`).
     public func intentStarted() {
         lock.withLock { intentRan = true }
     }
 
-    /// - Parameter isDefaultLaunch: AppKit's `launchIsDefaultLaunch` (nil when the launch notification lacks it). False
-    ///   means macOS launched the app for something other than the user opening it, so setup waits for the menu's
-    ///   "Finish Setup…".
-    public func showsSetup(hasSeenPrivacyNotice: Bool, isDefaultLaunch: Bool?) -> Bool {
-        guard !hasSeenPrivacyNotice, isDefaultLaunch != false else { return false }
+    /// `applicationDidFinishLaunching` ran, for the intent's "N ms after launch finished" log line.
+    public func launchFinished(at instant: ContinuousClock.Instant = .now) {
+        lock.withLock { launchFinishedAt = instant }
+    }
+
+    /// When `launchFinished` was called; nil while launch hasn't finished (an intent can start before it does).
+    public var launchFinishedInstant: ContinuousClock.Instant? {
+        lock.withLock { launchFinishedAt }
+    }
+
+    /// Asked `intentGrace` after launch. AppKit's `launchIsDefaultLaunch` plays no part: it is also false when the app
+    /// restores saved state, so a user's first launch could lose setup (approved by Parag 2026-11-28).
+    public func showsSetupAtLaunch(hasSeenPrivacyNotice: Bool) -> Bool {
+        guard !hasSeenPrivacyNotice else { return false }
         return !lock.withLock { intentRan }
+    }
+
+    /// The user opened the app again while it runs (Finder, Dock, Spotlight). That is the user asking, so an earlier
+    /// intent launch doesn't keep setup closed.
+    public func showsSetupOnReopen(hasSeenPrivacyNotice: Bool) -> Bool {
+        !hasSeenPrivacyNotice
     }
 }

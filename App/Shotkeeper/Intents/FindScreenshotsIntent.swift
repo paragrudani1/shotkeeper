@@ -79,6 +79,9 @@ struct FindScreenshotsIntent: AppIntent {
         access.launchGate.intentStarted()
         let started = ContinuousClock.now
         let sinceLaunch = Self.milliseconds(access.registeredAt.duration(to: started))
+        // From applicationDidFinishLaunching; "before" when the intent started first (the real-Mac check, ticket 03).
+        let sinceFinished = access.launchGate.launchFinishedInstant
+            .map { "\(Self.milliseconds($0.duration(to: started))) ms" } ?? "before"
         let request = FindScreenshotsRequest(text: text ?? "", contentType: contentType.contentType,
                                              date: date.dateFilter, source: source ?? "", limit: limit)
         let urls: [URL]
@@ -89,7 +92,7 @@ struct FindScreenshotsIntent: AppIntent {
         } catch {
             // Counts and timings only: never the query, titles, paths or the message (spec, Privacy).
             let elapsed = Self.milliseconds(started.duration(to: .now))
-            Self.log.error("Find Screenshots failed after \(elapsed) ms, started \(sinceLaunch) ms after launch")
+            Self.log.error("Find Screenshots failed after \(elapsed) ms, started \(sinceLaunch) ms after launch, \(sinceFinished, privacy: .public) after launch finished")
             throw FindScreenshotsError(message: error.message)
         }
         let files = urls.map { url in
@@ -98,13 +101,14 @@ struct FindScreenshotsIntent: AppIntent {
             // the screenshot in place, not a copy (spec, Output).
             var file = IntentFile(fileURL: url, filename: url.lastPathComponent,
                                   type: UTType(filenameExtension: url.pathExtension))
-            // Set explicitly: Shortcuts must never remove the user's screenshot after the run [AI11] (the default is
-            // not documented in prose, docs/research/spotlight-shortcuts-ocr.md).
+            // removedOnCompletion (https://developer.apple.com/documentation/appintents/intentfile/removedoncompletion,
+            // macOS 13+): "Indicates whether the file should be automatically deleted from disk when the Shortcut is
+            // done running. `false` by default." Set anyway, so the user's screenshot never depends on a default.
             file.removedOnCompletion = false
             return file
         }
         let count = files.count, asked = request.limit, elapsed = Self.milliseconds(started.duration(to: .now))
-        Self.log.info("Find Screenshots returned \(count) of limit \(asked) in \(elapsed) ms, started \(sinceLaunch) ms after launch")
+        Self.log.info("Find Screenshots returned \(count) of limit \(asked) in \(elapsed) ms, started \(sinceLaunch) ms after launch, \(sinceFinished, privacy: .public) after launch finished")
         return .result(value: files)
     }
 
