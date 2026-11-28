@@ -236,7 +236,7 @@ final class FileOrganizerTests: XCTestCase {
 
     #if !canImport(Darwin)
     /// Linux only: the default primitive has no Trash to use, so it throws and touches nothing. On macOS the default
-    /// is the real `trashItem` and no test calls it.
+    /// is the real Trash call and no test calls it.
     func testLinuxDefaultHasNoTrash() throws {
         let source = try dir.file("a.png", contents: "img")
         XCTAssertThrowsError(try FileOrganizer().trash(source)) {

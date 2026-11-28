@@ -38,7 +38,7 @@
 # Known blind spots (grep, not a parser): a line that starts with a comment is skipped entirely, so code after a
 # closing `*/` on a `/* ... */ code` line is not checked; method references without a call
 # (`let op = FileManager.default.trashItem`) are not caught; a call split so the name and `(` are on different
-# lines is not caught; test-await-loop does not see `.next()` on an iterator made outside Tests/. deep-sign sees
+# lines is not caught (the trash rule is the exception: it matches the bare words on every line, comments included); test-await-loop does not see `.next()` on an iterator made outside Tests/. deep-sign sees
 # one line at a time: a codesign call continued with `\` onto the next line, or codesign reached through a variable,
 # is not caught; a line that holds both a deep signing call and a `--verify`
 # call (`codesign --deep -s - A && codesign --verify A`) passes; scripts outside scripts/*.sh (subfolders, no `.sh`)
@@ -133,6 +133,15 @@ EOF
   cat > "$tmp/Tests/ShotkeeperCoreTests/TrashTests.swift" <<'EOF'
 func realTrash() { try? FileManager.default.trashItem(at: u, resultingItemURL: nil) }
 EOF
+  cat > "$tmp/App/Shotkeeper/Sneaky.swift" <<'EOF'
+func split() { try? FileManager.default.trashItem
+    (at: u, resultingItemURL: nil) }
+let reference = FileManager.default.trashItem
+func ws() { _ = NSWorkspace.shared.recycle }
+func tick() { try? fm.`trashItem`(at: u, resultingItemURL: nil) }
+/* x */ func comment() { try? fm.trashItem(at: u, resultingItemURL: nil) }
+func folder() { _ = try? fm.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: nil, create: false) }
+EOF
   mkdir -p "$tmp/App/ShotkeeperAppTests" "$tmp/Sources/shotkeeper-cli"
   cat > "$tmp/App/Shotkeeper/Sparkle.swift" <<'EOF'
 import Sparkle
@@ -184,11 +193,12 @@ EOF
   # `; import Security`) + analyze = 8; app: removeItem + unlink + unlinkat + rmdir + 3 qualified remove +
   # spaced removeItem + 4 bad file-op markers + 1 bad analyze marker = 13;
   # trash: trashItem in core Bad.swift + recycle in the app + trashItem with a trash marker + recycle with a file-op
-  # marker + UndoLog + NoReplaceRename + a test = 7;
+  # marker + UndoLog + NoReplaceRename + a test = 7, plus Sneaky.swift: a split call, a method reference,
+  # recycle without a call, a backticked name, code after a leading /* */, .trashDirectory = 13;
   # deep-sign: 2 in scripts/sign.sh + 1 in the workflow + 1 in App/project.yml + 1 in the xcconfig = 5;
   # sparkle-import: 4 in App/Shotkeeper/Sparkle.swift + 1 in a test + 1 in the CLI = 6;
   # test-await-loop: for await + for try await + makeAsyncIterator + 1 marker without a reason = 4
-  expected=43
+  expected=49
   found="$(printf '%s\n' "$output" | grep -c '^  ' || true)"
   if [ "$found" != "$expected" ]; then
     echo "self-test: expected $expected violations, got $found:"; printf '%s\n' "$output"; exit 1
@@ -251,9 +261,12 @@ hits="$(code_matches '(^|[^A-Za-z0-9_])((removeItem|moveItem|replaceItem(At)?|un
   | grep -vE "$file_op_homes" | grep -vE "$(allow_marker file-op)" || true)"
 report file-op "user files move only through FileOrganizer/UndoLog and are never deleted; moved to the Trash only by FileOrganizer.trash after the user confirmed (CODING_STANDARDS #1)" "$hits"
 
-# trash
-hits="$(code_matches '(^|[^A-Za-z0-9_])(trashItem|recycle)[[:space:]]*\(' Sources App Tests \
-  | grep -vE '^Sources/ShotkeeperCore/Files/FileOrganizer\.swift:' || true)"
+# trash: the bare words, not only calls, and comment lines too (no code_matches), so a split call, a method
+# reference (`let f = fm.trashItem`), `NSWorkspace.recycle` without a call, a backticked name, code after a leading
+# `/* */` and a hand-made path into the Trash folder (`.trashDirectory` + a move) are all caught (review of PR 49).
+trash_dirs=(); for p in Sources App Tests; do [ -e "$p" ] && trash_dirs+=("$p"); done
+hits="$(grep -rnE --include='*.swift' -- '(^|[^A-Za-z0-9_])`?(trashItem|recycle|trashDirectory)`?([^A-Za-z0-9_]|$)' \
+  "${trash_dirs[@]}" | grep -vE '^Sources/ShotkeeperCore/Files/FileOrganizer\.swift:' || true)"
 report trash "only FileOrganizer.trash puts a user file in the Trash, after the user confirmed; no lint-allow (CODING_STANDARDS #1)" "$hits"
 
 # analyze
