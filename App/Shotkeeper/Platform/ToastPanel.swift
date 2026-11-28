@@ -168,6 +168,13 @@ final class ToastController {
         panel.orderFrontRegardless()
         DispatchQueue.main.async { [weak self] in self?.relayout() } // after SwiftUI applied the new content
         startTicking()
+        if let announcement = content.announcement {
+            // "Moved back" after a sort undo, "Sorted 180 screenshots" when a sort ends (design §9). The panel is
+            // non-activating, so VoiceOver would not move to it by itself.
+            NSAccessibility.post(element: panel, notification: .announcementRequested,
+                                 userInfo: [.announcement: announcement,
+                                            .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        }
     }
 
     func dismiss() {

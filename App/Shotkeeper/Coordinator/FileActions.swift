@@ -17,27 +17,38 @@ protocol FileActionsHost: AnyObject {
 /// Changes to a user's file after it was processed: undo (menu and toast) and the toast's "Edit name". Every change
 /// goes through `ScreenshotProcessor`, which uses `FileOrganizer` and writes the undo record (CODING_STANDARDS #1).
 ///
-/// Features that act on processed files (re-sort into subfolders, move to the Bin, re-analyse) add their action
-/// here, in a `FileActions+<Feature>.swift` extension, instead of in `AppCoordinator`.
+/// Features that act on processed files (sort into subfolders, move to the Bin, re-analyze) add their action
+/// here, in a `FileActions+<Feature>.swift` file, instead of in `AppCoordinator`.
 @MainActor
 final class FileActions {
     /// Set by the coordinator once the index opened; nil when it did not (every action then reports that).
     /// Assigned exactly once, in `AppCoordinator.openStorage()`: it cannot go through `init` because the coordinator
     /// must initialize this stored `let` before it may call its own methods, and the processor comes from one of them.
     /// Nothing reassigns it afterwards.
-    var processor: ScreenshotProcessor?
-    weak var host: (any FileActionsHost)?
+    var processor: ScreenshotProcessor? {
+        didSet { sorting.processor = processor }
+    }
+    weak var host: (any FileActionsHost)? {
+        didSet { sorting.host = host }
+    }
+    /// "Sort Existing Screenshots…" (`FileActions+Subfolders.swift`; observable for Settings and the menu).
+    let sorting = SortExistingRun()
 
     static let indexNotOpen = UserFacingProblem(message: "the index is not open")
 
-    /// The menu's "Undo: <title>" (⌘Z): the most recent rename. Shows the "restored" toast.
+    /// The menu's Undo (⌘Z): the most recent rename or move ("Undo: <title>", "Undo Move: <title>"), or the whole
+    /// last sort ("Undo Sort: 180 screenshots"). Shows the "restored" or "Moved back" toast.
     func undoLast() {
         guard let processor else { return }
         do {
-            let record = try processor.undoLast()
-            host?.clearMessageAfterSuccess()
+            let result = try processor.undoLastAction()
             host?.refreshHistory()
-            host?.showToast(.restored(RestoredToast(restoredPaths: [record.from])))
+            guard !result.restored.isEmpty else {
+                host?.lastMessage = "Cannot undo: the files were moved or renamed since."
+                return
+            }
+            host?.clearMessageAfterSuccess()
+            host?.showToast(.restored(RestoredToast(restored: result.restored, failedCount: result.failed.count)))
         } catch {
             host?.lastMessage = StatusText.describe(error)
         }
@@ -51,7 +62,7 @@ final class FileActions {
             do {
                 let record = try processor.undo(id: ids[0])
                 host?.clearMessageAfterSuccess()
-                return .restored(RestoredToast(restoredPaths: [record.from]))
+                return .restored(RestoredToast(restored: [record]))
             } catch {
                 return .error(ErrorToast(.undo, UserFacingError.problem(for: error)))
             }
@@ -61,7 +72,7 @@ final class FileActions {
             return .error(ErrorToast(.undo, UserFacingProblem(message: "the files were moved or renamed since")))
         }
         host?.clearMessageAfterSuccess()
-        return .restored(RestoredToast(restoredPaths: result.restored.map(\.from), failedCount: result.failed.count))
+        return .restored(RestoredToast(restored: result.restored, failedCount: result.failed.count))
     }
 
     /// The toast's "Edit name": rename through the pipeline's rules, update the index, write an undo record.

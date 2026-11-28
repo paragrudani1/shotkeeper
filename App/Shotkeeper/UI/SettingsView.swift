@@ -115,7 +115,8 @@ struct GeneralSettingsTab: View {
                             if draft.wrappedValue.moveEnabled {
                                 SubfolderSettingsRows(settings: draft,
                                                       folderName: FileManager.default.displayName(atPath: organized.path),
-                                                      folderStatus: organizedFolderStatus(organized))
+                                                      folderStatus: organizedFolderStatus(organized),
+                                                      sorting: coordinator.fileActions.sorting)
                             }
                         }
                         Toggle("Write Finder tags and comment", isOn: draft.writeFinderMetadata)

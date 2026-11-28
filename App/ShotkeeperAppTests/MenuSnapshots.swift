@@ -30,6 +30,12 @@ enum MenuSnapshots {
                 Fixtures.menu(.idle, message: MenuText.readExistingTextResult(
                     ReadExistingTextProgress(phase: .finished, left: 0, read: 178, failed: 2)), readExistingText: true)
             },
+            // Wave 2 ticket 05: a sort running (status line + Stop Sorting), and Undo for a move-only record.
+            UISnapshot("menu-sorting") { Fixtures.menu(.idle, sortingLeft: 120) },
+            UISnapshot("menu-undo-move") {
+                Fixtures.menu(.idle, undoRecord: UndoRecord(timestamp: Fixtures.now, from: "/u/Screenshots/Invoice from Acme.png",
+                                                            to: "/u/Screenshots/Receipts/Invoice from Acme.png"))
+            },
             // Menu bar glyph (template): normal and pulse frame, at menu bar size and enlarged.
             UISnapshot("menubar-glyph") { Fixtures.glyphs() },
         ]
@@ -60,13 +66,13 @@ extension Fixtures {
     static func menu(_ status: QueueStatus, recents: Bool = true, count: Int = 214, failure: String? = nil,
                      message: String? = nil, download: Double? = nil, setup: Bool = false, canUndo: Bool = true,
                      highlighted: MenuRowID? = nil, readExistingText: Bool = false,
-                     readingTextLeft: Int? = nil) -> some View {
+                     readingTextLeft: Int? = nil, sortingLeft: Int? = nil, undoRecord: UndoRecord? = nil) -> some View {
         let isPaused: Bool = { if case .paused = status { return true } else { return false } }()
         let isError: Bool = { if case .error = status { return true } else { return false } }()
         let state = MenuViewState(
             status: MenuText.status(queue: status, watchedFolderName: "Desktop", indexedCount: count, failure: failure,
                                     notWatchingReason: setup ? BackendGate.statusReason(for: .notConfigured("Cloudflare account ID is not set")) : nil,
-                                    readingTextLeft: readingTextLeft, now: now, time: time),
+                                    readingTextLeft: readingTextLeft, sortingLeft: sortingLeft, now: now, time: time),
             message: message,
             showsFixSettings: isError,
             showsFinishSetup: setup,
@@ -74,14 +80,15 @@ extension Fixtures {
             recents: recents ? Self.recents : [],
             now: now,
             time: time,
-            undoTitle: MenuText.undoItem(for: canUndo ? UndoRecord(timestamp: now, from: "/d/Screenshot.png",
-                                                                   to: "/d/Tweet semiconductor flashcards.png") : nil),
+            undoTitle: MenuText.undoItem(for: canUndo ? undoRecord ?? UndoRecord(timestamp: now, from: "/d/Screenshot.png",
+                                                                                 to: "/d/Tweet semiconductor flashcards.png") : nil),
             canUndo: canUndo,
             isPaused: isPaused,
             searchShortcut: "⌥⌘S",
             version: "0.1.0",
             showsReadExistingText: readExistingText,
-            readingTextLeft: readingTextLeft)
+            readingTextLeft: readingTextLeft,
+            sortingLeft: sortingLeft)
         let highlight = MenuHighlight()
         highlight.row = highlighted
         return MenuContentView(state: state, actions: .none, highlight: highlight, opaqueBackground: true)
