@@ -7,8 +7,11 @@ import SwiftUI
 final class WindowPresenter {
     private var windows: [String: NSWindow] = [:]
 
-    func show<Content: View>(id: String, title: String, size: NSSize, resizable: Bool = true,
-                             @ViewBuilder content: () -> Content) {
+    /// - Parameters:
+    ///   - minSize: the smallest content size the user can resize to; nil leaves AppKit's default.
+    ///   - frameAutosaveName: remembers the window's frame between openings and launches.
+    func show<Content: View>(id: String, title: String, size: NSSize, resizable: Bool = true, minSize: NSSize? = nil,
+                             frameAutosaveName: String? = nil, @ViewBuilder content: () -> Content) {
         if let window = windows[id] {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
@@ -19,7 +22,9 @@ final class WindowPresenter {
         window.styleMask = resizable ? [.titled, .closable, .miniaturizable, .resizable] : [.titled, .closable, .miniaturizable]
         window.isReleasedWhenClosed = false
         window.setContentSize(size)
+        if let minSize { window.contentMinSize = minSize }
         window.center()
+        if let frameAutosaveName { window.setFrameAutosaveName(frameAutosaveName) }  // applies a saved frame
         windows[id] = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()

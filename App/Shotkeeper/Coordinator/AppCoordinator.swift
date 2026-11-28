@@ -145,6 +145,13 @@ final class AppCoordinator {
         capture.host = self
         fileActions.host = self
         fileActions.sorting.watchedFolder = { [weak self] in self?.capture.folderToWatch }
+        // Clean Up's scope: the organized folder from the settings snapshot, the watched folder and its screenshot
+        // names from the watcher (clean-up spec "Where clean-up looks").
+        fileActions.cleanUp.scope = { [weak self] in
+            guard let self else { return nil }
+            let watched = self.capture.cleanUpWatchedFolder
+            return CleanUpScope(settings: self.settings, watchedFolder: watched.folder, detector: watched.detector)
+        }
         existingText.host = self
 
         openStorage()

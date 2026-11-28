@@ -25,8 +25,12 @@ public enum ContentFingerprint {
         return "v1:\(size):\(millis):\(String(fnv1a64(prefix.prefix(prefixLength)), radix: 16))"
     }
 
-    static func fnv1a64<D: DataProtocol>(_ bytes: D) -> UInt64 {
-        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    static let fnv1a64Seed: UInt64 = 0xcbf2_9ce4_8422_2325
+
+    /// FNV-1a 64 of `bytes`, or of the bytes before them and `bytes` when `continuing` is the hash so far
+    /// (`ContentDigest` hashes a file in chunks).
+    static func fnv1a64<D: DataProtocol>(_ bytes: D, continuing seed: UInt64 = fnv1a64Seed) -> UInt64 {
+        var hash = seed
         for byte in bytes {
             hash ^= UInt64(byte)
             hash = hash &* 0x0000_0100_0000_01b3

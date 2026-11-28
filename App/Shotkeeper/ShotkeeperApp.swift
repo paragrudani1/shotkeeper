@@ -140,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .pause: coordinator.pause(minutes: 10)
         case .resume: coordinator.resume()
         case .processExisting: Task { _ = await coordinator.capture.processExistingScreenshots() }
+        case .cleanUp: showCleanUp()
         case .stopSorting: coordinator.fileActions.sorting.stop()
         case .readExistingText: confirmReadExistingText()
         case .stopReadingText: Task { await coordinator.existingText.stop() }
@@ -172,6 +173,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         Task { await coordinator.existingText.start() }
     }
+
+    /// "Clean Up…" (clean-up design §4): opens the window, or brings it to the front. A newly shown window starts the
+    /// check; bringing an open one forward doesn't.
+    func showCleanUp() {
+        let check = coordinator.fileActions.cleanUp
+        let wasShown = windows.isShown(id: Self.cleanUpWindowID)
+        let actions = CleanUpWindowActions(
+            openSettings: { [weak self] in self?.showSettings(tab: .general) },
+            processExisting: { [coordinator] in Task { _ = await coordinator.capture.processExistingScreenshots() } },
+            close: { [weak self] in self?.windows.close(id: Self.cleanUpWindowID) })
+        windows.show(id: Self.cleanUpWindowID, title: CleanUpText.windowTitle, size: CleanUpView.size,
+                     minSize: CleanUpView.minSize, frameAutosaveName: "CleanUp") {
+            CleanUpView(model: check, actions: actions)
+        }
+        if !wasShown { Task { await check.check() } }
+    }
+
+    static let cleanUpWindowID = "clean-up"
 
     /// - Parameter tab: switch to this tab, also when the window is already open.
     func showSettings(tab: SettingsTab? = nil) {

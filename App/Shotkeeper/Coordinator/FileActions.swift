@@ -26,13 +26,18 @@ final class FileActions {
     /// must initialize this stored `let` before it may call its own methods, and the processor comes from one of them.
     /// Nothing reassigns it afterwards.
     var processor: ScreenshotProcessor? {
-        didSet { sorting.processor = processor }
+        didSet {
+            sorting.processor = processor
+            cleanUp.processor = processor
+        }
     }
     weak var host: (any FileActionsHost)? {
         didSet { sorting.host = host }
     }
     /// "Sort Existing Screenshots…" (`FileActions+Subfolders.swift`; observable for Settings and the menu).
     let sorting = SortExistingRun()
+    /// The Clean Up window's check, ticks and Keep choices (`FileActions+CleanUp.swift`; observable for the window).
+    let cleanUp = CleanUpCheck()
     /// Analyze Again's settings, request issuer and queue (`FileActions+Retitle.swift`); the coordinator.
     weak var analyzeAgainHost: (any AnalyzeAgainHost)?
 

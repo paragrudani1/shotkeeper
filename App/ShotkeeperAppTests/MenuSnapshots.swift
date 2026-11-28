@@ -94,6 +94,7 @@ extension Fixtures {
             isPaused: isPaused,
             searchShortcut: "⌥⌘S",
             version: "0.1.0",
+            showsCleanUp: !setup,
             showsReadExistingText: readExistingText,
             readingTextLeft: readingTextLeft,
             sortingLeft: sortingLeft,
