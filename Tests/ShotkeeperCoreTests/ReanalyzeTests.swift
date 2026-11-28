@@ -584,6 +584,36 @@ final class ReanalyzeTests: XCTestCase {
         XCTAssertEqual(try index.lookup(id: row.id), row, "nothing written")
     }
 
+    /// Clean-up: a trashed row is refused as missing (its file is in the Trash), before and after the analysis.
+    func testATrashedRowIsRefusedAsMissing() async throws {
+        let row = try await indexedScreenshot()
+        let trash = dir.url.appendingPathComponent("Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        let trashed = trash.appendingPathComponent(URL(fileURLWithPath: row.path).lastPathComponent)
+        try FileManager.default.moveItem(atPath: row.path, toPath: trashed.path)
+        XCTAssertTrue(try index.markTrashed(id: row.id, trashPath: trashed.path))
+        let stored = try XCTUnwrap(index.lookup(id: row.id))
+        let stub = StubAnalyzer(newAnalysis())
+        let before = try await processor(stub, now: later).reanalyze(rowID: row.id)
+        XCTAssertEqual(before, .refused(.missing), "the file exists, in the Trash")
+        XCTAssertEqual(stub.calls.get.count, 0, "nothing sent")
+        XCTAssertEqual(try index.lookup(id: row.id), stored)
+        let analyzer = HookedAnalyzer(newAnalysis())
+
+        // Trashed while the analysis ran: nothing written.
+        XCTAssertTrue(try index.markPutBack(trashPath: trashed.path, originalPath: row.path))
+        try FileManager.default.moveItem(atPath: trashed.path, toPath: row.path)
+        let index = self.index!
+        let path = row.path
+        analyzer.hook.set {
+            try FileManager.default.moveItem(atPath: path, toPath: trashed.path)
+            _ = try index.markTrashed(id: row.id, trashPath: trashed.path)
+        }
+        let after = try await processor(analyzer, now: later).reanalyze(rowID: row.id)
+        XCTAssertEqual(after, .refused(.missing))
+        XCTAssertEqual(try index.lookup(id: row.id), stored, "nothing written over the trashed row")
+    }
+
     func testTextStatusIsResetOnlyWhenTheContentChanged() async throws {
         var row = try await indexedScreenshot()
         row.textStatus = .done

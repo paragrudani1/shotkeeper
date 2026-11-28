@@ -2,6 +2,11 @@ import Foundation
 
 public enum ProcessingStatus: String, Codable, Sendable, CaseIterable {
     case pending, done, failed, skipped
+    /// The file is in the Trash (clean-up, migration 5): `path` is its path there, `trashedFrom` where it was. Kept so
+    /// Undo or Finder's Put Back brings the analysis back; every entry point that acts on a row requires `.done`, so
+    /// a trashed row is absent from search, Recent, the counts, `lookup(byHash:)`, the text runner, Analyze Again and
+    /// `recordOpened`. Stored as TEXT, so no schema change. An older build reads it as `.pending` (its fallback).
+    case trashed
 }
 
 /// Where a row's on-device text recognition stands (`IndexedScreenshot.textStatus`; nil = never requested).
@@ -81,6 +86,12 @@ public struct IndexedScreenshot: Equatable, Sendable {
     /// Whether `title` is the model's or one the user typed (migration 4). nil = from before migration 4 and not
     /// renamed by the user then: read it as `.model`.
     public var titleSource: TitleSource?
+    /// When the user last opened this screenshot in Shotkeeper (`ScreenshotIndex.recordOpened(id:at:)`, migration 5);
+    /// nil = never, or before Shotkeeper recorded opens. A save keeps the later of the stored and the saved value
+    /// unless the content hash changed (`ScreenshotIndex.columns`, `last_opened_at`).
+    public var lastOpenedAt: Date?
+    /// Where the file was before it was moved to the Trash: set only while `status == .trashed` (migration 5).
+    public var trashedFrom: String?
 
     public init(id: Int64 = 0, path: String, originalFilename: String, contentHash: String, capturedAt: Date? = nil,
                 processedAt: Date? = nil, title: String? = nil, titleConfidence: Double? = nil, sourceAppOrSite: String? = nil,
@@ -89,7 +100,8 @@ public struct IndexedScreenshot: Equatable, Sendable {
                 status: ProcessingStatus = .pending, lastError: String? = nil, note: String? = nil,
                 restoredByUndo: Bool = false, recognizedText: String? = nil, textStatus: TextStatus? = nil,
                 textRecognizedBy: String? = nil, textError: String? = nil,
-                textStatusBeforeRun: TextStatusBeforeRun? = nil, titleSource: TitleSource? = nil) {
+                textStatusBeforeRun: TextStatusBeforeRun? = nil, titleSource: TitleSource? = nil,
+                lastOpenedAt: Date? = nil, trashedFrom: String? = nil) {
         self.id = id
         self.path = path
         self.originalFilename = originalFilename
@@ -116,6 +128,8 @@ public struct IndexedScreenshot: Equatable, Sendable {
         self.textError = textError
         self.textStatusBeforeRun = textStatusBeforeRun
         self.titleSource = titleSource
+        self.lastOpenedAt = lastOpenedAt
+        self.trashedFrom = trashedFrom
     }
 
     /// `pending` because "Read Text in Existing Screenshots…" queued it, and not read yet: Stop puts it back.
@@ -196,9 +210,10 @@ public struct IndexChange: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         /// `save(_:)` added a row.
         case inserted
-        /// `save(_:)` replaced a row's fields, `updatePath(from:to:)` moved it, or `markRestoredByUndo(path:)` flagged it.
+        /// Any write to an existing row: `save(_:)`, `updatePath(from:to:)`, `markRestoredByUndo(path:)`,
+        /// `recordOpened(id:at:)`, `markTrashed(id:trashPath:)`, `markPutBack(trashPath:originalPath:)`, ...
         case updated
-        /// The row is gone (today only a stale row that `updatePath(from:to:)` replaced).
+        /// The row is gone: `remove(id:)`, or a stale row that a path change replaced.
         case removed
     }
 
@@ -354,9 +369,11 @@ public final class ScreenshotIndex: @unchecked Sendable {
         try select("WHERE path = ? LIMIT 1", [.text(path)]).first
     }
 
-    /// Most recently processed row with this fingerprint.
+    /// Most recently processed row with this fingerprint, trashed rows left out: a fresh copy of a screenshot whose
+    /// file is in the Trash is analyzed as new, not skipped as `.alreadyIndexed` (clean-up spec, "Index schema").
     public func lookup(byHash hash: String) throws -> IndexedScreenshot? {
-        try select("WHERE content_hash = ? ORDER BY COALESCE(processed_at, 0) DESC, id DESC LIMIT 1", [.text(hash)]).first
+        try select("WHERE content_hash = ? AND status != ? ORDER BY COALESCE(processed_at, 0) DESC, id DESC LIMIT 1",
+                   [.text(hash), .text(ProcessingStatus.trashed.rawValue)]).first
     }
 
     public func recent(limit: Int = 50) throws -> [IndexedScreenshot] {
@@ -441,9 +458,99 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
+    // MARK: Clean-up (wave 4): opens and the Trash
+
+    /// The user opened row `id` in Shotkeeper at `date`: sets `last_opened_at` to the later of the stored value and
+    /// `date`. Only a `done` row (a trashed, pending, failed or skipped one is left alone). Returns whether it wrote;
+    /// publishes `.updated` only then.
+    @discardableResult
+    public func recordOpened(id: Int64, at date: Date) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            try db.query("""
+                UPDATE screenshots SET last_opened_at = MAX(COALESCE(last_opened_at, ?), ?)
+                WHERE id = ? AND status = ? RETURNING path
+                """, [.optional(date), .optional(date), .int(id), .text(ProcessingStatus.done.rawValue)]) {
+                changes.append(IndexChange(.updated, id: id, path: $0.text(0) ?? ""))
+            }
+            publish(changes)
+            return !changes.isEmpty
+        }
+    }
+
+    /// Row `id`'s file was moved to the Trash at `trashPath`: in one statement, `trashed_from` = its path, `path` =
+    /// `trashPath`, `status` = `trashed`. Only a `done` row; returns false, writing nothing, otherwise (gone, or not
+    /// `done`). A stale row already at `trashPath` (its file left the Trash, e.g. by Finder's Put Back, before
+    /// reconcile ran) is replaced, as `updatePath` does: the file there now is this one. Publishes that row's
+    /// `.removed`, then `.updated`.
+    @discardableResult
+    public func markTrashed(id: Int64, trashPath: String) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            let updated = try db.transaction {
+                var found = false
+                try db.query("SELECT 1 FROM screenshots WHERE id = ? AND status = ? LIMIT 1",
+                             [.int(id), .text(ProcessingStatus.done.rawValue)]) { _ in found = true }
+                guard found else { return false }
+                try db.query("DELETE FROM screenshots WHERE path = ? AND id != ? RETURNING id",
+                             [.text(trashPath), .int(id)]) {
+                    changes.append(IndexChange(.removed, id: $0.int64(0), path: trashPath))
+                }
+                try db.run("UPDATE screenshots SET trashed_from = path, path = ?, status = ? WHERE id = ?",
+                           [.text(trashPath), .text(ProcessingStatus.trashed.rawValue), .int(id)])
+                changes.append(IndexChange(.updated, id: id, path: trashPath))
+                return true
+            }
+            publish(changes)
+            return updated
+        }
+    }
+
+    /// The trashed row at `trashPath` is back at `originalPath` (Undo, or Finder's Put Back seen by `process` or
+    /// reconcile): `status` = `done`, `path` = `originalPath`, `trashed_from` cleared, in one transaction. Call it after
+    /// the file is at `originalPath`; a stale row already there is replaced, as `updatePath` does. Returns false,
+    /// writing nothing, when no trashed row has `trashPath`. Publishes the stale row's `.removed`, then `.updated`.
+    @discardableResult
+    public func markPutBack(trashPath: String, originalPath: String) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            let updated = try db.transaction {
+                var id: Int64?
+                try db.query("SELECT id FROM screenshots WHERE path = ? AND status = ? LIMIT 1",
+                             [.text(trashPath), .text(ProcessingStatus.trashed.rawValue)]) { id = $0.int64(0) }
+                guard let id else { return false }
+                try db.query("DELETE FROM screenshots WHERE path = ? AND id != ? RETURNING id",
+                             [.text(originalPath), .int(id)]) {
+                    changes.append(IndexChange(.removed, id: $0.int64(0), path: originalPath))
+                }
+                try db.run("UPDATE screenshots SET path = ?, status = ?, trashed_from = NULL WHERE id = ?",
+                           [.text(originalPath), .text(ProcessingStatus.done.rawValue), .int(id)])
+                changes.append(IndexChange(.updated, id: id, path: originalPath))
+                return true
+            }
+            publish(changes)
+            return updated
+        }
+    }
+
+    /// Deletes row `id` from the index (reconcile: the file is gone from the Trash and from where it was). Index data
+    /// only: never touches a file. Returns false when there is no such row; publishes `.removed` otherwise.
+    @discardableResult
+    public func remove(id: Int64) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            try db.query("DELETE FROM screenshots WHERE id = ? RETURNING path", [.int(id)]) {
+                changes.append(IndexChange(.removed, id: id, path: $0.text(0) ?? ""))
+            }
+            publish(changes)
+            return !changes.isEmpty
+        }
+    }
+
     /// Columns Analyze Again writes (`saveAnalyzedAgain`): the analysis, its bookkeeping and the fingerprint. Not the
     /// text columns (the text runner's and "Read Text in Existing Screenshots…"'s), not `title_source` or
-    /// `restored_by_undo` (Edit name's, Use This Name's and Undo's), not `original_filename` or `captured_at`.
+    /// `restored_by_undo` (Edit name's, Use This Name's and Undo's), not `original_filename` or `captured_at`, not
+    /// `last_opened_at` or `trashed_from` (clean-up's).
     static let analyzedAgainColumns: Set<String> = [
         "content_hash", "processed_at", "title", "title_confidence", "source_app_or_site", "content_type",
         "description", "tags", "key_text", "date_mentioned", "produced_by", "billed_input_tokens", "status",
@@ -575,9 +682,11 @@ public final class ScreenshotIndex: @unchecked Sendable {
 
     /// The text runner's next row: the newest with `textStatus == .pending`, by `COALESCE(captured_at, processed_at)`
     /// (when it was taken, else when it was processed), then newest id. Nil when nothing waits.
+    /// Trashed rows are skipped (their file is in the Trash; clean-up spec, "Index schema").
     public func newestPendingTextRow() throws -> IndexedScreenshot? {
-        try select("WHERE text_status = ? ORDER BY \(Self.takenAt("screenshots")) DESC, id DESC LIMIT 1",
-                   [.text(TextStatus.pending.rawValue)]).first
+        try select("""
+            WHERE text_status = ? AND status != ? ORDER BY \(Self.takenAt("screenshots")) DESC, id DESC LIMIT 1
+            """, [.text(TextStatus.pending.rawValue), .text(ProcessingStatus.trashed.rawValue)]).first
     }
 
     // MARK: Read Text in Existing Screenshots (wave 1 ticket 08)
@@ -889,6 +998,23 @@ public final class ScreenshotIndex: @unchecked Sendable {
         // migration 4's backfill).
         IndexColumn("title_source", "TEXT", addedIn: 4, bind: { .optional($0.titleSource?.rawValue) },
                     read: { $0.titleSource = $1.text.flatMap(TitleSource.init(rawValue:)) }),
+        // 2026-11-28 (clean-up, ticket 01): when the user last opened the screenshot in Shotkeeper. The first column
+        // with its own upsert rule: a save never erases an open (a stale copy of the row saved by `process` or
+        // `reanalyze` after a `recordOpened`), so it keeps the later of the stored and the saved value. A save that
+        // changes `content_hash` takes the saved value: `process` makes a fresh entry (nil) for changed content, and
+        // the open was of a different image. In an upsert's SET, unqualified names are the stored row's values
+        // (https://www.sqlite.org/lang_upsert.html); SQLite's two-argument MAX returns NULL if either is NULL
+        // (https://www.sqlite.org/lang_corefunc.html#max_scalar), hence the COALESCEs.
+        IndexColumn("last_opened_at", "REAL", addedIn: 5, bind: { .optional($0.lastOpenedAt) },
+                    read: { $0.lastOpenedAt = $1.date },
+                    upsert: """
+                        CASE WHEN content_hash IS NOT excluded.content_hash THEN excluded.last_opened_at \
+                        ELSE MAX(COALESCE(last_opened_at, excluded.last_opened_at), \
+                        COALESCE(excluded.last_opened_at, last_opened_at)) END
+                        """),
+        // 2026-11-28 (clean-up, ticket 01): the original path of a row whose file is in the Trash (`.trashed`).
+        IndexColumn("trashed_from", "TEXT", addedIn: 5,
+                    bind: { .optional($0.trashedFrom) }, read: { $0.trashedFrom = $1.text }),
     ]
 
     /// Applied in order by `SQLiteDatabase.migrate`; `user_version` is the last one applied. Versions are 1, 2, 3, ...
@@ -944,13 +1070,16 @@ public final class ScreenshotIndex: @unchecked Sendable {
         SQLiteMigration(version: 4, statements: addColumns("title_source") + [
             "UPDATE screenshots SET title_source = 'user' WHERE note = 'renamed by the user' OR note GLOB '*; renamed by the user'",
         ]),
+        // Clean-up (wave 4, spec "Index schema and change feed"): opens and the Trash. Existing rows get NULL for both
+        // (never opened in Shotkeeper; not in the Trash). The `trashed` status is a value, not a column.
+        SQLiteMigration(version: 5, statements: addColumns("last_opened_at", "trashed_from")),
     ]
 
     /// Upsert by path; returns the row id.
     private static let upsertSQL = """
         INSERT INTO screenshots (\(columns.map(\.name).joined(separator: ", ")))
         VALUES (\(Array(repeating: "?", count: columns.count).joined(separator: ", ")))
-        ON CONFLICT(path) DO UPDATE SET \(columns.dropFirst().map { "\($0.name) = excluded.\($0.name)" }.joined(separator: ", "))
+        ON CONFLICT(path) DO UPDATE SET \(columns.dropFirst().map { "\($0.name) = \($0.upsert)" }.joined(separator: ", "))
         RETURNING id
         """
 
@@ -1041,14 +1170,20 @@ struct IndexColumn: Sendable {
     let addedIn: Int32
     let bind: @Sendable (IndexedScreenshot) -> SQLiteValue
     let read: @Sendable (inout IndexedScreenshot, SQLiteColumnValue) -> Void
+    /// The value the upsert's `ON CONFLICT DO UPDATE SET` gives the column when a row with that path exists:
+    /// `excluded.<name>` (the saved value) unless the column has its own merge rule. Unqualified names are the stored
+    /// row's values, all read before any is set.
+    let upsert: String
 
     init(_ name: String, _ definition: String, addedIn: Int32 = 1,
          bind: @escaping @Sendable (IndexedScreenshot) -> SQLiteValue,
-         read: @escaping @Sendable (inout IndexedScreenshot, SQLiteColumnValue) -> Void) {
+         read: @escaping @Sendable (inout IndexedScreenshot, SQLiteColumnValue) -> Void,
+         upsert: String? = nil) {
         self.name = name
         self.definition = definition
         self.addedIn = addedIn
         self.bind = bind
         self.read = read
+        self.upsert = upsert ?? "excluded.\(name)"
     }
 }
