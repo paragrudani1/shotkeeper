@@ -875,3 +875,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   here. I re-ran the failed job; if it comes back, look into it (a retry or a delay is a workaround). PR 54's
   macos-app failed to compile: `CleanUpSnapshots.swift:111` was too complex to type-check. Its fix agent should hit
   that on its own push. PR 54 also conflicts with `t3/cleanup` after PR 50.
+- 2026-11-29: The artifact download-back failure is recurring, not a one-off. It hit 4 macos-app runs: 46185436563
+  (main at `f3a645b`; I had missed that main push failing), 46199183050, 46199821839 and 46199827968. About 20 runs
+  that day passed. I re-ran PR 52's macos-app to unblock 0.3.0, and started a high-effort root-cause agent (candidate
+  causes: v4 actions forced onto Node 24; download by name instead of artifact id). Lesson: merge-if-green covers PRs,
+  but nothing watches main's push runs. Check main's CI after every merge.
