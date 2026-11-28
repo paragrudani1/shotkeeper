@@ -738,3 +738,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   as they are written, then read the macOS CI result before handing back if it has finished. They still never wait or
   poll, per the T3 rule. Candidate 3 (the label-count heuristic) is deferred until stale call sites happen again;
   candidate 5 is skipped.
+- 2026-11-28: PR 46 (environment: test-run time limit plus `test.log`, the `collectOrFail` helper for 10 stream waits,
+  and the `test-await-loop` lint rule) merged into main via merge-if-green at `f41b932`. The wave branches must move
+  any new bare `for await` in tests to `collectOrFail` when they next merge main.
