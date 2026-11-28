@@ -191,7 +191,43 @@ Recorded in [workflow](workflow.md) ("Auto-update spec", 2026-11-28); copied her
   Shotkeeper-unsigned". This looks like a timing race in that step, not this change. It was reported, not worked
   around (AGENTS.md); the next run is on the merged head.
 
+## Tickets 02–05: Parag's P1–P4 done (2026-11-28)
+
+Done by the Mac agent on Parag's MacBook Air, with Parag's authorisation (see [workflow](workflow.md), 2026-11-28,
+"Release secrets set up by the Mac agent"). Nothing secret is recorded here.
+- **P1 (ticket 02)**: self-signed code-signing certificate "Shotkeeper Release", SHA-1
+  `6F33B4F003EFC5CCBDD3946EB8FC437683A44B5B`.
+- **P2 (ticket 03)**: Sparkle EdDSA key created; the public key went to ticket 08 (below).
+- **P3 (ticket 04)**: offline backup made (where it is and how it is protected: workflow.md).
+- **P4 (ticket 05)**: GitHub environment `release`, deployment tags `v*` only, **no required reviewer** (Parag's
+  decision above). Environment secrets `SIGNING_CERT_P12_BASE64`, `SIGNING_CERT_P12_PASSWORD` and
+  `SPARKLE_ED_PRIVATE_KEY`. Tag ruleset "release tags" (P4.8).
+- **Secret names checked** against the spec's secrets table and release flow (`SIGNING_CERT_P12_BASE64` and
+  `SIGNING_CERT_P12_PASSWORD` for the temporary keychain import, `SPARKLE_ED_PRIVATE_KEY` for
+  `generate_appcast --ed-key-file -`): all three match. `scripts/sign-app.sh` reads no secret; it takes the identity
+  name and `--keychain <file>`, so ticket 09's workflow imports the `.p12` and passes the keychain.
+
+## Ticket 08: Parag's public EdDSA key in the app; CI requires it (2026-11-28, on PR #29 with ticket 07)
+
+- **Key added**: `SUPublicEDKey` `Qaz+5CKOEA5FxThRdNJ78pS8D1dQ6bno0vGRRI+egOc=` in `App/project.yml` `info.properties`,
+  exactly as given. It is Parag's public key from P2.6, created on 2026-11-28 by the Mac agent (the same value is in
+  workflow.md, 2026-11-28). It is public. This resolves ticket 07's blocker: Sparkle now has a public key, so
+  `SUVerifyUpdateBeforeExtraction` no longer stops the updater from starting. 07 and 08 merge together as PR #29.
+- **Strict check**: `macos-app`'s "Check the update keys in Info.plist" passes `--require-public-key`, so a missing or
+  empty key fails the build. The script now also checks the key's **format** whenever the key is present (with or
+  without the flag): it must be 43 base64 characters plus one `=` on one line, that is the base64 of 32 bytes.
+  Sparkle 2.10.1 decodes `SUPublicEDKey` and marks any other length invalid (`Sparkle/SUSignatures.m`,
+  `@implementation SUPublicKeys`, lines 147-172), and the updater then refuses to start as it did with no key. The
+  error line is "SUPublicEDKey is not the base64 of a 32-byte EdDSA public key: <value>" (the value is public).
+- **Self-test cases added**: the key passes without the flag; 31-byte, 33-byte, unpadded, `_` in it, a space inside,
+  and 64-byte (private-key-sized) keys each fail with and without the flag; a bad key doesn't hide other failures.
+  Ran green under bash 5 and `bash:3.2` (busybox) on the Linux box; the real-`plutil` part runs only in CI.
+- **Release build job (ticket 09)**: must pass `--require-public-key` too (the ticket asks for it once 09 exists).
+- **CI**: pending at the time of writing; done only when `macos-app` is green on PR #29.
+
 ## Ticket 09: notes from earlier tickets (not started)
+
+- 2026-11-28 (ticket 08): the build job's plist check must run with `--require-public-key` and the plan's versions.
 
 - 2026-11-28 (PR #19 review): before the first release, the release job must run `scripts/sign-app.sh --keychain
   "$KEYCHAIN" "Shotkeeper Release" <app>` once with a throwaway self-signed "Shotkeeper Release" identity in a

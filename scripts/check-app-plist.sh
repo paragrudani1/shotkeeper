@@ -11,7 +11,10 @@
 #                            asks it on the second launch only while the key is unset).
 #   SUFeedURL                present and a non-empty string.
 #   --version / --build      CFBundleShortVersionString / CFBundleVersion equal the given values.
-#   --require-public-key     SUPublicEDKey present and a non-empty string (ticket 08 turns this on).
+#   SUPublicEDKey            when present, the base64 of a 32-byte ed25519 public key: 43 base64 characters and one
+#                            "=". Sparkle 2.10.1 decodes it and marks any other length invalid (Sparkle/SUSignatures.m,
+#                            SUPublicKeys, lines 147-172), and then refuses to start with SUVerifyUpdateBeforeExtraction.
+#   --require-public-key     SUPublicEDKey must also be present (CI's macos-app since ticket 08; the release build).
 # Every failing check prints one line; the script exits 1 if any failed, 2 on a usage error. Nothing here is secret
 # (the public key is public). Runs under macOS's bash 3.2 and BSD tools.
 set -euo pipefail
@@ -91,6 +94,16 @@ EOF
   make_app empty-feed "SUFeedURL=<string></string>"
   make_app with-key "SUPublicEDKey=<string>pfIShU4dEXqPd5ObYNfDBiQWcXozk7estwzTnF9BamQ=</string>"
   make_app empty-key "SUPublicEDKey=<string></string>"
+  # Malformed keys: 31 bytes, 33 bytes, no padding, a non-base64 character, a space inside, and the base64 of 64
+  # bytes (an ed25519 private key's size). A key split over lines fails the line count; the one-line fake plutil
+  # can't express it, so it has no case here.
+  make_app short-key "SUPublicEDKey=<string>pfIShU4dEXqPd5ObYNfDBiQWcXozk7estwzTnF9Bam==</string>"
+  make_app long-key "SUPublicEDKey=<string>pfIShU4dEXqPd5ObYNfDBiQWcXozk7estwzTnF9BamQA</string>"
+  make_app unpadded-key "SUPublicEDKey=<string>pfIShU4dEXqPd5ObYNfDBiQWcXozk7estwzTnF9BamQ</string>"
+  make_app bad-char-key "SUPublicEDKey=<string>pfIShU4dEXqPd5ObYNfDBiQWcXozk7estwzTnF9Bam_=</string>"
+  make_app space-key "SUPublicEDKey=<string>pfIShU4dEXqPd5ObYNfD BiQWcXozk7estwzTnF9BamQ=</string>"
+  make_app private-sized-key \
+    "SUPublicEDKey=<string>pfIShU4dEXqPd5ObYNfDBiQWcXozk7estwzTnF9BamSl8hSFTh0Rep3lk5tg18MGJBZxejOTt6y3DNOcX0FqZA==</string>"
   make_app no-version "CFBundleShortVersionString=-"
 
   fail() {
@@ -143,6 +156,15 @@ EOF
     expect 1 "SUPublicEDKey is missing or empty" --require-public-key "$tmp/good.app"
     expect 1 "SUPublicEDKey is missing or empty" --require-public-key "$tmp/empty-key.app"
     expect 0 "SUPublicEDKey: pfIShU4dEXqPd5ObYNfDBiQWcXozk7estwzTnF9BamQ=" --require-public-key "$tmp/with-key.app"
+    expect 0 "SUPublicEDKey: pfIShU4dEXqPd5ObYNfDBiQWcXozk7estwzTnF9BamQ=" "$tmp/with-key.app"
+    # A malformed key fails with or without --require-public-key: Sparkle would refuse to start.
+    for name in short-key long-key unpadded-key bad-char-key space-key private-sized-key; do
+      expect 1 "SUPublicEDKey is not the base64 of a 32-byte EdDSA public key" --require-public-key "$tmp/$name.app"
+      expect 1 "SUPublicEDKey is not the base64 of a 32-byte EdDSA public key" "$tmp/$name.app"
+    done
+    # Every failure is still listed next to a bad key.
+    expect 1 "SUPublicEDKey is not the base64" --require-public-key --build 2 "$tmp/short-key.app"
+    case "$out" in *"CFBundleVersion is 1, expected 2"*) ;; *) fail "a bad key does not hide other failures" ;; esac
     # Usage and missing files.
     expect 2 "usage:"
     expect 2 "usage:" --version
@@ -204,7 +226,17 @@ require_string() {
   if [ -z "$value" ]; then problem "$1 is missing or empty"; else echo "$1: $value"; fi
 }
 require_string SUFeedURL
-[ "$REQUIRE_KEY" = 1 ] && require_string SUPublicEDKey
+
+# SUPublicEDKey: required only with --require-public-key, but checked whenever it is there. 32 bytes in base64 are
+# 43 characters plus one "=" (see the header).
+key="$(raw SUPublicEDKey || true)"
+if [ -z "$key" ]; then
+  [ "$REQUIRE_KEY" = 1 ] && problem "SUPublicEDKey is missing or empty"
+elif printf '%s' "$key" | LC_ALL=C grep -Eqx '[A-Za-z0-9+/]{43}=' && [ "$(printf '%s\n' "$key" | wc -l)" -eq 1 ]; then
+  echo "SUPublicEDKey: $key"
+else
+  problem "SUPublicEDKey is not the base64 of a 32-byte EdDSA public key: $key"
+fi
 
 # Expected versions.
 require_equal() {

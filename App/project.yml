@@ -56,7 +56,7 @@ targets:
         NSHumanReadableCopyright: ""
         # Sparkle (auto-update spec, "Info.plist keys"; Sparkle "Customizing Sparkle",
         # https://sparkle-project.org/documentation/customization/ ). Checks are manual only (Parag, 2026-11-28).
-        # scripts/check-app-plist.sh checks the built app in CI. SUPublicEDKey comes with ticket 08 (Parag's key).
+        # scripts/check-app-plist.sh checks the built app in CI (with --require-public-key since ticket 08).
         SUFeedURL: https://github.com/paragrudani1/shotkeeper/releases/latest/download/appcast.xml
         # NO: no automatic checks by default, and no "check automatically?" question (asked only while unset).
         SUEnableAutomaticChecks: false
@@ -66,9 +66,12 @@ targets:
         # hides its "Automatically download and install updates" checkbox (Sparkle 2.10.1 SUUpdateAlert.m).
         SUAllowsAutomaticUpdates: false
         # Check the EdDSA signature before extracting the update ("EdDSA signing is required to use this setting").
-        # With it on and no SUPublicEDKey, Sparkle 2.10.1 refuses to start (SPUUpdater.m, startUpdater:), so this
-        # branch is not released before ticket 08 adds the key.
+        # With it on and no SUPublicEDKey, Sparkle 2.10.1 refuses to start (SPUUpdater.m, startUpdater:).
         SUVerifyUpdateBeforeExtraction: true
+        # Parag's public EdDSA key (auto-update ticket 03, P2.6; created 2026-11-28). Public and safe to commit; the
+        # private key is only in the `release` environment secret and Parag's backup. Updates signed with any other
+        # key are refused. Base64 of a 32-byte ed25519 key (Sparkle 2.10.1 SUSignatures.m, SUPublicKeys).
+        SUPublicEDKey: Qaz+5CKOEA5FxThRdNJ78pS8D1dQ6bno0vGRRI+egOc=
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.shotkeeper.Shotkeeper
