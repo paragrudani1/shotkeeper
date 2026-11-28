@@ -58,6 +58,17 @@ extension ContentType {
 public struct SearchMetadataRow: Equatable, Sendable {
     public var label: String
     public var value: String
+    /// The tooltip; nil for none (the Folder line inside the organized folder shows its full path).
+    public var help: String?
+    /// What VoiceOver reads: "Folder: Screenshots, Receipts".
+    public var accessibilityLabel: String
+
+    init(label: String, value: String, help: String? = nil, spokenValue: String? = nil) {
+        self.label = label
+        self.value = value
+        self.help = help
+        accessibilityLabel = "\(label): \(spokenValue ?? value)"
+    }
 }
 
 /// One search result as the window shows it. Built from an index row; all wording is here so it is tested on Linux.
@@ -121,15 +132,33 @@ public struct SearchResultItem: Equatable, Sendable, Identifiable {
     /// Tag chips: "#receipt".
     public var hashtags: [String] { tags.map { "#\($0)" } }
 
-    /// The preview's metadata grid.
-    public func metadata(time: TimeLabel = TimeLabel()) -> [SearchMetadataRow] {
-        let folder = URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent
-        return [
+    /// The preview's metadata grid. `organizedFolder` is the Settings folder: inside it, the Folder line shows the path
+    /// down from it (wave 2 design §5.1).
+    public func metadata(time: TimeLabel = TimeLabel(), organizedFolder: String? = nil) -> [SearchMetadataRow] {
+        [
             SearchMetadataRow(label: "Source", value: source ?? "Unknown"),
             SearchMetadataRow(label: "Type", value: contentType?.displayName ?? "Unknown"),
             SearchMetadataRow(label: "Taken", value: date.map { time.dateTime($0) } ?? "Unknown"),
-            SearchMetadataRow(label: "Folder", value: folder.isEmpty ? "/" : folder),
+            folderRow(organizedFolder: organizedFolder),
         ]
+    }
+
+    /// "Screenshots › Chats › Slack" inside the organized folder (the full path in the tooltip, VoiceOver "Folder:
+    /// Screenshots, Chats, Slack"); elsewhere the folder's own name, as before.
+    private func folderRow(organizedFolder: String?) -> SearchMetadataRow {
+        let folder = URL(fileURLWithPath: path).deletingLastPathComponent().standardizedFileURL
+        if let organizedFolder {
+            let organized = URL(fileURLWithPath: organizedFolder).standardizedFileURL.pathComponents
+            let components = folder.pathComponents
+            if organized.count > 1, components.count >= organized.count,
+               Array(components.prefix(organized.count)) == organized {
+                let names = components.suffix(from: organized.count - 1)
+                return SearchMetadataRow(label: "Folder", value: names.joined(separator: " › "), help: folder.path,
+                                         spokenValue: names.joined(separator: ", "))
+            }
+        }
+        let name = folder.lastPathComponent
+        return SearchMetadataRow(label: "Folder", value: name.isEmpty ? "/" : name)
     }
 }
 
@@ -281,6 +310,8 @@ public struct SearchWindowState: Equatable, Sendable {
     }
 
     public enum EscapeOutcome: Equatable, Sendable {
+        /// The name editor was closed without saving; nothing else changed (wave 2 design §9: Esc order).
+        case cancelledEdit
         /// An open picker was closed; nothing else changed.
         case closedPicker
         /// The text, chip, date and source were cleared; run the search again.
@@ -340,8 +371,8 @@ public struct SearchWindowState: Equatable, Sendable {
     public internal(set) var sourcePicker: SourcePickerState?
     /// Set by the batch toast's "View in Search"; any edit of the text or a filter leaves the batch.
     public private(set) var batchPaths: [String]?
-    public private(set) var items: [SearchResultItem] = []
-    public private(set) var selectedIndex: Int?
+    public internal(set) var items: [SearchResultItem] = []
+    public internal(set) var selectedIndex: Int?
     public private(set) var matchCount = 0
     public private(set) var totalCount: Int?
     public private(set) var failure: SearchMessage?
@@ -349,6 +380,17 @@ public struct SearchWindowState: Equatable, Sendable {
     public private(set) var isBrowsing = false
     /// A Copy Text request waiting for its row to be read (`requestCopyText`); dropped when the selection moves on.
     public private(set) var waitingTextCopy: WaitingTextCopy?
+    /// The open name editor (⌘E, the ✎ button); nil while closed (`beginEditing()`, `NameEditor.swift`).
+    public internal(set) var nameEditor: NameEditorState?
+    /// The status line under each row's title, by row id (`statusLine`). Cleared when the panel hides.
+    public internal(set) var statusLines: [Int64: SearchStatusLine] = [:]
+    /// A rename saved from the panel whose refresh has not arrived yet (`apply` then keeps or moves the selection).
+    var pendingRename: PendingRename?
+    /// A VoiceOver announcement the state made on its own (a renamed row left the results); `takeAnnouncement()`.
+    var pendingAnnouncement: String?
+    /// The organized folder (Settings), for the preview's Folder line ("Screenshots › Receipts"). The app sets it
+    /// each time the panel opens.
+    public var organizedFolder: String?
     private var lastApplied: ScreenshotQuery?
     /// The clock and calendar for date wording (the Date pill, no-match sentences). The app sets `now` before each
     /// search, the moment the index resolves "today" for that search.
@@ -489,7 +531,7 @@ public struct SearchWindowState: Equatable, Sendable {
     }
 
     /// The selection is no longer the row a copy waits for (↑/↓, a click, a new query, the panel hidden).
-    private mutating func dropWaitingTextCopyIfMovedOn() {
+    mutating func dropWaitingTextCopyIfMovedOn() {
         if let waiting = waitingTextCopy, selected?.id != waiting.id { waitingTextCopy = nil }
     }
 
@@ -561,6 +603,7 @@ public struct SearchWindowState: Equatable, Sendable {
     @discardableResult
     public mutating func setText(_ newText: String) -> Bool {
         guard newText != text else { return false }
+        leaveEdit()
         text = newText
         batchPaths = nil
         isBrowsing = false
@@ -570,6 +613,7 @@ public struct SearchWindowState: Equatable, Sendable {
     @discardableResult
     public mutating func selectChip(_ newChip: SearchChip) -> Bool {
         guard newChip != chip || batchPaths != nil else { return false }
+        leaveEdit()
         chip = newChip
         batchPaths = nil
         return true
@@ -579,6 +623,7 @@ public struct SearchWindowState: Equatable, Sendable {
     @discardableResult
     public mutating func setDateFilter(_ newDate: DateFilter?) -> Bool {
         guard newDate != date || batchPaths != nil else { return false }
+        leaveEdit()
         date = newDate
         batchPaths = nil
         return true
@@ -589,6 +634,7 @@ public struct SearchWindowState: Equatable, Sendable {
     @discardableResult
     public mutating func setSource(_ newSource: SourceFacet?) -> Bool {
         let changed = newSource?.key != source || batchPaths != nil
+        if changed { leaveEdit() }
         source = newSource?.key
         sourceName = newSource?.displayName
         batchPaths = nil
@@ -608,6 +654,7 @@ public struct SearchWindowState: Equatable, Sendable {
     @discardableResult
     public mutating func clearFilters() -> Bool {
         let changed = hasNarrowingFilter || batchPaths != nil
+        leaveEdit()
         chip = .all
         date = nil
         clearSourceValue()
@@ -626,6 +673,7 @@ public struct SearchWindowState: Equatable, Sendable {
     public mutating func clickTag(_ tag: String) -> Bool {
         let plain = tag.hasPrefix("#") ? String(tag.dropFirst()) : tag
         let changed = plain != text || hasNarrowingFilter || batchPaths != nil
+        leaveEdit()
         resetSearch()
         text = plain
         return changed
@@ -635,13 +683,18 @@ public struct SearchWindowState: Equatable, Sendable {
     @discardableResult
     public mutating func clearSearch() -> Bool {
         let changed = !text.isEmpty || hasNarrowingFilter || batchPaths != nil
+        leaveEdit()
         resetSearch()
         return changed
     }
 
-    /// Esc closes an open picker first, then clears the search (text, chip, date and source), and closes the window
-    /// only when there is nothing to clear (design §6).
+    /// Esc cancels the name editor first, then closes an open picker, then clears the search (text, chip, date and
+    /// source), and closes the window only when there is nothing to clear (wave 1 design §6, wave 2 design §9).
     public mutating func escape() -> EscapeOutcome {
+        if nameEditor != nil {
+            cancelEdit()
+            return .cancelledEdit
+        }
         if isPickerOpen {
             closePickers()
             return .closedPicker
@@ -663,6 +716,7 @@ public struct SearchWindowState: Equatable, Sendable {
     /// "View in Search" on a batch toast: show those files (newest first), with an empty text and no filter.
     @discardableResult
     public mutating func showBatch(_ paths: [String]) -> Bool {
+        leaveEdit()
         resetSearch()
         batchPaths = paths
         return true
@@ -674,6 +728,8 @@ public struct SearchWindowState: Equatable, Sendable {
     public mutating func windowHidden() -> Bool {
         isBrowsing = false
         closePickers()
+        leaveEdit()  // leaving the panel while editing saves nothing (wave 2 decision 14)
+        statusLines = [:]  // the toast reports what finishes while the panel is hidden (wave 2 design §2)
         waitingTextCopy = nil  // the panel no longer shows the row
         guard batchPaths != nil else { return false }
         batchPaths = nil
@@ -688,7 +744,7 @@ public struct SearchWindowState: Equatable, Sendable {
         let current = selectedIndex ?? (delta > 0 ? -1 : items.count)
         selectedIndex = min(max(current + delta, 0), items.count - 1)
         isBrowsing = true
-        dropWaitingTextCopyIfMovedOn()
+        selectionMayHaveMoved()
     }
 
     /// A click on a row.
@@ -696,17 +752,20 @@ public struct SearchWindowState: Equatable, Sendable {
         guard items.indices.contains(index) else { return }
         selectedIndex = index
         isBrowsing = true
-        dropWaitingTextCopyIfMovedOn()
+        selectionMayHaveMoved()
     }
 
     // MARK: Results
 
     /// A search finished. Ignored (returns false) when `query` is no longer the current one. A new query selects
-    /// the best match; the same query run again (window reopened) keeps the selected file if it is still there.
+    /// the best match; the same query run again (window reopened, a change-feed refresh) keeps the selected row, by
+    /// row id, wherever it moved in the ranking (a renamed row has a new path). A row renamed from the panel that no
+    /// longer matches moves the selection to the next row and says so (wave 2 design §5.2).
     @discardableResult
     public mutating func apply(_ result: ScreenshotSearchResult, for query: ScreenshotQuery) -> Bool {
         guard query == self.query else { return false }
-        let previousPath = lastApplied == query ? selected?.path : nil
+        let previous = lastApplied == query ? selected : nil
+        let previousIndex = selectedIndex
         items = result.rows.map(SearchResultItem.init)
         matchCount = result.matchCount
         totalCount = result.totalCount
@@ -715,9 +774,10 @@ public struct SearchWindowState: Equatable, Sendable {
         if items.isEmpty {
             selectedIndex = nil
         } else {
-            selectedIndex = previousPath.flatMap { path in items.firstIndex { $0.path == path } } ?? 0
+            selectedIndex = previous.flatMap { previous in items.firstIndex { $0.id == previous.id } } ?? 0
         }
-        dropWaitingTextCopyIfMovedOn()
+        if previous != nil { followPendingRename(previousIndex: previousIndex) }
+        selectionMayHaveMoved()
         return true
     }
 
@@ -728,6 +788,7 @@ public struct SearchWindowState: Equatable, Sendable {
         items = []
         selectedIndex = nil
         waitingTextCopy = nil
+        leaveEdit()
         matchCount = 0
         lastApplied = query
         if let unavailable = error as? IndexUnavailableError {

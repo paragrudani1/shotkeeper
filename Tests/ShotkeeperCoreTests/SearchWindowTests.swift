@@ -163,8 +163,15 @@ final class SearchResultItemTests: XCTestCase {
 }
 
 final class SearchWindowStateTests: XCTestCase {
+    /// Each name is one index row with its own id, the same in every result (a refresh keeps the selection by row id,
+    /// wave 2 ticket 07).
     private func result(_ names: [String], match: Int? = nil, total: Int = 214) -> ScreenshotSearchResult {
-        ScreenshotSearchResult(rows: names.map { row($0) }, matchCount: match ?? names.count, totalCount: total)
+        let rows = names.map { name -> IndexedScreenshot in
+            var row = row(name)
+            row.id = name.unicodeScalars.reduce(Int64(7)) { $0 &* 31 &+ Int64($1.value) }
+            return row
+        }
+        return ScreenshotSearchResult(rows: rows, matchCount: match ?? names.count, totalCount: total)
     }
 
     private func loaded(_ names: [String] = ["a", "b", "c"], total: Int = 214) -> SearchWindowState {

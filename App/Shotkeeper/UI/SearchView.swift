@@ -8,12 +8,17 @@ struct SearchViewActions {
     var copy: (URL) -> Void
     /// A click on the Copy Text badge: ⇧⌘C, or "Read text again" on a failed row.
     var clickCopyTextBadge: () -> Void
+    /// The ✎ button (⌘E), and the name editor's Save (↩) and Cancel (esc) buttons.
+    var editName: () -> Void
+    var saveName: () -> Void
+    var cancelName: () -> Void
     var reveal: (URL) -> Void
     var quickLook: () -> Void
     var processExisting: () -> Void
 
-    @MainActor static let none = SearchViewActions(open: { _ in }, copy: { _ in }, clickCopyTextBadge: {}, reveal: { _ in },
-                                                   quickLook: {}, processExisting: {})
+    @MainActor static let none = SearchViewActions(open: { _ in }, copy: { _ in }, clickCopyTextBadge: {}, editName: {},
+                                                   saveName: {}, cancelName: {}, reveal: { _ in }, quickLook: {},
+                                                   processExisting: {})
 }
 
 /// The search window (spec PR 2): 880×540, radius 16. Row 1 field, row 2 type chips and filter pills
@@ -49,10 +54,20 @@ struct SearchView: View {
         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
             .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
-        .onAppear { fieldFocused = !model.state.isPickerOpen }
-        .onChange(of: model.focusRequest) { _, _ in fieldFocused = !model.state.isPickerOpen }
+        .onAppear { fieldFocused = searchFieldKeepsFocus }
+        .onChange(of: model.focusRequest) { _, _ in fieldFocused = searchFieldKeepsFocus }
         // A picker takes the focus while it is open and gives it back to the field when it closes (design §6).
         .onChange(of: model.state.isPickerOpen) { _, open in fieldFocused = !open }
+        // So does the name editor (wave 2 design §9): its field takes the focus when it opens (`NameEditorView`), and
+        // the search field gets it back on Save, Cancel or anything else that closes it.
+        .onChange(of: model.state.isEditingName) { _, editing in
+            if !editing { fieldFocused = !model.state.isPickerOpen }
+        }
+    }
+
+    /// Neither a picker nor the name editor holds the focus.
+    private var searchFieldKeepsFocus: Bool {
+        !model.state.isPickerOpen && !model.state.isEditingName
     }
 
     // MARK: Picker
@@ -292,8 +307,11 @@ struct SearchResultList: View {
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(Array(model.state.items.enumerated()), id: \.element.id) { offset, item in
+                        let renaming = model.state.activity(for: item.id) == .renaming
                         SearchResultRow(item: item, isSelected: offset == model.state.selectedIndex,
-                                        now: model.now(), time: model.time) { clickCount in
+                                        now: model.now(), time: model.time,
+                                        showsSpinner: renaming && model.showsSavingSpinner,
+                                        accessibilityText: model.state.rowAccessibilityLabel(item, now: model.now())) { clickCount in
                             // AppKit clicks: select on the first mouse-down (no double-click delay), open on the second.
                             if clickCount >= 2 { actions.open(URL(fileURLWithPath: item.path)) } else { model.select(offset) }
                         }
@@ -326,6 +344,10 @@ struct SearchResultRow: View {
     let isSelected: Bool
     let now: Date
     let time: TimeLabel
+    /// A 12 pt spinner at the row's end: its name is being saved (wave 2 design §5.4; only after 0.3 s).
+    var showsSpinner = false
+    /// The VoiceOver label with the row's activity ("…, renaming"); nil reads the item's own label.
+    var accessibilityText: String?
     /// Mouse-down on the row with its click count (1 = select, 2 = open).
     var onMouseDown: (Int) -> Void = { _ in }
     @Environment(\.colorScheme) private var colorScheme
@@ -344,6 +366,11 @@ struct SearchResultRow: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
+            if showsSpinner {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 12, height: 12)
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -357,7 +384,7 @@ struct SearchResultRow: View {
             FileDragArea(path: item.path, dragImage: { thumbnails.cached(item.path, 44) }, onMouseDown: onMouseDown)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(item.accessibilityLabel(now: now, time: time))
+        .accessibilityLabel(accessibilityText ?? item.accessibilityLabel(now: now, time: time))
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
@@ -381,10 +408,8 @@ struct SearchPreview: View {
                                      badge: model.state.copyTextBadge, onCopyText: actions.clickCopyTextBadge,
                                      onDoubleClick: { actions.open(url) })
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(item.title)
-                            .font(.system(size: 18, weight: .semibold))
-                            .lineLimit(2)
-                            .fixedSize(horizontal: false, vertical: true)
+                        // The title with ✎ and ✦, or the name editor; then the status line (SearchTitleViews.swift).
+                        SearchPreviewTitle(item: item, model: model, actions: actions)
                         if let description = item.description {
                             Text(description)
                                 .font(.system(size: 13))
@@ -430,7 +455,7 @@ struct SearchPreview: View {
 
     private var metadataGrid: some View {
         Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 2) {
-            let rows = item.metadata(time: model.time)
+            let rows = item.metadata(time: model.time, organizedFolder: model.state.organizedFolder)
             GridRow {
                 ForEach(rows, id: \.label) { row in
                     Text(row.label).font(.system(size: 11)).foregroundStyle(Brand.secondaryText)
@@ -439,7 +464,8 @@ struct SearchPreview: View {
             GridRow {
                 ForEach(rows, id: \.label) { row in
                     Text(row.value).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
-                        .accessibilityLabel("\(row.label): \(row.value)")
+                        .help(ifSet: row.help)
+                        .accessibilityLabel(row.accessibilityLabel)
                 }
             }
         }
@@ -492,6 +518,8 @@ struct PreviewImageView: View {
             switch pill {
             case .copied?:
                 pillLabel("Copied", symbol: "checkmark")
+            case .renamed?:
+                pillLabel("Renamed", symbol: "checkmark")
             case .textCopied?:
                 pillLabel("Text copied", symbol: "checkmark")
             case .noText?:

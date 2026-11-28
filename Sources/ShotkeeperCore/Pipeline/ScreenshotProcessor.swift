@@ -41,15 +41,19 @@ public struct ProcessingReport: Equatable, Sendable {
     }
 }
 
-/// Result of a rename the user typed (the toast's "Edit name").
+/// Result of a rename the user typed (the toast's and the search window's "Edit name").
 public struct ManualRenameResult: Equatable, Sendable {
     public var finalURL: URL
     /// Nil when the name did not change (nothing was moved, nothing to undo).
     public var undoRecordID: UUID?
+    /// The cleaned name the user asked for when another file in the folder already had it, so the file got
+    /// "Name 2" instead (the search window says so, design §5.2). Nil when the file got the name asked for.
+    public var takenStem: String?
 
-    public init(finalURL: URL, undoRecordID: UUID?) {
+    public init(finalURL: URL, undoRecordID: UUID?, takenStem: String? = nil) {
         self.finalURL = finalURL
         self.undoRecordID = undoRecordID
+        self.takenStem = takenStem
     }
 }
 
@@ -373,7 +377,8 @@ public final class ScreenshotProcessor: Sendable {
         } else {
             recordTitle(stem, source: .user, note: ScreenshotIndex.renamedByUserNote, at: finalURL.path)
         }
-        return ManualRenameResult(finalURL: finalURL, undoRecordID: record.id)
+        let finalStem = finalURL.deletingPathExtension().lastPathComponent
+        return ManualRenameResult(finalURL: finalURL, undoRecordID: record.id, takenStem: finalStem == stem ? nil : stem)
     }
 
     /// Sets the title of the row at `path` and whose it is, appending `note` (index only; no row, nothing to do).

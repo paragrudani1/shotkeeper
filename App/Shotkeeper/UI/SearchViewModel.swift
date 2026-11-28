@@ -2,9 +2,9 @@ import Foundation
 import Observation
 import ShotkeeperCore
 
-/// Drives the search window. The rules (chips, footer, states, esc, selection, tag click, batch view) live in core's
-/// `SearchWindowState`; this class runs the searches it asks for, debounced and off the main actor, and owns the
-/// short-lived UI bits (the "✓ Copied" pill, focus requests).
+/// Drives the search window. The rules (chips, footer, states, esc, selection, tag click, batch view, the name
+/// editor) live in core's `SearchWindowState`; this class runs the searches it asks for, debounced and off the main
+/// actor, and owns the short-lived UI bits (the "✓ Copied" pill, focus requests, the saving spinner's delay).
 @MainActor
 @Observable
 final class SearchViewModel {
@@ -22,6 +22,8 @@ final class SearchViewModel {
     private(set) var focusRequest = 0
     /// Number of searches whose answer was applied (debounce check in tests).
     private(set) var searchesRun = 0
+    /// Saving a name has taken longer than `NameEditorState.spinnerDelay` (set by `commitEdit()`'s timer).
+    private var savingSpinnerDue = false
 
     /// Posts a VoiceOver announcement from the panel ("Date cleared", "Search cleared"). Set by the controller.
     @ObservationIgnored var announce: @MainActor (String) -> Void = { _ in }
@@ -42,6 +44,9 @@ final class SearchViewModel {
     @ObservationIgnored private var pendingHasNotStarted = false
     @ObservationIgnored private var sourceLoad: Task<Void, Never>?
     @ObservationIgnored private var pillTask: Task<Void, Never>?
+    @ObservationIgnored private var spinnerTask: Task<Void, Never>?
+    /// Tests waiting for a search answer that makes a condition true (`waitForSearch(where:)`), by id.
+    @ObservationIgnored private var searchWaiters: [UUID: SearchWaiter] = [:]
     /// Searches again when the local day changes, while the panel is open (spec story 5).
     @ObservationIgnored private var newDayTask: Task<Void, Never>?
 
@@ -89,11 +94,11 @@ final class SearchViewModel {
         announce(SearchWindowState.Announcement.filtersCleared)
     }
 
-    /// Esc: closes an open picker, else clears the search, else asks to close. Returns true when the window should
-    /// close (nothing was left to clear).
+    /// Esc: cancels the name editor, else closes an open picker, else clears the search, else asks to close. Returns
+    /// true when the window should close (nothing was left to clear).
     func escape() -> Bool {
         switch state.escape() {
-        case .closedPicker:
+        case .cancelledEdit, .closedPicker:
             return false
         case .clearedSearch:
             schedule(after: .zero)
@@ -236,6 +241,11 @@ final class SearchViewModel {
         pill = nil
     }
 
+    /// The organized folder from Settings, read each time the panel opens (the preview's Folder line).
+    func setOrganizedFolder(_ folder: URL?) {
+        state.organizedFolder = folder?.path
+    }
+
     func requestFocus() {
         focusRequest += 1
     }
@@ -248,6 +258,55 @@ final class SearchViewModel {
 
     func select(_ index: Int) {
         state.select(index)
+    }
+
+    // MARK: Edit name (core decides; `SearchResultActions` performs the rename)
+
+    /// ⌘E or ✎. Returns false when nothing opened (no selection, a picker open, a save running).
+    func beginEditing() -> Bool {
+        state.beginEditing()
+    }
+
+    func setEditingText(_ text: String) {
+        state.setEditingText(text)
+    }
+
+    /// Esc (through `escape()`), the Cancel button.
+    func cancelEdit() {
+        state.cancelEdit()
+    }
+
+    /// ↩ or Save: what to rename. The spinner shows only if the result takes over 0.3 s (design §5.2).
+    func commitEdit() -> NameEditCommit? {
+        guard let commit = state.commitEdit() else { return nil }
+        savingSpinnerDue = false
+        spinnerTask?.cancel()
+        spinnerTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(NameEditorState.spinnerDelay))
+            guard !Task.isCancelled else { return }
+            self?.savingSpinnerDue = true
+        }
+        return commit
+    }
+
+    func finishEdit(_ commit: NameEditCommit, renamed result: ManualRenameResult) -> NameEditFeedback {
+        stopSavingSpinner()
+        return state.finishEdit(commit, renamed: result)
+    }
+
+    func finishEdit(_ commit: NameEditCommit, failed error: any Error) -> NameEditFeedback {
+        stopSavingSpinner()
+        return state.finishEdit(commit, failed: error)
+    }
+
+    /// A name is being saved and it has taken longer than 0.3 s: the editor and the row show a spinner.
+    var showsSavingSpinner: Bool {
+        savingSpinnerDue && state.nameEditor?.isSaving == true
+    }
+
+    private func stopSavingSpinner() {
+        spinnerTask?.cancel()
+        savingSpinnerDue = false
     }
 
     // MARK: Copy Text (core decides; `SearchResultActions` performs)
@@ -288,6 +347,11 @@ final class SearchViewModel {
         showPill(.problem(message), for: SearchWindowState.problemPillDuration)
     }
 
+    /// "✓ Renamed", with the "✓ Copied" timing.
+    func showRenamed() {
+        showPill(.renamed, for: SearchWindowState.renamedPillDuration)
+    }
+
     private func showPill(_ newPill: SearchPill, for seconds: TimeInterval) {
         pillTask?.cancel()
         pill = newPill
@@ -301,6 +365,32 @@ final class SearchViewModel {
     /// Awaits the in-flight debounced search (tests).
     func waitForPendingSearch() async {
         await pending?.value
+    }
+
+    /// Returns when the state meets `condition`, now or after a later search answer (tests: a change-feed refresh
+    /// has no task to await). Event-based: re-checked after each applied answer; `timeout` is only a backstop.
+    /// Returns false when it timed out.
+    @discardableResult
+    func waitForSearch(timeout: Duration = .seconds(60),
+                       where condition: @escaping @MainActor (SearchWindowState) -> Bool) async -> Bool {
+        if condition(state) { return true }
+        let id = UUID()
+        return await withCheckedContinuation { continuation in
+            let timeoutTask = Task { [weak self] in
+                try? await Task.sleep(for: timeout)
+                guard !Task.isCancelled else { return }
+                self?.searchWaiters.removeValue(forKey: id)?.continuation.resume(returning: false)
+            }
+            searchWaiters[id] = SearchWaiter(condition: condition, continuation: continuation, timeout: timeoutTask)
+        }
+    }
+
+    private func resumeSearchWaiters() {
+        for (id, waiter) in searchWaiters where waiter.condition(state) {
+            searchWaiters.removeValue(forKey: id)
+            waiter.timeout.cancel()  // the backstop is no longer needed
+            waiter.continuation.resume(returning: true)
+        }
     }
 
     // MARK: Private
@@ -347,9 +437,18 @@ final class SearchViewModel {
             }
             if applied {
                 self.searchesRun += 1
+                // A renamed row that left the results moved the selection: say so (design §5.2).
+                if let announcement = self.state.takeAnnouncement() { self.announce(announcement) }
                 self.resultsApplied()
+                self.resumeSearchWaiters()
             }
         }
+    }
+
+    private struct SearchWaiter {
+        let condition: @MainActor (SearchWindowState) -> Bool
+        let continuation: CheckedContinuation<Bool, Never>
+        let timeout: Task<Void, Never>
     }
 
     private enum SearchOutcome: Sendable {
@@ -361,6 +460,8 @@ final class SearchViewModel {
 /// The message shown on the preview image.
 enum SearchPill: Equatable {
     case copied
+    /// "✓ Renamed" (Edit name saved).
+    case renamed
     /// "✓ Text copied" (Copy Text).
     case textCopied
     /// "No text found in this screenshot." (`text.viewfinder`, not the warning symbol: nothing went wrong).

@@ -188,8 +188,11 @@ final class SearchPanelController {
     let model: SearchViewModel
     /// "Process Existing Screenshots…" in the empty state (the app delegate starts the scan).
     var onProcessExisting: () -> Void = {}
-    /// ⌘S while the Source pill is disabled (design §6). Replaced in tests.
+    /// ⌘S while the Source pill is disabled (design §6), and ⇧⌘E until Analyze Again exists (ticket 08). Replaced in
+    /// tests.
     var beep: () -> Void = { NSSound.beep() }
+    /// The organized folder from Settings, read each time the panel opens (the preview's Folder line).
+    var organizedFolder: @MainActor () -> URL? = { nil }
     private(set) lazy var panel: SearchPanel = makePanel()
     /// The app that was in front when the panel opened. A click into Quick Look activates Shotkeeper (Quick Look's
     /// panel is a normal panel); hiding the search window gives the focus back to this app.
@@ -223,6 +226,7 @@ final class SearchPanelController {
     func show() {
         rememberFrontApp()
         positionOnActiveScreen()
+        model.setOrganizedFolder(organizedFolder())
         model.refresh()
         model.reloadSources()  // the source list is loaded each time the panel opens (wave 1 spec)
         panel.makeKeyAndOrderFront(nil)
@@ -237,6 +241,7 @@ final class SearchPanelController {
         model.showBatch(paths)
         if !panel.isVisible {
             positionOnActiveScreen()
+            model.setOrganizedFolder(organizedFolder())
             model.reloadSources()
         }
         panel.makeKeyAndOrderFront(nil)
@@ -271,6 +276,7 @@ final class SearchPanelController {
 
     /// Returns true when the key was handled.
     func handle(_ key: SearchKey) -> Bool {
+        if model.state.isEditingName { return handleInNameEditor(key) }
         if let picker = model.state.datePicker { return handleInDatePicker(key, picker) }
         if let picker = model.state.sourcePicker { return handleInSourcePicker(key, picker) }
         switch key {
@@ -315,6 +321,29 @@ final class SearchPanelController {
             return false  // deletes in the field
         case .copyText:
             return resultActions.copyText()
+        case .editName:
+            return resultActions.editName()
+        case .analyzeAgain:
+            beep()  // bound so the key tables are final; ticket 08 performs it
+        }
+        return true
+    }
+
+    /// Keys while the name editor is open (wave 2 design §9). Its field has the focus and behaves as a plain text
+    /// field: ↩ saves and Esc cancels (core's Esc order); ↑/↓, Space, ⌫ and ⌘C go to the field (⌘A/⌘V/⌘X/⌘Z are not
+    /// panel keys, so they reach it through the Edit menu); every other panel key is ignored. While an input method is
+    /// composing in the field, the panel doesn't call this at all (`SearchPanel.isComposingText`), so ↩ in the
+    /// candidate list commits the text and never saves.
+    private func handleInNameEditor(_ key: SearchKey) -> Bool {
+        switch key {
+        case .open:
+            resultActions.saveName()
+        case .close:
+            _ = model.escape()
+        case .up, .down, .space, .deleteBackward, .copyImage:
+            return false  // caret moves, typing, deleting, copying the field's selected text
+        case .reveal, .quickLook, .chip, .dateFilter, .sourceFilter, .copyText, .editName, .analyzeAgain:
+            break  // ignored while editing (consumed, so they never reach the main menu)
         }
         return true
     }
@@ -346,7 +375,7 @@ final class SearchPanelController {
             return picker.takesArrowKeys  // nothing to type into in the list
         case .copyImage:
             return false  // ⌘C copies a date field's selected text, never the image behind the picker
-        case .reveal, .quickLook, .chip, .copyText:
+        case .reveal, .quickLook, .chip, .copyText, .editName, .analyzeAgain:
             break  // ignored while a picker is open
         }
         return true
@@ -373,7 +402,7 @@ final class SearchPanelController {
             model.toggleDatePicker()  // switches to the date picker
         case .space, .copyImage:
             return false  // a typed space; ⌘C copies the narrow field's selected text, never the image
-        case .reveal, .quickLook, .chip, .copyText:
+        case .reveal, .quickLook, .chip, .copyText, .editName, .analyzeAgain:
             break  // ignored while a picker is open
         }
         return true
@@ -385,6 +414,9 @@ final class SearchPanelController {
         SearchViewActions(open: { [weak self] in self?.resultActions.open($0) },
                           copy: { [weak self] in self?.resultActions.copy($0) },
                           clickCopyTextBadge: { [weak self] in self?.resultActions.clickCopyTextBadge() },
+                          editName: { [weak self] in _ = self?.resultActions.editName() },
+                          saveName: { [weak self] in self?.resultActions.saveName() },
+                          cancelName: { [weak self] in self?.resultActions.cancelName() },
                           reveal: { [weak self] in self?.resultActions.reveal($0) },
                           quickLook: { [weak self] in self?.toggleQuickLook() },
                           processExisting: { [weak self] in
@@ -462,8 +494,8 @@ final class SearchPanelController {
             return true
         case .reveal, .chip, .copyText:
             return handle(key)
-        case .dateFilter, .sourceFilter, .deleteBackward:
-            return false
+        case .dateFilter, .sourceFilter, .deleteBackward, .editName, .analyzeAgain:
+            return false  // the editor needs the search panel's keyboard: Quick Look's panel has it now
         }
     }
 
