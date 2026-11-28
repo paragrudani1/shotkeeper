@@ -774,3 +774,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   main, head `e96f828`). Follow-up: `testAnalyzeAgainBeepsUntilItExists` still carries its ticket 07 name. The ticket
   files and design docs exist only on `t3/roadmap-2026-11`, so a docs PR to main is due after wave 2 lands. A
   high-effort final review started, focused on upgrade safety for 0.2.0 users.
+- 2026-11-28: PR 48 final review (high, `e96f828`): merge, no blockers. Upgrade safety is clean: migration 4 is
+  ADD COLUMN plus a backfill in one transaction, and the backfill matches 0.2.0's rename notes. `subfolderRule`
+  defaults to off, each settings key decodes on its own, and nothing moves at launch. #1 and #2 are clean across the
+  wave. Should-fixes, all being fixed before merge because there is no QA: Analyze Again while paused uploads after the
+  Pause ends instead of refusing (story 50); the menu Undo stays enabled mid-sort; `place` keeps a move without an undo
+  record while rename and sort move back; `rowsNotUpdated` is untested and never shown. A fix agent started.
