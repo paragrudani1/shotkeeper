@@ -513,3 +513,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   latest requested pending row. The snapshot fixture rows changed from a NULL text status to `none` so existing images
   stay the same. The chief of staff accepts this without asking Parag: it is fixture data, and a never-read badge
   snapshot can be added separately. Watch the 07/08 interaction: 08's Stop must not revert a row the user asked for.
+- 2026-11-28: **PR #34 review (Find Screenshots action): fix first**, no blockers. The frozen identifiers match, the
+  files are returned in place, and privacy and error copy are fine. **Parag approved** the first-launch setup delay of
+  1 s plus the "intent started" flag, with `isDefaultLaunch` dropped (Apple says it is also false after restoring
+  state) and a new reopen path. Parag also **accepted the two copy departures**: no "App or site" placeholder on
+  Source, and the result is not named "Screenshots". A fix agent is adding a CI assert on the frozen parameter names.
+  Note: Apple documents `IntentFile.removedOnCompletion` as "`false` by default"; the research note had it as silent.
