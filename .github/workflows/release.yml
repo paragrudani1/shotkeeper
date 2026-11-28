@@ -222,6 +222,10 @@ jobs:
           fi
           echo "Plan matches $TAG: $V, build $WANT_BUILD"
 
+      # Exposed to the artifact service missing a just-uploaded artifact (actions/download-artifact#505, open since
+      # 2026-11-24; seen between jobs too, not only within one). No version up to v8.0.2 retries it, and GitHub
+      # documents no window to wait for (docs/wiki/macos-ci.md, 2026-11-29). If it fails here ("Artifact not found for
+      # name: release-build"), nothing has been signed or published yet: re-run all jobs.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-build
