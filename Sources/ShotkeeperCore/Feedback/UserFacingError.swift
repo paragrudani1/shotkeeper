@@ -86,6 +86,10 @@ public enum UserFacingError {
         case .tooManyCollisions: return "too many files already have that name"
         case .copyVerificationFailed: return "the copy could not be verified, so the file was left in place"
         case .io(let operation, _, let errno): return "the file system refused the \(operation) (error \(errno))"
+        case .trashFailed(_, .noTrashOnVolume): return "this disk has no Trash, so the file was left in place"
+        case .trashFailed(_, .permission): return "Shotkeeper is not allowed to move the file to the Trash"
+        case .trashFailed(_, .other): return "the file could not be moved to the Trash"
+        case .trashedWithoutLocation: return "the file went to the Trash, but Undo can't find it there"
         }
     }
 

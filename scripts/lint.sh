@@ -6,11 +6,14 @@
 # Rules (Swift sources only; tests only where a rule says so; lines that are only a comment are ignored):
 #   core-imports  Sources/ShotkeeperCore imports only Foundation, FoundationNetworking, Dispatch, Darwin, Glibc,
 #                 SQLite3 and CSQLite: no AppKit, SwiftUI, ImageIO, Security, CoreServices (core builds on Linux).
-#   file-op       FileManager removeItem/trashItem/moveItem/replaceItem, NSWorkspace recycle and POSIX
-#                 unlink/unlinkat/rmdir/rename/renameat/renamex_np and module-qualified remove (`Darwin.remove(`)
-#                 only in FileOrganizer, NoReplaceRename and UndoLog (CODING_STANDARDS #1). A line that deletes or
-#                 moves the app's own files (logs, PID file, downloaded model) says so with
-#                 `// lint-allow: file-op (<why>)`.
+#   file-op       FileManager removeItem/moveItem/replaceItem and POSIX unlink/unlinkat/rmdir/rename/renameat/
+#                 renamex_np and module-qualified remove (`Darwin.remove(`) only in FileOrganizer, NoReplaceRename and
+#                 UndoLog: user files are never deleted; moved to the Trash only by FileOrganizer.trash after the user
+#                 confirmed (CODING_STANDARDS #1). A line that deletes or moves the app's own files (logs, PID file,
+#                 downloaded model) says so with `// lint-allow: file-op (<why>)`.
+#   trash         FileManager trashItem and NSWorkspace recycle only in Sources/ShotkeeperCore/Files/FileOrganizer.swift
+#                 (the primitive behind FileOrganizer.trash; CODING_STANDARDS #1). Checks Sources, App and Tests, tests
+#                 included. No allow marker: there is no "our own files" case for the Trash.
 #   analyze       `.analyze(` (sending an image to a model) only in ScreenshotProcessor, after UploadConsent.decide
 #                 (CODING_STANDARDS #2). Other callers that never send a user file mark the line with
 #                 `// lint-allow: analyze (<why>)`.
@@ -35,7 +38,7 @@
 # Known blind spots (grep, not a parser): a line that starts with a comment is skipped entirely, so code after a
 # closing `*/` on a `/* ... */ code` line is not checked; method references without a call
 # (`let op = FileManager.default.trashItem`) are not caught; a call split so the name and `(` are on different
-# lines is not caught; test-await-loop does not see `.next()` on an iterator made outside Tests/. deep-sign sees
+# lines is not caught (the trash rule is the exception: it matches the bare words on every line, comments included); test-await-loop does not see `.next()` on an iterator made outside Tests/. deep-sign sees
 # one line at a time: a codesign call continued with `\` onto the next line, or codesign reached through a variable,
 # is not caught; a line that holds both a deep signing call and a `--verify`
 # call (`codesign --deep -s - A && codesign --verify A`) passes; scripts outside scripts/*.sh (subfolders, no `.sh`)
@@ -57,6 +60,7 @@ import Foundation
 import Glibc
 #endif
 func move() { try? FileManager.default.moveItem(at: a, to: b) }
+func trash() throws { try FileManager.default.trashItem(at: u, resultingItemURL: &r) }
 EOF
   cat > "$tmp/Sources/ShotkeeperCore/Pipeline/ScreenshotProcessor.swift" <<'EOF'
 @preconcurrency import Foundation
@@ -117,6 +121,26 @@ func emptyReason() { try? fm.removeItem(at: url) } // lint-allow: file-op ()
 func inString() { log("// lint-allow: file-op (x)"); try? fm.removeItem(at: url) }
 func notTrailing() { try? fm.removeItem(at: url) /* lint-allow: file-op (x) */ ; f() }
 func ask() async throws { _ = try await analyzer.analyze(p, context: c) } // lint-allow: analyze
+func marked() { try? fm.trashItem(at: u, resultingItemURL: nil) } // lint-allow: trash (x)
+func marked2() { NSWorkspace.shared.recycle([u]) } // lint-allow: file-op (our own file)
+EOF
+  cat > "$tmp/Sources/ShotkeeperCore/Files/UndoLog.swift" <<'EOF'
+func revert() { try? FileManager.default.trashItem(at: u, resultingItemURL: nil) }
+EOF
+  cat > "$tmp/Sources/ShotkeeperCore/Files/NoReplaceRename.swift" <<'EOF'
+func rename() { try? FileManager.default.trashItem (at: u, resultingItemURL: nil) }
+EOF
+  cat > "$tmp/Tests/ShotkeeperCoreTests/TrashTests.swift" <<'EOF'
+func realTrash() { try? FileManager.default.trashItem(at: u, resultingItemURL: nil) }
+EOF
+  cat > "$tmp/App/Shotkeeper/Sneaky.swift" <<'EOF'
+func split() { try? FileManager.default.trashItem
+    (at: u, resultingItemURL: nil) }
+let reference = FileManager.default.trashItem
+func ws() { _ = NSWorkspace.shared.recycle }
+func tick() { try? fm.`trashItem`(at: u, resultingItemURL: nil) }
+/* x */ func comment() { try? fm.trashItem(at: u, resultingItemURL: nil) }
+func folder() { _ = try? fm.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: nil, create: false) }
 EOF
   mkdir -p "$tmp/App/ShotkeeperAppTests" "$tmp/Sources/shotkeeper-cli"
   cat > "$tmp/App/Shotkeeper/Sparkle.swift" <<'EOF'
@@ -166,12 +190,15 @@ func hang4() async { for  await _ in changes {} } // lint-allow: test-await-loop
 EOF
   output="$(LINT_ROOT="$tmp" "$0" 2>&1 || true)"
   # core: 7 imports (AppKit, Security, SwiftUI.Color, public AppKit, package SwiftUI, internal CoreGraphics,
-  # `; import Security`) + trashItem + analyze = 9; app: removeItem + unlink + recycle + unlinkat + rmdir +
-  # 3 qualified remove + spaced removeItem + 4 bad file-op markers + 1 bad analyze marker = 14;
+  # `; import Security`) + analyze = 8; app: removeItem + unlink + unlinkat + rmdir + 3 qualified remove +
+  # spaced removeItem + 4 bad file-op markers + 1 bad analyze marker = 13;
+  # trash: trashItem in core Bad.swift + recycle in the app + trashItem with a trash marker + recycle with a file-op
+  # marker + UndoLog + NoReplaceRename + a test = 7, plus Sneaky.swift: a split call, a method reference,
+  # recycle without a call, a backticked name, code after a leading /* */, .trashDirectory = 13;
   # deep-sign: 2 in scripts/sign.sh + 1 in the workflow + 1 in App/project.yml + 1 in the xcconfig = 5;
   # sparkle-import: 4 in App/Shotkeeper/Sparkle.swift + 1 in a test + 1 in the CLI = 6;
   # test-await-loop: for await + for try await + makeAsyncIterator + 1 marker without a reason = 4
-  expected=38
+  expected=49
   found="$(printf '%s\n' "$output" | grep -c '^  ' || true)"
   if [ "$found" != "$expected" ]; then
     echo "self-test: expected $expected violations, got $found:"; printf '%s\n' "$output"; exit 1
@@ -229,10 +256,18 @@ report core-imports "ShotkeeperCore must build on Linux: Foundation-only imports
 
 # file-op
 file_op_homes='^Sources/ShotkeeperCore/Files/(FileOrganizer|NoReplaceRename|UndoLog)\.swift:'
-hits="$(code_matches '(^|[^A-Za-z0-9_])((removeItem|trashItem|moveItem|replaceItem(At)?|recycle|unlink|unlinkat|rmdir|renamex_np|renameat2?)|(Darwin|Glibc|Foundation)\.(rename|remove))[[:space:]]*\(' \
+hits="$(code_matches '(^|[^A-Za-z0-9_])((removeItem|moveItem|replaceItem(At)?|unlink|unlinkat|rmdir|renamex_np|renameat2?)|(Darwin|Glibc|Foundation)\.(rename|remove))[[:space:]]*\(' \
   Sources App/Shotkeeper \
   | grep -vE "$file_op_homes" | grep -vE "$(allow_marker file-op)" || true)"
-report file-op "user files move only through FileOrganizer/UndoLog and are never deleted (CODING_STANDARDS #1)" "$hits"
+report file-op "user files move only through FileOrganizer/UndoLog and are never deleted; moved to the Trash only by FileOrganizer.trash after the user confirmed (CODING_STANDARDS #1)" "$hits"
+
+# trash: the bare words, not only calls, and comment lines too (no code_matches), so a split call, a method
+# reference (`let f = fm.trashItem`), `NSWorkspace.recycle` without a call, a backticked name, code after a leading
+# `/* */` and a hand-made path into the Trash folder (`.trashDirectory` + a move) are all caught (review of PR 49).
+trash_dirs=(); for p in Sources App Tests; do [ -e "$p" ] && trash_dirs+=("$p"); done
+hits="$(grep -rnE --include='*.swift' -- '(^|[^A-Za-z0-9_])`?(trashItem|recycle|trashDirectory)`?([^A-Za-z0-9_]|$)' \
+  "${trash_dirs[@]}" | grep -vE '^Sources/ShotkeeperCore/Files/FileOrganizer\.swift:' || true)"
+report trash "only FileOrganizer.trash puts a user file in the Trash, after the user confirmed; no lint-allow (CODING_STANDARDS #1)" "$hits"
 
 # analyze
 hits="$(code_matches '\.analyze\(' Sources App/Shotkeeper \
