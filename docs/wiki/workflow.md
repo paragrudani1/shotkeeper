@@ -564,3 +564,10 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   cancelled. Both of the reviewer's cases failed before the fix and pass after. New `recordManualRename` writes title
   and note in one statement. **Wave 2 merge hazard:** that statement must also set `title_source = 'user'`, or hand
   renames lose their mark. A re-check started.
+- 2026-11-28: **PR #38 review: merge once `macos-app` is green**, no blockers. The frozen identifiers and copy are
+  exact, `perform()` ordering is safe, ⌥⌘S is unchanged, and no text is logged. The chief of staff fixed the
+  should-fix (`36bc3f0`): the comment and wiki wrongly said a cold launch leaves no previous app, but `start()` in
+  `AppDelegate.init` probably records it, so a real-Mac check was added. **Nits left for the wave 3 final review:**
+  print `supportedModes` in the CI metadata line (in case a future Xcode drops `openAppWhenRun`); the duplicated
+  `milliseconds(_:)`; a rewrap in `ShortcutsAppAccess.swift:6`; a test seam for the tracker's fallback rule; an
+  optional fix so Esc doesn't bury Settings when a Shotkeeper window was in front.
