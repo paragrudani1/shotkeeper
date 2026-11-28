@@ -51,11 +51,11 @@ At launch, re-enqueue `index.entries(withStatus: .pending)` and `.failed` if you
 | Part | File | Owns |
 |---|---|---|
 | `FolderCapture` (`coordinator.capture`) | `App/Shotkeeper/Coordinator/FolderCapture.swift` | Folder watcher, `ScreenshotDetector`, re-queue of `pending` rows, Process Existing (a `UserUploadRequest` from `coordinator.userUploadRequests`). |
-| `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast()`, `undo(ids:)`, `rename(_:to:)` through `ScreenshotProcessor`. |
+| `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast()`, `undo(ids:)`, `rename(_:to:)` through `ScreenshotProcessor`. `FileActions+Retitle.swift` (wave 2 ticket 07): `renameFromSearch(_:to:)`, the search panel's Edit name (`rename(_:to:)` off the main actor, then the menu's Undo). |
 | `ExistingTextReading` (`coordinator.existingText`) | `App/Shotkeeper/Coordinator/ExistingTextReading.swift` | "Read Text in Existing Screenshots…" / "Stop Reading Text" over core `ReadExistingText`: `progress`, `countToRead`, `start()`, `stop()` (hands the put-back ids to `onRowsPutBack`, wired to the search panel), `resume()` (in `startServices()`, before the runner starts). |
 | `textRunner` (private) | `App/Shotkeeper/Coordinator/AppCoordinator.swift` | `TextRecognitionRunner` with `VisionTextRecognizer`: `start()` in `startServices()`, `stop()` in `stopServices()`; `readTextNow(id:)` (ticket 07) calls `readNow(id:)` for the search panel. |
 | Test Connection | `App/Shotkeeper/Coordinator/ConnectionTest.swift` | `testConnection(settings:secrets:)` (generated image only). |
-| `SearchResultActions` | `App/Shotkeeper/Platform/SearchResultActions.swift` | Open / Copy Image / Reveal / Copy Text on a search result; `clickCopyTextBadge()`; `readText` (wired to `readTextNow(id:)`; ⇧⌘C on a queued row calls it too); `readsCancelled(_:)` (rows Stop put back drop their waiting copy). `WorkspaceActions`: the `NSWorkspace`/pasteboard calls. |
+| `SearchResultActions` | `App/Shotkeeper/Platform/SearchResultActions.swift` | Open / Copy Image / Reveal / Copy Text on a search result; `clickCopyTextBadge()`; Edit name: `editName()`, `saveName()`, `cancelName()`, `rename` (wired to `renameFromSearch`); `readText` (wired to `readTextNow(id:)`; ⇧⌘C on a queued row calls it too); `readsCancelled(_:)` (rows Stop put back drop their waiting copy). `WorkspaceActions`: the `NSWorkspace`/pasteboard calls. |
 Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and pause/hold state are kept). Do not rebuild the queue for it.
 
 ## Types by folder
@@ -195,7 +195,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       original extension + `FileOrganizer` collisions ("Name 2.png"), undo record, index path and title, marked
       `titleSource = .user`. `asSuggestedTitle: true` (default false) is "Use This Name": the title becomes the given
       model title, marked `.model` (the only path that clears the user's mark), also when the name is unchanged.
-      Throws `ManualRenameError.unusableName`, `FileOrganizerError`.
+      Throws `ManualRenameError.unusableName`, `FileOrganizerError`. `ManualRenameResult.takenStem` (wave 2 ticket 07)
+      is the cleaned name asked for when another file had it and the file got "Name 2"; nil otherwise.
     - `process` writes `titleSource = .model` on every row it builds, so a path whose content changed starts again as
       the model's.
     - `reanalyze(rowID:request:) -> ReanalysisOutcome` (Analyze Again, `ScreenshotProcessor+Reanalyze.swift`): the
@@ -266,6 +267,19 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `requestCopyText(pasteboardChangeCount:)` remembers a `.wait` or `.readFirst` as `waitingTextCopy` (only the last counts; moving the selection, a new query or hiding drops it), then after
     each refresh `resolveWaitingTextCopy(pasteboardChangeCount:) -> LateTextCopy?` (`.waiting`, `.dropped`,
     `.perform(outcome)`). `SearchKeyMap`: ⇧⌘C (`.copyText`, trigger `.shiftCommand("c")`).
+  - Edit name (wave 2 ticket 07, 2026-11-28, `Search/NameEditor.swift`): `SearchWindowState.nameEditor:
+    NameEditorState?` (`rowID`, `path`, `text`, `problem`, `isSaving`), `editingText`, `isEditingName`,
+    `beginEditing()` (false without a selection or with a picker open), `setEditingText(_:)`, `cancelEdit()`,
+    `commitEdit() -> NameEditCommit?`, `finishEdit(_:renamed:)` / `finishEdit(_:failed:) -> NameEditFeedback`
+    (`.renamed(announcement:)`, `.unchanged`, `.editorStays(message:)`, `.fileMissing`). `escape()` returns
+    `.cancelledEdit` first. Hide, a search, a chip, a filter, a tag, a batch, a picker or a selection change cancels.
+    `apply(_:for:)` keeps the selection by row id; a renamed row that no longer matches gives its place to the next
+    row (status line + `takeAnnouncement()`). Status line: `statusLines` by row id, `statusLine` for the selection,
+    `SearchStatusLine` (`symbol`, `tone`, `lead`, `detail`, `button`, `clearsWhenLeft`, `text`; factories per state,
+    ticket 08 adds its own and cases to `SearchStatusLineAction`). Row indicator: `activity(for:) ->
+    SearchRowActivity?` (`.renaming`), `rowAccessibilityLabel(_:now:)`. Folder line: `organizedFolder`,
+    `SearchResultItem.metadata(time:organizedFolder:)` (`SearchMetadataRow.help`, `accessibilityLabel`).
+    `SearchKeyMap`: ⌘E (`.editName`), ⇧⌘E (`.analyzeAgain`, ticket 08).
   - `SearchKeyMap` (added 2026-11-28): the search window's key table. `bindings` (`SearchKeyBinding`: a `SearchKeyTrigger`
     `.plain(keyCode:)` or `.command(Character)` → a `SearchKey`: up, down, open, close, space, copyImage, reveal,
     quickLook, `chip(_)`), `plain(keyCode:modifiers:)` (no ⌘⌥⌃⇧), `command(keyCode:modifiers:characters:)` (typed ASCII

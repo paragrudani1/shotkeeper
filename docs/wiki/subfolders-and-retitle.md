@@ -210,6 +210,60 @@ not created twice.
   another process could swap a checked folder for a link before the move. Closing it needs directory-descriptor calls
   (`openat`, `renameatx_np`). The move stays no-replace, so nothing is overwritten. Only a process running as the user
   could do it, and that process could move the file anyway.
+- 2026-11-28 (ticket 07): **Edit name in the search window.** Core `Search/NameEditor.swift` (editor state, save,
+  results) and `Search/SearchStatusLine.swift`; `SearchKeyMap` ⌘E `.editName` (character `e`, key code 14) and ⇧⌘E
+  `.analyzeAgain`; `ManualRenameResult.takenStem` (the clash's wanted name). App: `FileActions+Retitle.swift`
+  (`renameFromSearch`, `rename(_:to:)` off the main actor, then `refreshHistory()` for the menu's "Undo: <new title>"),
+  `SearchResultActions.editName/saveName/cancelName`, `SearchPanelController.handleInNameEditor`, and the title row,
+  editor, status line and icon button style in `UI/SearchTitleViews.swift` (`SearchView.swift` only hosts them). API
+  map: [../core-api.md](../core-api.md). Tests: `SearchNameEditorTests`, `SearchKeyMapTests`
+  (`testCommandEEditsTheNameOnEveryLayout`, `testShiftCommandEAnalyzesAgainOnEveryLayout`),
+  `ScreenshotProcessorSubfolderTests` (`testARenameByHandKeepsASortedFileInItsSubfolder`,
+  `testARenameByHandOntoATakenNameReportsTheTakenName`), app `SearchEditNameAppTests` (CI).
+- 2026-11-28 (ticket 07): **`apply(_:for:)` keeps the selection by row id, not by path** (spec "Search state"), so a
+  renamed row stays selected after the change feed's refresh wherever its new name ranks it. A renamed row that no
+  longer matches gives its place to the row now at its index (the last row's place goes to the row before), with the
+  status line "Renamed. It no longer matches your search, so the next screenshot is selected." on that row, announced
+  once; a refresh that still shows the old path (started before the rename) waits for the next one. Moving the
+  selection, a search or a filter before the refresh drops this. `SearchWindowStateTests`' result helper now gives each
+  name its own id (real rows always have distinct ids; all rows had id 0 there).
+- 2026-11-28 (ticket 07): **the status line for ticket 08.** `SearchWindowState.statusLines` (by row id: it stays with
+  the row and comes back with it, cleared on hide) and `statusLine` for the selection. A line is a value
+  (`symbol`, `tone` secondary/brand/warning/error, `lead`, `detail`, `button`, `clearsWhenLeft`; `text` is the tooltip
+  and the VoiceOver label); each state is a factory on `SearchStatusLine`. 08 adds factories, cases to the empty
+  `SearchStatusLineAction` (Use This Name, Fix Settings…; `SearchStatusLineView(onButton:)` already renders a button),
+  cases to `SearchRowActivity` (waiting, analyzing) and a spinner symbol if it needs one. `clearsWhenLeft` marks a
+  line about the moment (the "no longer matches" line) that must not come back with its row.
+- 2026-11-28 (ticket 07): **choices the design leaves open.** Typing after an error brings the key hint back. Saving
+  the unchanged name closes the editor with no pill (nothing was renamed). `FileOrganizerError.invalidStem` gets the
+  unusable-name line too. The 0.3 s spinner delay applies to the row indicator as well as the editor's hint (no
+  flicker for a local rename); the row's ", renaming" VoiceOver suffix is immediate. When a renamed row leaves the
+  results and none is left, it announces "Renamed. It no longer matches your search." (new copy, no status line: there
+  is no preview). ⌘E without a selection is not consumed (like ⌘R). ⌘E and ⇧⌘E with Quick Look's own panel key are
+  not handled (the editor needs the search panel's keyboard). A result arriving after the editor was cancelled (the
+  panel hid while saving) updates the row but opens no editor, sets no line and never touches an editor opened since.
+  The disabled ✦ keeps its tooltip on a container's shape, like the disabled Source pill.
+- 2026-11-28 (ticket 07): **Dvorak ⌘. is Edit name.** The existing rule matches a non-letter, non-digit character by
+  the physical key, so on Dvorak the QWERTY E key (".") gives ⌘E as well as the key labelled E; AZERTY's "&" for ⌘1
+  works the same way. Kept: changing it would change ⌘1–7 on AZERTY. Test: `testCommandEEditsTheNameOnEveryLayout`.
+- 2026-11-28 (ticket 07): **recorded keyboard deviation (design §9, departure 10):** Use This Name and Fix Settings…
+  in the panel's status line have no key (appkit-gotchas: "every control works with the keyboard"). Use This Name is ⌘E
+  plus pasting the suggestion; Fix Settings… is ⌘, from the menu. Ticket 08 adds both buttons.
+- 2026-11-28 (ticket 07): tests wait for the change feed's refresh with `SearchViewModel.waitForSearch(where:)`: the
+  condition is checked again after each applied answer (no polling); its timeout is only a backstop.
+
+### Ticket 07 real-Mac checks (open for ticket 10)
+- ⌘E is not taken by the field ("Use Selection for Find") or the SwiftUI default menus; ⌘E and ⇧⌘E on QWERTY, Dvorak
+  and Russian.
+- The editor in the non-activating panel takes the focus with the name selected, and the search field gets it back on
+  Save, Cancel, Esc, a click on another row and hide; the panel stays key and Shotkeeper is never activated.
+- Japanese IME in the editor: ↩ in the candidate list commits and doesn't save; the next ↩ saves.
+- ⌘A, ⌘C, ⌘V, ⌘X and ⌘Z edit the field's text; ↑/↓ move the caret; Space types.
+- After an unusable name the field has the focus and the text is selected again.
+- Esc order: editor → picker → clear → close. VoiceOver: "Renamed to …", the unusable-name message, the "no longer
+  matches" line, ", renaming" on the row; "New name, …, text field" when the editor opens.
+- Full Keyboard Access order: … Copy Text badge → Edit name → Analyze Again → (status line button) → tags → Open …;
+  in the editor Field → Cancel → Save. The disabled ✦ shows its tooltip on hover.
 
 ## Verification
 - 2026-11-28 (`1312ab1`, ticket 02): `SCRATCH=.build/linux-w2-02 scripts/test-linux.sh` green, 433 tests;
@@ -266,3 +320,8 @@ not created twice.
   `testSuggestedTitleWriteMarksModelAndKeepsNote`, and the two reanalyze/read-existing tests in `ReanalyzeTests`.
   Still a read-modify-`save`: reanalyze's final `save` of the row read after `analyze` (wave 2 behaviour); a Stop
   landing between that read and the save re-queues the row, and a read finishing then is read again.
+- 2026-11-28 (ticket 07): `SCRATCH=.build/linux-w2-07 scripts/test-linux.sh` green, 715 tests; `scripts/lint.sh` ok, no
+  new `lint-allow`. Mutation checks, each restored: consuming the pending rename on a refresh that still shows the old
+  path, keeping it when the selection moves, keeping a `clearsWhenLeft` line, letting a late result touch a newer
+  editor, typing without cancelling the edit, and keeping the selection by path each fail a `SearchNameEditorTests` or
+  `SearchWindowStateTests` case. The app code and `SearchEditNameAppTests` compile only in CI (`macos-app`, pending).
