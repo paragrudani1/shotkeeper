@@ -933,3 +933,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   run's flaky job. Opened release PR 58 (docs only): it dates `## 0.3.0 (2026-11-29)`, fixes one wrap, and carries
   the held wave 3 wiki commit (cherry-picked as `11759f0`). Docs-only PRs get no checks, so the gate is main's push
   run 46202500417 at `3999e45`. Then PR 58 merges and `v0.3.0` is tagged on the merge.
+- 2026-11-29: Main's push run 46202500417 at `3999e45` passed. Release PR 58 merged into main as `a378d91`
+  (docs only, a direct `--match-head-commit` merge). I tagged `v0.3.0` (annotated) on `a378d91` and pushed it; the
+  release run started. PR 56 (midnight test fix) merged after the tag.
