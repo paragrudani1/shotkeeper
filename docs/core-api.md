@@ -224,6 +224,11 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `undoLast()`, `undo(id:)`. Throws analyzer/preparer errors after recording `failed` in the index; the file is untouched.
     A successful analysis saves the row with `textStatus = .pending` (old text cleared) for `TextRecognitionRunner`;
     the processor itself reads no text, and `AnalysisContext` carries none.
+    - Opens (clean-up ticket 04): `recordOpened(rowID:after: ScreenshotAction) -> Bool` is the one entry point the app
+      calls after a counted action succeeded. It writes now (the injected clock) through `ScreenshotIndex.recordOpened(id:at:)`
+      (`done` rows only, keeps the later date), and writes nothing for an action whose `countsAsOpen` is false.
+      `recordOpened(at: URL, after:)` finds the row by its file (the toast's Edit name). Index errors are not reported.
+      `process`, `rename` and `undo` record nothing themselves.
     - `processWithReport(_:) -> ProcessingReport` (`originalURL`, `outcome`, `undoRecordID`, `sortedInto`): what the
       toast needs. `sortedInto` is the subfolder used (`["Chats", "Slack"]`), empty when none (also on the fallback).
     - Destination (`ScreenshotProcessor+Subfolders.swift`, internal, for `process` and Analyze Again):
@@ -393,6 +398,11 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `shortcutHint(for:)` (" (⌘D)", the tooltip ending, built from `bindings`),
     `reservedCommandCharacters` (A V X Z H M Q stay free). `SearchKeyMapTests` fail when two actions share a key. The app
     only translates `NSEvent`s (`SearchPanel.swift`) and performs the action (`SearchPanelController.handle`).
+  - `ScreenshotAction` (clean-up ticket 04): the rule for which actions count as opening one screenshot (`countsAsOpen`).
+    These count: `.open`, `.quickLook`, `.reveal`, `.copyImage`, `.copyText`, `.dragOut`, `.editName` (Use This Name
+    too) and `.analyzeAgain`. These don't: `.select`, `.shown`, `.filter`, `.undo` and `.cleanUp` (anything in the Clean
+    Up window). `SearchKey.action` / `SearchKey.countsAsOpen` map a key to its action. Space, Esc and ⌫ map to nil: the
+    panel passes `.quickLook` itself when Space opened Quick Look.
 - **Setup/** (first-run setup; the app renders it)
   - **`UploadConsent.decide(target:grants:capturedAt:userRequest:) -> UploadDecision`** (`Setup/UploadConsent.swift`):
     THE consent decision (CODING_STANDARDS #2), pure. `.allow` for `UploadTarget.thisMac`; for a cloud target only
@@ -430,6 +440,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `.unreadable`.
   - `filenameCasing`, `filenameDatePrefix` (→ `filenameStyle`), `searchShortcut: HotKeyShortcut` (default ⌥⌘S; a stored
     shortcut that `HotKeyRules` refuses decodes as the default).
+  - `opensRecordedSince: Date?` (clean-up ticket 04): when Shotkeeper started recording opens. It is nil in older
+    files. `startCountingOpens(at:) -> Bool` sets it only when it is nil; the app calls it once the index opens at launch.
   - `HotKeyShortcut(keyCode:modifiers:)` (`kVK_*` key code + `Modifiers`): `displayString` ("⌥⌘S"), `spokenName`.
     `HotKeyRules.problem(with:)` → `HotKeyProblem?` (needs ⌘ or ⌃, plain ⌘ is left to apps, known macOS shortcuts);
     `registrationProblem(status:)` for a `RegisterEventHotKey` failure; `HotKeyProblem.message(for:)`.
