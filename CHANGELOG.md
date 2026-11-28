@@ -4,7 +4,7 @@ Release notes for Shotkeeper, newest first. Every release needs a `## <version> 
 workflow fails without one (`shotkeeper-cli release-plan`). The section becomes the GitHub Release text and the notes
 in the app's update window. Write paragraphs and `- ` bullets; inline `code` works, other Markdown shows as plain text.
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-11-29)
 
 Subfolders:
 
@@ -39,8 +39,7 @@ Analyze Again:
   undone.
 - If your current model's destination isn't allowed yet, Shotkeeper asks first in the search window. Nothing is sent
   while Shotkeeper is paused (a request still waiting when you pause is dropped, not sent later) or for a screenshot
-  that matches an exclude rule. The text read from the image stays on
-  your Mac.
+  that matches an exclude rule. The text read from the image stays on your Mac.
 
 Shortcuts:
 
