@@ -51,7 +51,8 @@ At launch, re-enqueue `index.entries(withStatus: .pending)` and `.failed` if you
 | Part | File | Owns |
 |---|---|---|
 | `FolderCapture` (`coordinator.capture`) | `App/Shotkeeper/Coordinator/FolderCapture.swift` | Folder watcher, `ScreenshotDetector`, re-queue of `pending` rows, Process Existing (a `UserUploadRequest` from `coordinator.userUploadRequests`). |
-| `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast()`, `undo(ids:)`, `rename(_:to:)` through `ScreenshotProcessor`. |
+| `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast()` (the menu's Undo: `undoLastAction()`, a whole sort or one record), `undo(ids:)`, `rename(_:to:)` through `ScreenshotProcessor`. |
+| `SortExistingRun` (`coordinator.fileActions.sorting`) | `App/Shotkeeper/Coordinator/FileActions+Subfolders.swift` | "Sort Existing Screenshots…" (observable): `count(settings:folderName:)` (plan off the main actor, `showsSpinner` after 0.3 s, then `question` for the sheet alert), `start(_:)` (sort off the main actor, `phase`/`progress`, then the toast and last message), `stop()` (cancels the task; "Stop" and "Stop Sorting"). |
 | `ExistingTextReading` (`coordinator.existingText`) | `App/Shotkeeper/Coordinator/ExistingTextReading.swift` | "Read Text in Existing Screenshots…" / "Stop Reading Text" over core `ReadExistingText`: `progress`, `countToRead`, `start()`, `stop()` (hands the put-back ids to `onRowsPutBack`, wired to the search panel), `resume()` (in `startServices()`, before the runner starts). |
 | `textRunner` (private) | `App/Shotkeeper/Coordinator/AppCoordinator.swift` | `TextRecognitionRunner` with `VisionTextRecognizer`: `start()` in `startServices()`, `stop()` in `stopServices()`; `readTextNow(id:)` (ticket 07) calls `readNow(id:)` for the search panel. |
 | Test Connection | `App/Shotkeeper/Coordinator/ConnectionTest.swift` | `testConnection(settings:secrets:)` (generated image only). |
@@ -73,7 +74,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     organized folder itself; `existing(parent)` lists the folder names already below `parent`, reused by `SourceKey`,
     first alphabetically; type folders in any letter case). `typeFolderName(_:)` (Tweets … Other), `unknownSources`
     (the non-answer list), `folderName(forSource:)` (the safe folder name, nil = unknown), `usesSource`.
-  - `UndoLog`: `append(from:to:)`, `records()`, `undo(id:)`, `undoLast()`. Errors: `UndoError`
+  - `UndoLog`: `append(from:to:at:batch:)`, `records()`, `undo(id:)`, `undo(ids:at:)` (several, reading the log once;
+    keeps going, returns restored and failed), `undoLast()`. `UndoRecord.batch`: shared by one sort run (optional in
+    the JSONL; old lines have none). Errors: `UndoError`
     (`.originalPathOccupied`, `.fileNotAtDestination`, …). Prefer `ScreenshotProcessor.undoLast()`, which also fixes the index.
   - `FinderMetadata`: attribute names, `tagsPayload`, `commentPayload`, `decode*`, `mergedTags`, `apply(tags:comment:to:using:)`.
     Note: Finder's Get Info shows comments from `.DS_Store`, so an xattr-only comment may not appear there; Spotlight indexes it.
@@ -214,19 +217,33 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       one `.analyze(`), `destination(for:settings:)` (the move rule with the subfolder rule), `place` (organize +
       undo record; `Placement.failed` when the file kept its name and place) and `writeFinderMetadata`. So Analyze
       Again sorts into today's type or source folder, and a file already in the right subfolder stays (no undo record).
-    - `undo(ids:) -> UndoBatchResult` (Undo / Undo All; newest first, keeps going), `lastUndoable()` (menu "Undo: <title>").
+    - `undo(ids:) -> UndoBatchResult` (Undo / Undo All; newest first, keeps going, one log read), `lastUndoable()`.
+      `lastUndoAction() -> UndoAction?` and `undoLastAction()` (`ScreenshotProcessor+Sort.swift`): the menu's Undo, the
+      newest record or, when it has a `batch`, every undoable record of that sort run.
+    - Sort Existing (`ScreenshotProcessor+Sort.swift`): `sortPlan(settings:) -> SortPlan` (`moves` with row id, path
+      and rule folder; `inPlace`; `missing`; empty for rule Off or moving off) over `done`, not restored rows inside
+      the organized folder, from stored type and source; `sort(_:progress:) async -> SortReport` (`movedPaths`,
+      `undoRecordIDs`, `skipped`, `failures` with readable reasons, `stopped`, `left`): names kept, one undo record per
+      move in one batch, `updatePath`; a file not at its planned path (or restored meanwhile) is skipped; an undo record
+      that can't be written moves the file back and fails it; cancelling the task stops between files. Never analyzes.
     - Undo flags the file in the index (`restoredByUndo`); `process` then returns `.skipped(.restoredByUndo)` for it forever,
       also after a restart and after the file changed.
 - **Feedback/** (UI wording and rules for the toast and the menu; the app only renders)
   - `ToastBatcher`: `beginRun(_:)` (Process existing), `record(_ event: ScreenshotEvent, at:) -> ToastContent?`. One summary
     for > 3 counted files within 10 s or for a run; counts renamed/moved and excluded files.
   - `ToastContent`: `.renamed(RenamedToast)`, `.restored(RestoredToast)`, `.batch(BatchToast)`, `.error(ErrorToast)`, each
-    with its label/title/subline/button text. `RenamedToast.sortedInto` gives the label "Sorted into Chats › Slack"
+    with its label/title/subline/button text; `announcement` (VoiceOver: "Moved back", a finished sort's title).
+    `RestoredToast(restored:failedCount:)` says "Moved back" when no undone record changed a name. `BatchToast.kind`
+    `.renamed` / `.sorted` ("Sorted 180 screenshots", `failedCount`, `stoppedLeft`, `undoHelp`). `RenamedToast.sortedInto` gives the label "Sorted into Chats › Slack"
     (else "Renamed" / "Moved") and `accessibilityLabel` ("Renamed and sorted into Receipts: <name>."). `ToastCountdown`: 4 s, `pause(at:)`/`resume(at:)`, `fraction(at:)`.
   - `RecentItems.make(from:)` (last 5 `done`, newest first) → `RecentItem` with `accessibilityLabel(now:time:)`.
   - `TimeLabel(calendar:locale:)`: `short` ("4:24 PM", "Yesterday", "Mon", "Nov 14"), `spoken` ("today 4:24 PM"), `timeOrDateTime`.
-  - `MenuText`: `status(queue:watchedFolderName:indexedCount:failure:notWatchingReason:skippingForConsent:readingTextLeft:now:time:)
-    -> MenuStatusSummary` (`StatusDot` + two lines), `download(fraction:totalGB:)`, `undoItem(for:)`, `screenshots(_:)`.
+  - `MenuText`: `status(queue:watchedFolderName:indexedCount:failure:notWatchingReason:skippingForConsent:readingTextLeft:sortingLeft:now:time:)
+    -> MenuStatusSummary` (`StatusDot` + two lines), `download(fraction:totalGB:)`, `undoItem(for:)` ("Undo Move:" for a
+    move-only record), `undoItem(action:)` ("Undo Sort: 180 screenshots"), `screenshots(_:)`.
+  - `SortText`: `alert(for:folderName:) -> SortAlert` (the question with counts, or one of three "Nothing to sort"),
+    `progress(_:)`, `status(left:)`, `toast(for:)` (nil when nothing moved; error toast when every try failed),
+    `result(_:)` (menu last message), `button`, `counting`, `stopButton`, `stopItem`.
     Read existing: `readExistingTextItem`, `stopReadingTextItem`, `readExistingTextConfirm(count:)`,
     `readingText(left:)`, `readExistingTextResult(_:)`.
   - `ExpiringMessage`: menu message that expires after 30 s or on `clearAfterSuccess()`.
