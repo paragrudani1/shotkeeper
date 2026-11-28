@@ -66,7 +66,8 @@ struct SearchPreviewTitle: View {
             Button(action: actions.analyzeAgain) {
                 Image(systemName: "sparkles")
             }
-            .buttonStyle(PanelIconButtonStyle(looksDisabled: state?.looksDisabled ?? true))
+            .buttonStyle(PanelIconButtonStyle(looksDisabled: state?.looksDisabled ?? true,
+                                              looksPressed: state?.isPressed ?? false))
             .disabled(!(state?.isEnabled ?? false))
             .accessibilityLabel(state?.accessibilityLabel ?? "Analyze Again")
             .accessibilityHint(state?.accessibilityHint ?? "")
@@ -229,14 +230,17 @@ struct SearchStatusLineView: View {
 struct PanelIconButtonStyle: ButtonStyle {
     /// Drawn as disabled while still clickable (✦ when Analyze Again is not available: a click explains why).
     var looksDisabled = false
+    /// Drawn pressed (✦ while its consent card is open, design §5.3).
+    var looksPressed = false
 
     func makeBody(configuration: Configuration) -> some View {
-        PanelIconButton(configuration: configuration, looksDisabled: looksDisabled)
+        PanelIconButton(configuration: configuration, looksDisabled: looksDisabled, looksPressed: looksPressed)
     }
 
     private struct PanelIconButton: View {
         let configuration: ButtonStyleConfiguration
         let looksDisabled: Bool
+        let looksPressed: Bool
         @Environment(\.isEnabled) private var enabled
         private var isEnabled: Bool { enabled && !looksDisabled }
         @State private var hovering = false
@@ -255,7 +259,7 @@ struct PanelIconButtonStyle: ButtonStyle {
 
         private var fillOpacity: Double {
             guard isEnabled else { return 0 }
-            if configuration.isPressed { return 0.16 }
+            if configuration.isPressed || looksPressed { return 0.16 }
             return hovering ? 0.08 : 0
         }
     }

@@ -1,29 +1,106 @@
 import Foundation
 
-// Analyze Again from the search window (wave 2 ticket 08; spec "Analyze Again: queue", "Consent"; design §5.1, §5.3,
-// §5.4, §9). The app enqueues `.reanalyze(rowID:)` at the front of `ProcessingQueue` with a `UserUploadRequest`, and
-// `ScreenshotProcessor.reanalyze` does the work. This file decides what the panel offers, what each queue state and
-// each outcome says, and what is announced. It decides nothing about sending: `UploadConsent.decide` does, on the
-// job's own snapshot (CODING_STANDARDS #2).
+// Analyze Again from the search window (wave 2 tickets 08–09; spec "Analyze Again: queue", "Consent"; design §5.1,
+// §5.3, §5.4, §6, §9). The app enqueues `.reanalyze(rowID:)` at the front of `ProcessingQueue` with a
+// `UserUploadRequest`, and `ScreenshotProcessor.reanalyze` does the work. This file decides what the panel offers,
+// when it asks first (the consent card), what each queue state and each outcome says, and what is announced. It
+// decides nothing about sending: `UploadConsent.decide` does, on the job's own snapshot (CODING_STANDARDS #2).
 
 /// Whether Analyze Again can be offered, from `BackendGate` (UI only). `available` names where it sends.
 public enum AnalyzeAgainAvailability: Equatable, Sendable {
     case available(AnalyzeAgainDestination)
-    /// Setup not finished, a missing token or model, or the destination not allowed: the gate's reason
-    /// ("Cloudflare API token is not set"). Until ticket 09 asks for consent in the panel, "not allowed" is one of
-    /// these too.
+    /// Set up, but the selected destination has no grant: a press asks first (the consent card, ticket 09).
+    case asksFirst(AnalyzeAgainConsent)
+    /// The backend is not ready (setup not finished, a missing token or model): the gate's reason ("Cloudflare API
+    /// token is not set"). "Analyze Again needs a model: …".
     case unavailable(reason: String)
+    /// A custom endpoint whose URL has no identity (`UploadTarget.unidentifiedEndpoint`): it can never be allowed.
+    case endpointUnidentified
+    /// The index never opened: nothing to analyze again.
+    case noIndex(reason: String)
 
     /// From the selected backend and its readiness (`BackendGate.readiness`): ready means set up AND allowed (or
     /// local), which is when a `UserUploadRequest` may be issued (`UserUploadRequests.request(forSelectedIn:madeIn:)`).
-    public init(settings: AppSettings, readiness: BackendReadiness) {
+    /// Set up but not allowed asks first, with the question Settings asks (`BackendGate.consentRequest(for:)`) and
+    /// `generation` (`UserUploadRequests.generation` now), so an Allow after any backend, endpoint or grant change
+    /// grants nothing (`SearchWindowState.allowConsent(current:)`).
+    public init(settings: AppSettings, readiness: BackendReadiness, generation: Int) {
         switch readiness {
         case .ready:
             self = .available(AnalyzeAgainDestination(target: UploadTarget(settings: settings)))
-        case .needsConsent, .notConfigured:
+        case .notConfigured:
             self = .unavailable(reason: BackendGate.reason(for: readiness) ?? "the model is not ready yet")
+        case .needsConsent:
+            if UploadTarget(settings: settings) == .unidentifiedEndpoint {
+                self = .endpointUnidentified
+            } else if let request = BackendGate.consentRequest(for: settings) {
+                self = .asksFirst(AnalyzeAgainConsent(request: request, generation: generation))
+            } else {
+                self = .unavailable(reason: BackendGate.consentReason)  // nothing to name: not expected
+            }
         }
     }
+}
+
+/// The consent question captured at a press (spec: "presents the `ConsentRequest` captured at the press"), and the
+/// `UserUploadRequests.generation` it was captured in.
+public struct AnalyzeAgainConsent: Equatable, Sendable {
+    public var request: ConsentRequest
+    public var generation: Int
+
+    public init(request: ConsentRequest, generation: Int) {
+        self.request = request
+        self.generation = generation
+    }
+
+    /// Where it would send, for the ✦ hint.
+    public var destination: AnalyzeAgainDestination {
+        switch request.destination {
+        case .cloudflare: return .cloudflare
+        case .openRouter: return .openRouter
+        case .customEndpoint: return .customEndpoint(host: request.endpoint?.host ?? "the custom endpoint")
+        }
+    }
+}
+
+/// The consent card over the preview of row `rowID` (design §6). It never takes the keyboard: the search field keeps
+/// it, and the panel routes ↩ (Allow) and Esc (Cancel) to the card (`SearchWindowState.consentCardKey`).
+public struct AnalyzeAgainConsentCard: Equatable, Sendable {
+    public var rowID: Int64
+    public var consent: AnalyzeAgainConsent
+
+    /// Settings' question word for word, plus a period: "Screenshots will be sent to your Cloudflare account."
+    public var title: String { consent.request.prompt + "." }
+    /// What happens to this screenshot and to new ones (design §6, spec departure 1; American spelling).
+    public static let message = "Allow it to analyze this screenshot now. Shotkeeper then also sends each new "
+        + "screenshot there to name it. Older screenshots are sent only when you ask."
+    /// Read when the card opens (design §9).
+    public var announcement: String { "\(title) Allow or Cancel." }
+}
+
+/// What Allow on the consent card does (`SearchWindowState.allowConsent(current:)`).
+public enum AnalyzeAgainConsentAllow: Equatable, Sendable {
+    /// No card is open (a second click, or it closed meanwhile): nothing happens.
+    case none
+    /// Nothing changed since the press: grant `request` through the existing granting path (Settings'
+    /// `AppCoordinator.allowUploads`, `BackendGate.granting`), then issue a request with the generation after that
+    /// grant and enqueue row `rowID`. The row already shows "Waiting to analyze…"; announce `announcement`.
+    case grant(rowID: Int64, request: ConsentRequest, announcement: String)
+    /// The backend, endpoint, grants or readiness changed while the card was open: nothing is granted or sent, and
+    /// the row says "The destination changed. Analyze again.". Announce `announcement`.
+    case dropped(rowID: Int64, announcement: String)
+}
+
+/// A key while the consent card is open (design §9; `SearchWindowState.consentCardKey`).
+public enum ConsentCardKey: Equatable, Sendable {
+    /// ↩ (or the keypad's Enter): Allow.
+    case allow
+    /// Esc: Cancel.
+    case cancel
+    /// Tab with Full Keyboard Access, or Space on a focused card button: AppKit handles it.
+    case passThrough
+    /// Everything else, typing included: consumed and ignored, so the query can't change under the question.
+    case ignored
 }
 
 /// Where Analyze Again sends, for the ✦ tooltip and VoiceOver hint (design §5.1).
@@ -59,11 +136,15 @@ public enum AnalyzeAgainDestination: Equatable, Sendable {
 public enum AnalyzeAgainPress: Equatable, Sendable {
     /// No selection: the key is not consumed.
     case noSelection
-    /// The row is already waiting or being analyzed: nothing happens (story 63); ⇧⌘E beeps.
+    /// The row is already waiting or being analyzed, or the consent card is already open: nothing happens (story
+    /// 63); ⇧⌘E beeps.
     case alreadyQueued
-    /// Analyze Again is not available: the status line says why ("Analyze Again needs a model: …"), ⇧⌘E beeps, and
-    /// this is announced. Nothing is queued or sent.
+    /// Analyze Again is not available: the status line says why ("Analyze Again needs a model: …", "Analyze Again is
+    /// off: …"), ⇧⌘E beeps, and this is announced. Nothing is queued or sent.
     case unavailable(announcement: String)
+    /// The destination is not allowed: the consent card opens over the preview (design §6) with the question captured
+    /// now. Nothing is queued or sent until Allow. Announce `card.announcement`.
+    case askConsent(AnalyzeAgainConsentCard)
     /// Issue a `UserUploadRequest` for the destination selected now and enqueue `.reanalyze(rowID:)` at the front.
     /// The row already shows "Waiting to analyze…"; announce `announcement`.
     case enqueue(rowID: Int64, announcement: String)
@@ -73,9 +154,11 @@ public enum AnalyzeAgainPress: Equatable, Sendable {
 public struct AnalyzeAgainButton: Equatable, Sendable {
     /// False while the row is queued or analyzing.
     public var isEnabled: Bool
-    /// Not available (no model, not allowed): drawn disabled, but a click still shows the reason line (design §5.3,
-    /// "A disabled ✦ still explains itself").
+    /// Not available (no model, unidentified endpoint, no index): drawn disabled, but a click still shows the
+    /// reason line (design §5.3, "A disabled ✦ still explains itself").
     public var looksDisabled: Bool
+    /// The consent card for this row is open (design §5.3, "Asking for consent": pressed look).
+    public var isPressed: Bool = false
     public var help: String
     public var accessibilityLabel: String { "Analyze Again" }
     /// "Sends this screenshot to your Cloudflare account again", "Runs on this Mac", plus "Your name is kept.".
@@ -193,15 +276,39 @@ extension SearchStatusLine {
         }
     }
 
-    /// Interim (until ticket 09 asks for consent): Analyze Again is not available. Nothing was queued or sent.
+    /// The backend is not ready: "Analyze Again needs a model: <gate reason>." with Fix Settings… (design §5.3, "Not
+    /// available"). Nothing was queued or sent.
     public static func analyzeAgainNeedsAModel(_ reason: String) -> SearchStatusLine {
         SearchStatusLine(symbol: "exclamationmark.triangle.fill", tone: .warning, lead: "Analyze Again needs a model:",
                          detail: sentenceEnd(reason),
                          button: SearchStatusLineButton(title: "Fix Settings…", action: .fixSettings))
     }
 
-    /// The request was dropped before it ran: the backend, endpoint or grants changed (spec copy; ticket 09 owns
-    /// the snapshot).
+    /// A custom endpoint without an identity can never be allowed (design §5.3, "Not available, unidentified
+    /// endpoint").
+    public static let analyzeAgainEndpointUnidentified = SearchStatusLine(
+        symbol: "exclamationmark.triangle.fill", tone: .warning, lead: "Analyze Again is off:",
+        detail: "the custom endpoint's address is incomplete, so it can't be allowed. Check the URL in Settings › Model.",
+        button: SearchStatusLineButton(title: "Fix Settings…", action: .fixSettings))
+
+    /// The index never opened (new copy: design §5.3 has no row for it; Settings can't fix it, so no button).
+    public static func analyzeAgainNoIndex(_ reason: String) -> SearchStatusLine {
+        SearchStatusLine(symbol: "exclamationmark.triangle.fill", tone: .warning, lead: "Analyze Again is off:",
+                         detail: sentenceEnd(reason))
+    }
+
+    /// Why Analyze Again is not available, nil when it is (or asks first).
+    public static func analyzeAgainUnavailable(_ availability: AnalyzeAgainAvailability) -> SearchStatusLine? {
+        switch availability {
+        case .available, .asksFirst: return nil
+        case .unavailable(let reason): return analyzeAgainNeedsAModel(reason)
+        case .endpointUnidentified: return analyzeAgainEndpointUnidentified
+        case .noIndex(let reason): return analyzeAgainNoIndex(reason)
+        }
+    }
+
+    /// The request was dropped before it ran: the backend, endpoint or grants changed while the consent card was
+    /// open or while the job waited (spec copy).
     public static let analyzeAgainDropped = SearchStatusLine(
         symbol: "exclamationmark.triangle.fill", tone: .warning, lead: "The destination changed. Analyze again.")
 
@@ -376,31 +483,45 @@ extension SearchWindowState {
         case nil:
             break
         }
+        let destination: AnalyzeAgainDestination
         switch analyzeAgainAvailability {
-        case .unavailable(let reason):
-            return AnalyzeAgainButton(isEnabled: true, looksDisabled: true,
-                                      help: SearchStatusLine.analyzeAgainNeedsAModel(reason).text, accessibilityHint: nil)
-        case .available(let destination):
-            let yours = selected.titleSource == .user
-            let help = destination == .thisMac ? "Analyze this screenshot again on this Mac (\(key))"
-                : "Analyze this screenshot again (\(key))"
-            let hint = destination.shortName.map { "Sends this screenshot to \($0) again" } ?? "Runs on this Mac"
-            return AnalyzeAgainButton(isEnabled: true, looksDisabled: false,
-                                      help: yours ? help + ". Your name is kept." : help,
-                                      accessibilityHint: yours ? hint + ". Your name is kept." : hint)
+        case .available(let target):
+            destination = target
+        case .asksFirst(let consent):
+            destination = consent.destination
+        case .unavailable, .endpointUnidentified, .noIndex:
+            let line = SearchStatusLine.analyzeAgainUnavailable(analyzeAgainAvailability)
+            return AnalyzeAgainButton(isEnabled: true, looksDisabled: true, help: line?.text ?? "", accessibilityHint: nil)
         }
+        let yours = selected.titleSource == .user
+        let help = destination == .thisMac ? "Analyze this screenshot again on this Mac (\(key))"
+            : "Analyze this screenshot again (\(key))"
+        var hint = destination.shortName.map { "Sends this screenshot to \($0) again" } ?? "Runs on this Mac"
+        if case .asksFirst = analyzeAgainAvailability { hint += ". Asks first" }
+        return AnalyzeAgainButton(isEnabled: true, looksDisabled: false, isPressed: consentCard?.rowID == selected.id,
+                                  help: yours ? help + ". Your name is kept." : help,
+                                  accessibilityHint: yours ? hint + ". Your name is kept." : hint)
     }
 
     /// ✦ or ⇧⌘E on the selected row. Ignored while a picker or the name editor is open (`SearchPanelController`
-    /// doesn't call it then).
+    /// doesn't call it then). The app sets `analyzeAgainAvailability` from the coordinator right before (the
+    /// `ConsentRequest` and generation captured at the press).
     public mutating func pressAnalyzeAgain() -> AnalyzeAgainPress {
         guard let selected else { return .noSelection }
-        if analyzeAgainJobs[selected.id] != nil { return .alreadyQueued }
+        if analyzeAgainJobs[selected.id] != nil || consentCard != nil { return .alreadyQueued }
         switch analyzeAgainAvailability {
-        case .unavailable(let reason):
-            let line = SearchStatusLine.analyzeAgainNeedsAModel(reason)
+        case .unavailable, .endpointUnidentified, .noIndex:
+            guard let line = SearchStatusLine.analyzeAgainUnavailable(analyzeAgainAvailability) else { return .noSelection }
             statusLines[selected.id] = line
             return .unavailable(announcement: line.text)
+        case .asksFirst(let consent):
+            // A click on ✦ while a picker or the editor is open: only one of card, editor, picker is open at a time.
+            closePickers()
+            cancelEdit()
+            let card = AnalyzeAgainConsentCard(rowID: selected.id, consent: consent)
+            consentCard = card
+            statusLines[selected.id] = nil  // "Asking for consent": no status line (design §5.3)
+            return .askConsent(card)
         case .available:
             analyzeAgainJobs[selected.id] = .queued
             statusLines[selected.id] = nil
@@ -415,6 +536,55 @@ extension SearchWindowState {
         let line = SearchStatusLine.analyzeAgainNeedsAModel(reason)
         statusLines[rowID] = line
         return line.text
+    }
+
+    // MARK: The consent card (design §6, §9)
+
+    /// Allow (the button, or ↩). `current` is the availability read at this click (`AppCoordinator`'s settings,
+    /// readiness and `UserUploadRequests.generation`). Only when it is still exactly the question captured at the
+    /// press (same `ConsentRequest`, same generation, still not allowed) does the app grant; any change in between
+    /// (backend, endpoint, OpenRouter model, grants, even X → Y → X, or the backend no longer set up) grants nothing
+    /// and the row says "The destination changed. Analyze again." The card closes either way.
+    public mutating func allowConsent(current: AnalyzeAgainAvailability) -> AnalyzeAgainConsentAllow {
+        guard let card = consentCard else { return .none }
+        consentCard = nil
+        guard current == .asksFirst(card.consent) else {
+            return .dropped(rowID: card.rowID, announcement: analyzeAgainDropped(rowID: card.rowID))
+        }
+        analyzeAgainJobs[card.rowID] = .queued
+        statusLines[card.rowID] = nil
+        return .grant(rowID: card.rowID, request: card.consent.request, announcement: "Waiting to analyze")
+    }
+
+    /// Cancel, a click outside the card: nothing is sent and no status line is left (nothing happened). False when no
+    /// card was open. Esc, a selection change and hiding the panel close it the same way.
+    @discardableResult
+    public mutating func cancelConsent() -> Bool {
+        guard consentCard != nil else { return false }
+        consentCard = nil
+        return true
+    }
+
+    /// After Allow granted, the request could not be issued or the job not queued (the grant did not take, or the
+    /// destination changed again): the row stops waiting and says the destination changed. Returns the announcement.
+    @discardableResult
+    public mutating func analyzeAgainDropped(rowID: Int64) -> String {
+        analyzeAgainJobs[rowID] = nil
+        statusLines[rowID] = .analyzeAgainDropped
+        return SearchStatusLine.analyzeAgainDropped.text
+    }
+
+    /// A key while the consent card is open (design §9): ↩ = Allow, Esc = Cancel, Tab and Shift-Tab move Full Keyboard
+    /// Access focus (Cancel → Allow), Space presses a focused card button, and everything else, typing and every ⌘ key
+    /// included, is ignored. `key` is the panel key (`SearchKeyMap`), nil for any other key; `keyCode` the virtual key
+    /// code; `fieldHasFocus` whether the search field holds the keyboard.
+    public static func consentCardKey(_ key: SearchKey?, keyCode: Int, fieldHasFocus: Bool) -> ConsentCardKey {
+        switch key {
+        case .open?: return .allow
+        case .close?: return .cancel
+        case .space?: return fieldHasFocus ? .ignored : .passThrough
+        default: return keyCode == KeyCode.tab ? .passThrough : .ignored
+        }
     }
 
     /// The queue's Analyze Again jobs (`AnalyzeAgainTracker.jobs`). Returns what to announce for the selected row:

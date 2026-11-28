@@ -799,8 +799,8 @@ enum AnalyzeAgainSignal: Sendable {
 extension AppCoordinator {
     /// Whether the search panel may offer Analyze Again now (UI only; `UploadConsent.decide` decides).
     var analyzeAgainAvailability: AnalyzeAgainAvailability {
-        guard index != nil else { return .unavailable(reason: FileActions.indexNotOpen.message) }
-        return AnalyzeAgainAvailability(settings: settings, readiness: readiness)
+        guard index != nil else { return .noIndex(reason: FileActions.indexNotOpen.message) }
+        return AnalyzeAgainAvailability(settings: settings, readiness: readiness, generation: userUploadRequests.generation)
     }
 
     /// Internal so tests can deliver a handler signal without a model.

@@ -80,6 +80,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         searchPanel.resultActions.analyzeAgainAvailability = { coordinator.analyzeAgainAvailability }
         searchPanel.resultActions.enqueueAnalyzeAgain = { rowID in coordinator.fileActions.analyzeAgain(rowID: rowID) }
+        // The consent card grants exactly as Settings' confirmation does (ticket 09: no second granting path).
+        searchPanel.resultActions.grantConsent = { request in
+            coordinator.allowUploads(to: request.destination, endpoint: request.endpoint,
+                                     openRouterModel: request.openRouterModel)
+        }
         searchPanel.resultActions.fixSettings = { [weak self] in self?.showSettings(tab: .model) }
         searchPanel.resultActions.undoRecord = { id in try coordinator.fileActions.undoFromSearch(recordID: id) }
         coordinator.onAnalyzeAgainJobs = { [weak self] jobs in self?.searchPanel.resultActions.analyzeAgainJobsChanged(jobs) }

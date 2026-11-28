@@ -214,6 +214,7 @@ extension SearchWindowState {
         dropWaitingTextCopyIfMovedOn()
         let id = selected?.id
         if let editor = nameEditor, editor.rowID != id { nameEditor = nil }
+        if let card = consentCard, card.rowID != id { consentCard = nil }  // a selection change is Cancel (design §6)
         if let pending = pendingRename, pending.rowID != id { pendingRename = nil }
         statusLines = statusLines.filter { !$0.value.clearsWhenLeft || $0.key == id }
     }

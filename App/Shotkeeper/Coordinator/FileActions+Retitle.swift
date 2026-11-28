@@ -60,7 +60,8 @@ extension FileActions {
         return result
     }
 
-    /// Analyze Again on row `rowID` (✦, ⇧⌘E), after the panel's core state found it available. Issues the request
+    /// Analyze Again on row `rowID` (✦, ⇧⌘E), after the panel's core state found it available, or after the consent
+    /// card's Allow granted the destination through Settings' path (ticket 09). Issues the request
     /// for the destination selected NOW, only if it is allowed now (`UserUploadRequests.request(forSelectedIn:madeIn:)`
     /// reads the grant with `UploadConsent.grant(for:in:)`), with the current generation, and enqueues the job at the
     /// front (ahead of a Process Existing run). Returns nil when queued, else why not (nothing is queued or sent).

@@ -313,6 +313,8 @@ public struct SearchWindowState: Equatable, Sendable {
     }
 
     public enum EscapeOutcome: Equatable, Sendable {
+        /// The consent card was closed as Cancel; nothing was sent and nothing else changed (wave 2 design §9).
+        case cancelledConsent
         /// The name editor was closed without saving; nothing else changed (wave 2 design §9: Esc order).
         case cancelledEdit
         /// An open picker was closed; nothing else changed.
@@ -385,6 +387,9 @@ public struct SearchWindowState: Equatable, Sendable {
     public private(set) var waitingTextCopy: WaitingTextCopy?
     /// The open name editor (⌘E, the ✎ button); nil while closed (`beginEditing()`, `NameEditor.swift`).
     public internal(set) var nameEditor: NameEditorState?
+    /// The open consent card (✦ or ⇧⌘E on a destination that is not allowed, wave 2 ticket 09); nil while closed.
+    /// `pressAnalyzeAgain()`, `allowConsent(current:)`, `cancelConsent()`.
+    public internal(set) var consentCard: AnalyzeAgainConsentCard?
     /// The status line under each row's title, by row id (`statusLine`). Cleared when the panel hides.
     public internal(set) var statusLines: [Int64: SearchStatusLine] = [:]
     /// A rename saved from the panel whose refresh has not arrived yet (`apply` then keeps or moves the selection).
@@ -698,9 +703,11 @@ public struct SearchWindowState: Equatable, Sendable {
         return changed
     }
 
-    /// Esc cancels the name editor first, then closes an open picker, then clears the search (text, chip, date and
-    /// source), and closes the window only when there is nothing to clear (wave 1 design §6, wave 2 design §9).
+    /// Esc cancels the consent card first, then the name editor, then closes an open picker, then clears the search
+    /// (text, chip, date and source), and closes the window only when there is nothing to clear (wave 1 design §6,
+    /// wave 2 design §9).
     public mutating func escape() -> EscapeOutcome {
+        if cancelConsent() { return .cancelledConsent }
         if nameEditor != nil {
             cancelEdit()
             return .cancelledEdit
@@ -739,6 +746,7 @@ public struct SearchWindowState: Equatable, Sendable {
         isBrowsing = false
         closePickers()
         leaveEdit()  // leaving the panel while editing saves nothing (wave 2 decision 14)
+        consentCard = nil  // hiding the panel is Cancel: nothing is sent (wave 2 design §6)
         statusLines = [:]  // the toast reports what finishes while the panel is hidden (wave 2 design §2)
         waitingTextCopy = nil  // the panel no longer shows the row
         guard batchPaths != nil else { return false }
@@ -799,6 +807,7 @@ public struct SearchWindowState: Equatable, Sendable {
         selectedIndex = nil
         waitingTextCopy = nil
         leaveEdit()
+        consentCard = nil
         matchCount = 0
         lastApplied = query
         if let unavailable = error as? IndexUnavailableError {

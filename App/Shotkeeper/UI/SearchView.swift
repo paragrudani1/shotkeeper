@@ -14,6 +14,9 @@ struct SearchViewActions {
     var analyzeAgain: () -> Void
     /// A status line's button: Use This Name, Fix Settings….
     var statusLineButton: (SearchStatusLineAction) -> Void
+    /// The consent card's Allow (↩) and Cancel (esc, or a click outside it) (wave 2 ticket 09).
+    var allowConsent: () -> Void = {}
+    var cancelConsent: () -> Void = {}
     var saveName: () -> Void
     var cancelName: () -> Void
     var reveal: (URL) -> Void
@@ -55,6 +58,12 @@ struct SearchView: View {
         }
         .overlayPreferenceValue(FilterPillAnchorKey.self) { anchors in
             pickerOverlay(anchors)
+        }
+        .overlayPreferenceValue(PreviewAreaAnchorKey.self) { area in
+            if let card = model.state.consentCard {
+                SearchConsentOverlay(card: card, previewArea: area, allow: actions.allowConsent,
+                                     cancel: actions.cancelConsent)
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
@@ -175,11 +184,14 @@ struct SearchView: View {
                 SearchResultList(model: model, actions: actions)
                     .frame(width: Self.listWidth)
                 Divider()
-                if let item = model.selected {
-                    SearchPreview(item: item, model: model, actions: actions)
-                } else {
-                    Color.clear
+                Group {
+                    if let item = model.selected {
+                        SearchPreview(item: item, model: model, actions: actions)
+                    } else {
+                        Color.clear
+                    }
                 }
+                .anchorPreference(key: PreviewAreaAnchorKey.self, value: .bounds) { $0 }
             }
         case .noMatch(let message):
             SearchMessageView(symbol: "magnifyingglass", tint: .secondary, title: message.title, message: message.message) {

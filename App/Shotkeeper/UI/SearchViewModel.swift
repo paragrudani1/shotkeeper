@@ -100,7 +100,7 @@ final class SearchViewModel {
     /// true when the window should close (nothing was left to clear).
     func escape() -> Bool {
         switch state.escape() {
-        case .cancelledEdit, .closedPicker:
+        case .cancelledConsent, .cancelledEdit, .closedPicker:
             return false
         case .clearedSearch:
             schedule(after: .zero)
@@ -324,6 +324,24 @@ final class SearchViewModel {
 
     func analyzeAgainNotQueued(rowID: Int64, reason: String) -> String {
         state.analyzeAgainNotQueued(rowID: rowID, reason: reason)
+    }
+
+    // MARK: The consent card (wave 2 ticket 09; core decides, design §6)
+
+    /// Allow: what to grant, or the drop when anything changed since the press (`current` is read at this click).
+    func allowConsent(current: AnalyzeAgainAvailability) -> AnalyzeAgainConsentAllow {
+        state.allowConsent(current: current)
+    }
+
+    /// Cancel, or a click outside the card. False when no card was open.
+    @discardableResult
+    func cancelConsent() -> Bool {
+        state.cancelConsent()
+    }
+
+    /// Allow granted, but the request could not be issued or queued: "The destination changed. Analyze again."
+    func analyzeAgainDropped(rowID: Int64) -> String {
+        state.analyzeAgainDropped(rowID: rowID)
     }
 
     /// The queue's Analyze Again jobs; returns what to announce for the selected row.

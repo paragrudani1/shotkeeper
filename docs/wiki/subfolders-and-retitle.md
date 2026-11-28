@@ -469,6 +469,48 @@ not created twice.
   observes `resultActions.analyzeAgainAvailability()` with `withObservationTracking` (it reads the coordinator's
   observable `settings` and `readiness`) while the panel is shown, as `StatusItemController` does for the icon.
   App-only; real-Mac check below.
+- 2026-11-28 (ticket 09): **Analyze Again asks first: the consent card.** Replaces 08's interim "needs a model" branch
+  for a destination that is set up but not allowed. `AnalyzeAgainAvailability(settings:readiness:generation:)` gains
+  `.asksFirst(AnalyzeAgainConsent)` (Settings' `BackendGate.consentRequest(for:)` plus `UserUploadRequests.generation`,
+  both read at the press), `.endpointUnidentified` and `.noIndex(reason:)`; `.unavailable(reason:)` now means "not set
+  up" only. A press opens `SearchWindowState.consentCard` over the preview (design §6): title = the prompt plus a
+  period, the design's message (American spelling), Cancel and **Allow** (brand primary), `hand.raised.fill` in
+  orange; no status line while asking, ✦ drawn pressed. Nothing is queued or sent before Allow.
+- 2026-11-28 (ticket 09): **Allow grants only what was asked, through Settings' path.** `allowConsent(current:)`
+  compares the availability read at the Allow click with the captured one: same `ConsentRequest` AND same generation
+  (so any backend, endpoint, OpenRouter model or grant change counts, even X → Y → X), and still `.asksFirst` (so a
+  backend that is no longer set up, or a destination allowed in Settings meanwhile, counts too). Only then does the app
+  call `AppCoordinator.allowUploads` (Settings' confirmation path, `BackendGate.granting`: grant time now, rounded up,
+  so new screenshots are covered too), and then `FileActions.analyzeAgain`, which issues the request with the
+  generation after that grant (the grant change ran `invalidateAll()`). Otherwise nothing is granted and the row says
+  "**The destination changed. Analyze again.**" (`analyzeAgainDropped`); the same line if the request can't be issued
+  after the grant. A queued job whose request is invalidated is 08's `.skipped(.awaitingConsent)` line, unchanged.
+  `UploadConsent.decide` is unchanged and still the only decider; no path enqueues without a `UserUploadRequest`
+  from `request(forSelectedIn:madeIn:)`. Tests: `SearchConsentCardTests` (11), app `SearchConsentAppTests` (4).
+- 2026-11-28 (ticket 09): **what counts as Cancel.** Cancel, Esc, a click anywhere outside the card (a transparent
+  layer over the whole panel, so that click doesn't also select a row or press a chip), a selection change (including
+  a refresh that drops the row; one that keeps it keeps the card), a failed search and hiding the panel. Cancel leaves
+  no status line. Esc order: card → editor → picker → clear → close (`EscapeOutcome.cancelledConsent`). Opening the
+  card closes an open picker or editor, so only one of the three is open.
+- 2026-11-28 (ticket 09): **keys and focus.** The card is SwiftUI inside the panel, never a window, so the panel stays
+  key and Shotkeeper is never activated. While it is open, `SearchPanelController` sends every key-down to
+  `SearchWindowState.consentCardKey` before the usual table: ↩ (and keypad Enter) = Allow wherever the focus is, Esc =
+  Cancel, Tab/Shift-Tab pass to AppKit (Full Keyboard Access: Cancel → Allow), Space passes only when a button has
+  the focus, and everything else, typing and ⌘ keys included (⌘V, ⌘Z, ⇧⌘E), is consumed and ignored, so the query
+  can't change under the question. Quick Look's own key handler routes ↩/Esc to the card too. VoiceOver: "<title>
+  Allow or Cancel." when it opens; "Waiting to analyze" after Allow; the drop line's text when dropped.
+- 2026-11-28 (ticket 09): **not available, as built.** Not set up: "**Analyze Again needs a model:** <gate reason>."
+  with Fix Settings… (08's line). Unidentified endpoint: "**Analyze Again is off:** the custom endpoint's address is
+  incomplete, so it can't be allowed. Check the URL in Settings › Model." with Fix Settings…; never asked. No index:
+  new copy "**Analyze Again is off:** the index is not open." with no button (Settings can't fix it; 08 said "needs a
+  model" here). All three draw ✦ disabled but clickable; a click or ⇧⌘E shows the line, ⇧⌘E beeps.
+- 2026-11-28 (ticket 09): **spec departures 1–2, as implemented.** (1) The card's title is Settings' question word for
+  word (`ConsentRequest.prompt` + "."), but its message is new: "Allow it to analyze this screenshot now. Shotkeeper
+  then also sends each new screenshot there to name it. Older screenshots are sent only when you ask." The spec says
+  "the same question Settings asks"; the title is that question, and the message says what happens to this
+  screenshot, which Settings' message doesn't. (2) A disabled Analyze Again also explains itself in the status line on
+  click or ⇧⌘E, not only in its tooltip (all three "not available" lines above). Small additions: the ✦ VoiceOver hint
+  ends ". Asks first" while the destination isn't allowed; the card buttons' tooltips name their keys.
 
 ### Ticket 07 real-Mac checks (open for ticket 10)
 - ⌘E is not taken by the field ("Use Selection for Find") or the SwiftUI default menus; ⌘E and ⇧⌘E on QWERTY, Dvorak
@@ -504,6 +546,19 @@ not created twice.
   the destination: the ✦ tooltip and look change without closing the panel.
 - (added 2026-11-28, PR #45 review) The not-saved line's Undo (hard to trigger: two writes to the row while the
   analysis is written) puts the file back and the line says "Undone."; the menu's Undo lists that rename meanwhile.
+
+### Ticket 09 real-Mac checks (open for ticket 10)
+- The card never activates Shotkeeper (the frontmost app stays frontmost) and the panel doesn't hide while it is open
+  or after Allow.
+- ↩ and Esc reach the card with the search field focused; typing, ⌘V and ⌘Z change nothing; a click outside it
+  cancels without selecting the row clicked.
+- Full Keyboard Access: Tab from the search field reaches Cancel, then Allow (if it stops on controls behind the card
+  first, record it), and Space presses the focused button.
+- Allow, then a live analysis on a fresh Cloudflare grant; Settings › Model then shows Cloudflare allowed.
+- Switching the backend in Settings while the card is open, then Allow: "The destination changed. Analyze again." and
+  no grant. Switching while a job waits gives the same line.
+- VoiceOver reads "Screenshots will be sent to <destination>. Allow or Cancel." when the card opens.
+- The dim (30% light, 40% dark) and the card's opaque background over a busy screenshot, in both modes.
 
 ## Verification
 - 2026-11-28 (`1312ab1`, ticket 02): `SCRATCH=.build/linux-w2-02 scripts/test-linux.sh` green, 433 tests;
@@ -600,3 +655,9 @@ not created twice.
   tests; `scripts/lint.sh` ok, no new `lint-allow`. Mutation check, restored afterwards: `enqueued` forgetting the
   finished job again fails `testAPressRightAfterAResultIsNotReportedAsStopped` (4 assertions). The app changes (Undo
   on the line, `analyzeAgainNotEnqueued`, the availability observation) compile only in CI (`macos-app`, pending).
+- 2026-11-28 (ticket 09): `SCRATCH=.build/linux-w2-09 scripts/test-linux.sh` green, 805 tests; `scripts/lint.sh` ok,
+  no new `lint-allow`. Mutation check, restored afterwards: comparing only the `ConsentRequest` in `allowConsent`
+  (not the generation) fails `testAllowAfterASettingsChangeGrantsNothingAndSaysTheDestinationChanged` (X → Y → X).
+  The app code, `SearchConsentAppTests` and the four new snapshots (`search-consent`,
+  `search-consent-custom-endpoint`, `search-analyze-dropped`, `search-analyze-unavailable`) compile only in CI
+  (`macos-app`, pending).
