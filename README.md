@@ -56,6 +56,9 @@ App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, 
   background without opening a window, reads only Shotkeeper's index on your Mac, and leaves the files where they
   are. To add it, open a shortcut in the Shortcuts editor and search for "Find Screenshots" in the editor's action
   search ("Search for apps and actions").
+- **Search in Shotkeeper** opens the search window, with any text you give it typed into the search field, exactly as
+  ⌥⌘S does. Add it from the editor's action search the same way, or say "Search screenshots in Shotkeeper" or "Open
+  Shotkeeper search" to Siri; the Shortcuts app also lists it as the ready-made "Search Screenshots" shortcut.
 
 ## Privacy
 

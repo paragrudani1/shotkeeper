@@ -30,8 +30,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settingsOpener = SettingsOpener()
     let settingsNavigation = SettingsNavigation()
     private lazy var searchPanel = SearchPanelController(model: makeSearchModel())
-    /// Keeps the setup window closed when the system launched the app to run an App Intent (Find Screenshots).
+    /// Keeps the setup window closed when the system launched the app to run an App Intent (Find Screenshots, Search
+    /// in Shotkeeper).
     private let launchGate = LaunchSetupGate()
+    /// The app to give the keyboard back to after "Search in Shotkeeper" (the system activates Shotkeeper to run it).
+    private let frontApps = FrontAppTracker()
+    /// Set at the end of `applicationDidFinishLaunching`; until then "Search in Shotkeeper" waits in `afterLaunch`.
+    private var hasFinishedLaunching = false
+    private var afterLaunch: [() -> Void] = []
     private static let launchLog = Logger(subsystem: "dev.shotkeeper.Shotkeeper", category: "launch")
 
     override init() {
@@ -47,7 +53,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         super.init()
         // Before anything else can run: the system may run an intent soon after launch [AI14]. The coordinator opened
         // the index in its init, so the intents see the same index (or the same problem) as the search window.
-        ShortcutsAppAccess(index: coordinator.index, indexProblem: coordinator.indexProblem, launchGate: launchGate)
+        frontApps.start()
+        ShortcutsAppAccess(index: coordinator.index, indexProblem: coordinator.indexProblem, launchGate: launchGate,
+                           openSearch: { [weak self] text in self?.showSearchFromShortcut(typing: text) })
             .register()
     }
 
@@ -102,6 +110,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         coordinator.registerSearchShortcut = { hotKey.use($0) }
         coordinator.startSearchShortcut()
         if !coordinator.settings.hasSeenPrivacyNotice { showSetupUnlessAnIntentLaunchedTheApp() }
+        // As Apple's sample does at launch [AI19] (docs/research/spotlight-shortcuts-ocr.md); App Shortcuts need no
+        // registration [AI3], so this only refreshes them (AppShortcutsProvider, macOS 13+).
+        ShotkeeperShortcuts.updateAppShortcutParameters()
+        hasFinishedLaunching = true
+        let waiting = afterLaunch
+        afterLaunch = []
+        waiting.forEach { $0() }
     }
 
     /// First launch: setup opens after `LaunchSetupGate.intentGrace`, unless an App Intent started meanwhile. Then
@@ -150,6 +165,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func showSearch() {
         searchPanel.show()
+    }
+
+    /// "Search in Shotkeeper" (wave 3 ticket 04): the panel's ⌥⌘S `show()`, with the text typed in when not nil. An
+    /// intent that launched the app may run before `applicationDidFinishLaunching` has wired the panel (index changes,
+    /// "Process Existing Screenshots…"), so it then waits for the end of launch.
+    private func showSearchFromShortcut(typing text: String?) {
+        guard hasFinishedLaunching else {
+            afterLaunch.append { [weak self] in self?.showSearchFromShortcut(typing: text) }
+            return
+        }
+        searchPanel.show(typing: text, returningFocusTo: frontApps.lastOtherApp)
     }
 
     private func perform(_ row: MenuRowID, reveal: Bool) {
