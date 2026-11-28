@@ -27,4 +27,5 @@ macOS menu-bar app that renames, tags and indexes new screenshots using a model 
 - Never print or commit secrets (`.env*` is gitignored). Cloudflare token lives in Keychain in the app.
 - Every behaviour in core gets a unit test; tests must not need network.
 - No workarounds for a temporary state of `main` or the environment (missing permission, missing tests, flaky runner): report it instead.
+- Git worktrees: several agents share this clone. Never reset, rebase or check out a branch another worktree has checked out (`git worktree list`). Merge or fix on a new local branch, then push it to the PR branch without force-pushing.
 - Reviewers: check changes against `CODING_STANDARDS.md`.

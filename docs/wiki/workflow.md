@@ -682,3 +682,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: PR 43 CI run 46171332297 at `c4f427f` passed, including "Release rehearsal (throwaway identity and EdDSA
   key)": a self-signed identity signs on the GitHub macOS runner, and the appcast signature verifies. Not merged yet;
   waiting on the review fixes.
+- 2026-11-28: PR 42 merged into `t3/wave2` as `756ada9` via merge-if-green at `a38be94`. Ticket 08 (Analyze Again)
+  started with five extra requirements: consent checked at the click, its own route for "Use This Name", one index write
+  for rename, the save path read from the index, and the reanalyze/Stop race. AGENTS.md gained a worktree rule after the
+  branch-reset slip.
