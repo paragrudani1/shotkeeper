@@ -840,3 +840,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   build, de-duplicate the timing code. Story 19 needs only a test at the clean-up integration
   (`FindScreenshotsRequestTests`); `searchSQL`'s `s.status = 'done'` already filters. A fix agent started and merges
   main (with the docs) into `t3/wave3` first. PR 53 (clean-up 03, undo batches) opened; a review started.
+- 2026-11-28: After PR 49 merged, PR 50 conflicted with `t3/cleanup` in `docs/wiki/clean-up.md` (both created it) and
+  the wiki index. I merged the base myself (`077806a`): PR 49's header and Decisions first, then a "Ticket 01"
+  section, and one combined index line. Lint ok.
