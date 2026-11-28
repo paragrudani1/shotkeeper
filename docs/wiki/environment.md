@@ -37,3 +37,9 @@
   `gh auth git-credential` applies to the clone and all its worktrees. `/root/local-dev/shotkeeper-llm/bin/gh-shotkeeper`
   now runs plain `gh` with `GH_REPO`; the old version is backed up at `/tmp/gh-shotkeeper.bak` (mode 600). AGENTS.md
   was updated to match.
+- 2026-11-28 (retro on PR 45, candidates 1 and 4): `scripts/test-linux.sh test` now builds the tests with no limit, then
+  runs `swift test --skip-build` under `timeout` (`SHOTKEEPER_TEST_TIMEOUT`, default 300 s) with `stdbuf -oL` so a
+  killed run keeps its lines. Output is copied to `$SCRATCH/test.log`; on timeout it prints the test that started and
+  never finished and exits 124. Tests read async streams only through `collectOrFail` (TestSupport.swift); lint rule
+  `test-await-loop` forbids `for await`/`makeAsyncIterator(` elsewhere in `Tests/`. Integration branches (`t3/wave2`,
+  `t3/wave3`, `t3/auto-update`) need their new loops moved to `collectOrFail` when they merge main.

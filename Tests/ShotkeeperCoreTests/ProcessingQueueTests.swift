@@ -57,11 +57,9 @@ final class ProcessingQueueTests: XCTestCase {
     private func waitForStatus(_ queue: ProcessingQueue, file: StaticString = #filePath, line: UInt = #line,
                                _ predicate: @escaping @Sendable (QueueStatus) -> Bool) async -> QueueStatus {
         let updates = await queue.statusUpdates()
-        let matched = await awaitOrFail("the queue never published the expected status", file: file, line: line) {
-            for await status in updates where predicate(status) { return Optional(status) }
-            return nil // the queue never finishes a status stream
-        }
-        if let status = matched ?? nil { return status }
+        let seen = await collectOrFail(updates, "the queue never published the expected status", file: file, line: line,
+                                       until: { predicate($0[$0.count - 1]) })
+        if let status = seen?.last, predicate(status) { return status }
         return await queue.status
     }
 
@@ -176,17 +174,14 @@ final class ProcessingQueueTests: XCTestCase {
         let updates = await queue.statusUpdates()
         // Read the stream until the job is over, rather than cancelling the reader after a few yields. Cancelling
         // throws away whatever it has not read yet, so under CPU load it saw [] (2026-11-28).
-        let watcher = Task { () -> [QueueStatus] in
-            var seen: [QueueStatus] = []
-            for await status in updates {
-                seen.append(status)
-                if status == .idle, seen.contains(.offline) { break }
-            }
-            return seen
+        let watcher = Task {
+            await collectOrFail(updates, "no .idle status after .offline") { seen in
+                seen.last == .idle && seen.contains(.offline)
+            } ?? []
         }
         await queue.enqueue(a)
         await awaitOrFail("the queue never became idle") { await queue.waitUntilIdle() }
-        let seen = await awaitOrFail("no .idle status after .offline") { await watcher.value } ?? []
+        let seen = await watcher.value
         XCTAssertEqual(calls.get.count, 3, "offline retries do not count against maxAttempts=1")
         XCTAssertEqual(clock.sleeps, [5, 10], "offline backoff")
         let failed = await queue.failedCount

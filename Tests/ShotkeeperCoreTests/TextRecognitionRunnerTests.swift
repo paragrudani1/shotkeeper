@@ -295,8 +295,7 @@ final class TextRecognitionRunnerTests: XCTestCase {
         XCTAssertEqual(try index.lookup(byPath: noText.path)?.textStatus, .noText)
         XCTAssertNil(try index.lookup(byPath: notAnalysed.path)?.textStatus)
         try index.save(index.lookup(byPath: done.path)!) // a marker change: nothing was published before it
-        var changes = feed.makeAsyncIterator()
-        let first = await changes.next()
+        let first = await collectOrFail(feed, "the marker change", until: { $0.count == 1 })?.first
         XCTAssertEqual(first?.path, done.path)
     }
 
@@ -336,8 +335,7 @@ final class TextRecognitionRunnerTests: XCTestCase {
         let recognizer = StubTextRecognizer([.success([line("text")])])
         let (released, release) = AsyncStream<Void>.makeStream()
         recognizer.whileReading.set {
-            var waiting = released.makeAsyncIterator()
-            _ = await waiting.next()
+            await collectOrFail(released, "the test to release the read") // ends when the test finishes `released`
         }
         let runner = runner(recognizer)
         await runner.start()
@@ -563,8 +561,7 @@ final class TextRecognitionRunnerTests: XCTestCase {
         let recognizer = StubTextRecognizer([.success([line("Loaded at last")]), .success([line("Next")])])
         let (released, release) = AsyncStream<Void>.makeStream()
         recognizer.whileReading.set {
-            var waiting = released.makeAsyncIterator()
-            _ = await waiting.next() // held until the test releases it; then every read goes through
+            await collectOrFail(released, "the test to release the read") // ends when the test finishes `released`
         }
         let runner = runner(recognizer)
         await runner.start()

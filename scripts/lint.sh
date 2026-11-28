@@ -24,6 +24,10 @@
 #   sparkle-import  `import Sparkle` (any form: attributes, access level, `import class Sparkle.X`, after a `;`)
 #                 only in App/Shotkeeper/Coordinator/UpdateChecks.swift, the one file that talks to Sparkle
 #                 (auto-update spec, "Dependency"). Checks Sources, App and Tests, tests included. No allow marker.
+#   test-await-loop  (Tests/ only) `for await`, `for try await` and `makeAsyncIterator(` only in
+#                 Tests/ShotkeeperCoreTests/TestSupport.swift: read a stream with `collectOrFail`, which fails after a
+#                 time limit. A bare loop whose expected element never comes hangs the whole run (PR 45, 2026-11-28).
+#                 A sequence that is sure to finish may say so with `// lint-allow: test-await-loop (<why>)`.
 #
 # Allow markers must be the trailing comment of the line and give a non-empty reason in parentheses:
 #   `// lint-allow: <rule> (<why>)`. A marker inside a string literal or without a reason does not count.
@@ -31,8 +35,9 @@
 # Known blind spots (grep, not a parser): a line that starts with a comment is skipped entirely, so code after a
 # closing `*/` on a `/* ... */ code` line is not checked; method references without a call
 # (`let op = FileManager.default.trashItem`) are not caught; a call split so the name and `(` are on different
-# lines is not caught. deep-sign sees one line at a time: a codesign call continued with `\` onto the next line,
-# or codesign reached through a variable, is not caught; a line that holds both a deep signing call and a `--verify`
+# lines is not caught; test-await-loop does not see `.next()` on an iterator made outside Tests/. deep-sign sees
+# one line at a time: a codesign call continued with `\` onto the next line, or codesign reached through a variable,
+# is not caught; a line that holds both a deep signing call and a `--verify`
 # call (`codesign --deep -s - A && codesign --verify A`) passes; scripts outside scripts/*.sh (subfolders, no `.sh`)
 # are not checked; an `OTHER_CODE_SIGN_FLAGS` value on a later line (a YAML list under the key) is not caught.
 #
@@ -72,6 +77,16 @@ EOF
   cat > "$tmp/App/Shotkeeper/NotSparkle.swift" <<'EOF'
 import SparkleLike
 // import Sparkle is only a comment here
+EOF
+  mkdir -p "$tmp/Tests/ShotkeeperCoreTests"
+  cat > "$tmp/Tests/ShotkeeperCoreTests/TestSupport.swift" <<'EOF'
+func collectOrFail() async { for await element in stream { _ = element } }
+EOF
+  cat > "$tmp/Tests/ShotkeeperCoreTests/FineTests.swift" <<'EOF'
+func wait() async { _ = await collectOrFail(changes, "a change") { $0.count == 1 } }
+// for await change in changes { } is only a comment here
+func finite() async { for await n in numbers { _ = n } } // lint-allow: test-await-loop (finishes after three)
+let forward = 1; for item in await list() { _ = item }
 EOF
   if ! LINT_ROOT="$tmp" "$0" >/dev/null; then
     echo "self-test: a clean tree failed"; LINT_ROOT="$tmp" "$0" || true; exit 1
@@ -143,13 +158,20 @@ OTHER_CODE_SIGN_FLAGS[config=Release] = \$(inherited) $deep
 // OTHER_CODE_SIGN_FLAGS = $deep is only a comment here
 OTHER_CODE_SIGN_FLAGS = ${deep}-not-an-option
 EOF
+  cat > "$tmp/Tests/ShotkeeperCoreTests/HangTests.swift" <<'EOF'
+func hang() async { for await change in changes { _ = change } }
+func hang2() async throws { for try await line in lines { _ = line } }
+func hang3() async { var it = changes.makeAsyncIterator(); _ = await it.next() }
+func hang4() async { for  await _ in changes {} } // lint-allow: test-await-loop
+EOF
   output="$(LINT_ROOT="$tmp" "$0" 2>&1 || true)"
   # core: 7 imports (AppKit, Security, SwiftUI.Color, public AppKit, package SwiftUI, internal CoreGraphics,
   # `; import Security`) + trashItem + analyze = 9; app: removeItem + unlink + recycle + unlinkat + rmdir +
   # 3 qualified remove + spaced removeItem + 4 bad file-op markers + 1 bad analyze marker = 14;
   # deep-sign: 2 in scripts/sign.sh + 1 in the workflow + 1 in App/project.yml + 1 in the xcconfig = 5;
-  # sparkle-import: 4 in App/Shotkeeper/Sparkle.swift + 1 in a test + 1 in the CLI = 6
-  expected=34
+  # sparkle-import: 4 in App/Shotkeeper/Sparkle.swift + 1 in a test + 1 in the CLI = 6;
+  # test-await-loop: for await + for try await + makeAsyncIterator + 1 marker without a reason = 4
+  expected=38
   found="$(printf '%s\n' "$output" | grep -c '^  ' || true)"
   if [ "$found" != "$expected" ]; then
     echo "self-test: expected $expected violations, got $found:"; printf '%s\n' "$output"; exit 1
@@ -233,6 +255,11 @@ sparkle_home='^App/Shotkeeper/Coordinator/UpdateChecks\.swift:'
 sparkle_regex="${import_regex}((struct|class|enum|protocol|typealias|func|var|let)[[:space:]]+)?Sparkle([^A-Za-z0-9_]|\$)"
 hits="$(code_matches "$sparkle_regex" Sources App Tests | grep -vE "$sparkle_home" || true)"
 report sparkle-import "Sparkle is imported only in App/Shotkeeper/Coordinator/UpdateChecks.swift (auto-update spec, Dependency)" "$hits"
+
+# test-await-loop
+hits="$(code_matches '(^|[^A-Za-z0-9_])(for[[:space:]]+(try[[:space:]]+)?await([^A-Za-z0-9_]|$)|makeAsyncIterator[[:space:]]*\()' Tests \
+  | grep -vE '^Tests/ShotkeeperCoreTests/TestSupport\.swift:' | grep -vE "$(allow_marker test-await-loop)" || true)"
+report test-await-loop "tests read async streams only through collectOrFail, which fails after a time limit (TestSupport.swift)" "$hits"
 
 flag_files=()
 [ -f App/project.yml ] && flag_files+=("App/project.yml")
