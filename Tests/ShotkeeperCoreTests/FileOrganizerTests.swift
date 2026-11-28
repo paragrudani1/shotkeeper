@@ -136,4 +136,121 @@ final class FileOrganizerTests: XCTestCase {
             try FileManager.default.removeItem(at: c)
         }
     }
+
+    // MARK: trash(_:)
+
+    /// The fake Trash from the ticket: a no-replace move into a temp "Trash" folder, renaming on a clash
+    /// ("a.png", "a 2.png", …), never replacing. The system Trash is never used in tests.
+    private func fakeTrash(_ calls: Counter? = nil) throws -> (FileOrganizer, URL) {
+        let trashDir = dir.url.appendingPathComponent("Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: trashDir, withIntermediateDirectories: true)
+        let organizer = FileOrganizer(trashPrimitive: { url in
+            calls?.increment()
+            for suffix in 1...99 {
+                let name = FileOrganizer.filename(stem: url.deletingPathExtension().lastPathComponent,
+                                                  ext: url.pathExtension, suffix: suffix)
+                let target = trashDir.appendingPathComponent(name)
+                let result = NoReplaceRename.rename(url.path, target.path)
+                if result == 0 { return target }
+                if result != EEXIST { throw POSIXError(POSIXErrorCode(rawValue: result) ?? .EIO) }
+            }
+            throw POSIXError(.EEXIST)
+        })
+        return (organizer, trashDir)
+    }
+
+    func testTrashMovesTheFileAndReturnsWhereItWent() throws {
+        let (organizer, trashDir) = try fakeTrash()
+        let source = try dir.file("a.png", contents: "one")
+        let result = try organizer.trash(source)
+        XCTAssertEqual(result.path, trashDir.appendingPathComponent("a.png").path)
+        XCTAssertEqual(read(result), "one")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    func testTrashClashRenamesAndNeverReplaces() throws {
+        let (organizer, _) = try fakeTrash()
+        let first = try organizer.trash(try dir.file("a.png", contents: "one"))
+        let second = try organizer.trash(try dir.file("a.png", contents: "two"))
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(second.lastPathComponent, "a 2.png", "the returned URL is the only way to find it")
+        XCTAssertEqual(read(first), "one")
+        XCTAssertEqual(read(second), "two")
+        XCTAssertEqual(try dir.names(in: "Trash"), ["a 2.png", "a.png"])
+    }
+
+    func testTrashErrorsLeaveTheFileInPlace() throws {
+        let cases: [(any Error, TrashFailure)] = [
+            (CocoaError(.fileWriteNoPermission), .permission),
+            (CocoaError(.fileReadNoPermission), .permission),
+            (POSIXError(.EPERM), .permission),
+            (NSError(domain: NSCocoaErrorDomain, code: CocoaError.Code.fileWriteUnknown.rawValue,
+                     userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))]), .permission),
+            (CocoaError(.featureUnsupported), .noTrashOnVolume),
+            (TrashFailure.noTrashOnVolume, .noTrashOnVolume),
+            (NSError(domain: "SomeDomain", code: 7, userInfo: [NSLocalizedDescriptionKey: "/Users/me/a.png failed"]),
+             .other("SomeDomain 7")),
+        ]
+        for (thrown, reason) in cases {
+            let source = try dir.file("a.png", contents: "img")
+            let failing = FileOrganizer(trashPrimitive: { _ in throw thrown })
+            XCTAssertThrowsError(try failing.trash(source), "\(thrown)") {
+                XCTAssertEqual($0 as? FileOrganizerError, .trashFailed(path: source.path, reason: reason))
+            }
+            XCTAssertEqual(read(source), "img", "never deleted, never moved")
+        }
+        XCTAssertEqual(try dir.names(), ["a.png"])
+    }
+
+    func testTrashPassesOrganizerErrorsThrough() throws {
+        let source = try dir.file("a.png", contents: "img")
+        let failing = FileOrganizer(trashPrimitive: { url in throw FileOrganizerError.io(operation: "trash", path: url.path, errno: EIO) })
+        XCTAssertThrowsError(try failing.trash(source)) {
+            XCTAssertEqual($0 as? FileOrganizerError, .io(operation: "trash", path: source.path, errno: EIO))
+        }
+        XCTAssertEqual(read(source), "img")
+    }
+
+    func testTrashSuccessWithoutLocationThrows() throws {
+        let source = try dir.file("a.png", contents: "img")
+        let moved = dir.url.appendingPathComponent("Elsewhere.png")
+        let silent = FileOrganizer(trashPrimitive: { url in
+            XCTAssertEqual(NoReplaceRename.rename(url.path, moved.path), 0)
+            return nil
+        })
+        XCTAssertThrowsError(try silent.trash(source)) {
+            XCTAssertEqual($0 as? FileOrganizerError, .trashedWithoutLocation(source.path))
+        }
+        XCTAssertEqual(read(moved), "img", "the item was moved, not deleted")
+    }
+
+    func testTrashMissingSourceNeverCallsThePrimitive() throws {
+        let calls = Counter()
+        let (organizer, _) = try fakeTrash(calls)
+        let missing = dir.url.appendingPathComponent("gone.png")
+        XCTAssertThrowsError(try organizer.trash(missing)) {
+            XCTAssertEqual($0 as? FileOrganizerError, .sourceMissing(missing.path))
+        }
+        XCTAssertEqual(calls.value, 0)
+    }
+
+    #if !canImport(Darwin)
+    /// Linux only: the default primitive has no Trash to use, so it throws and touches nothing. On macOS the default
+    /// is the real `trashItem` and no test calls it.
+    func testLinuxDefaultHasNoTrash() throws {
+        let source = try dir.file("a.png", contents: "img")
+        XCTAssertThrowsError(try FileOrganizer().trash(source)) {
+            XCTAssertEqual($0 as? FileOrganizerError, .trashFailed(path: source.path, reason: .noTrashOnVolume))
+        }
+        XCTAssertEqual(read(source), "img")
+    }
+    #endif
+}
+
+/// Thread-safe call counter for `@Sendable` fakes.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func increment() { lock.withLock { count += 1 } }
 }
