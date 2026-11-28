@@ -337,7 +337,10 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     destination changed. Analyze again."; `.none` with no card), `cancelConsent()`, `analyzeAgainDropped(rowID:)`,
     `consentCardKey(_:keyCode:fieldHasFocus:) -> ConsentCardKey` (↩ allow, Esc cancel, Tab and a focused button's
     Space pass through, the rest ignored); `escape()` closes the card first (`.cancelledConsent`), and a selection
-    change, `windowHidden()` or a failed search close it as Cancel;
+    change, `windowHidden()` or a failed search close it as Cancel. While the card is open nothing behind it acts:
+    `beginEditing()`, the picker toggles, `useSuggestedName(_:)`, `undoFromStatusLine(_:)` and
+    `fixSettingsFromStatusLine` say no. A typed custom endpoint URL without an identity is `.endpointUnidentified`
+    even though the gate reads `.notConfigured` for it;
     `setAnalyzeAgainJobs(_:) -> String?` (queue states: "Waiting to analyze…", "Analyzing…", held, and the selected
     row's announcement); `finishAnalyzeAgain(rowID:_: AnalyzeAgainResult) -> AnalyzeAgainFeedback` (the outcome's
     line, the turn-over, the announcement); `isAnalyzing(_:)`. Use This Name's own route:

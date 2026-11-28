@@ -58,10 +58,41 @@ final class SearchAnalyzeAgainTests: XCTestCase {
         settings.customEndpointURL = URL(string: "http://gpu-box.lan:8080/v1")
         XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .ready, generation: 0),
                        .available(.customEndpoint(host: "gpu-box.lan")))
-        // An endpoint without an identity can never be allowed: off, not asked.
-        settings.customEndpointURL = URL(string: "ftp://gpu-box.lan/v1")
-        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .needsConsent, generation: 0),
-                       .endpointUnidentified)
+    }
+
+    /// The custom endpoint's URL, through the real gate (review of PR #47). The gate checks the URL before consent, so a
+    /// URL that names no endpoint reads `.notConfigured("Custom endpoint URL is not set")`; Analyze Again then says the
+    /// address is incomplete (design §5.3, "Not available, unidentified endpoint"). No URL at all keeps the gate's
+    /// reason, and a complete one asks first.
+    func testTheCustomEndpointURLThroughTheGate() throws {
+        func availability(_ url: String?) -> (BackendReadiness, AnalyzeAgainAvailability) {
+            var settings = AppSettings()
+            settings.backend = .customEndpoint
+            settings.customEndpointURL = url.flatMap { URL(string: $0) }
+            settings.customModelName = "inkling-2-mini"
+            settings.uploadGrants = []
+            let readiness = BackendGate.readiness(settings: settings, hasClairicToken: false)
+            return (readiness, AnalyzeAgainAvailability(settings: settings, readiness: readiness, generation: 0))
+        }
+        for incomplete in ["gpu-box.lan:8080", "ftp://gpu-box.lan/v1", "/v1/chat"] {
+            let (readiness, result) = availability(incomplete)
+            XCTAssertEqual(readiness, .notConfigured("Custom endpoint URL is not set"), incomplete)
+            XCTAssertEqual(result, .endpointUnidentified, incomplete)
+        }
+        XCTAssertEqual(SearchStatusLine.analyzeAgainUnavailable(availability("gpu-box.lan:8080").1)?.text,
+                       "Analyze Again is off: the custom endpoint's address is incomplete, so it can't be allowed. "
+                       + "Check the URL in Settings › Model.")
+
+        let (missing, off) = availability(nil)
+        XCTAssertEqual(missing, .notConfigured("Custom endpoint URL is not set"))
+        XCTAssertEqual(off, .unavailable(reason: "Custom endpoint URL is not set"))
+        XCTAssertEqual(SearchStatusLine.analyzeAgainUnavailable(off)?.text,
+                       "Analyze Again needs a model: Custom endpoint URL is not set.")
+
+        let (complete, asks) = availability("http://gpu-box.lan:8080/v1")
+        XCTAssertEqual(complete, .needsConsent)
+        guard case .asksFirst(let consent) = asks else { return XCTFail("expected to ask first, got \(asks)") }
+        XCTAssertEqual(consent.destination, .customEndpoint(host: "gpu-box.lan"))
     }
 
     func testTheButtonsTooltipsAndHints() throws {

@@ -86,7 +86,8 @@ final class SearchConsentCardTests: XCTestCase {
         custom.customEndpointURL = URL(string: "http://gpu-box.lan:8080/v1")
         custom.customModelName = "inkling"
         custom.uploadGrants = []
-        var state = loaded(AnalyzeAgainAvailability(settings: custom, readiness: .needsConsent, generation: 0))
+        var state = loaded(AnalyzeAgainAvailability(settings: custom, readiness: BackendGate.readiness(
+            settings: custom, hasClairicToken: false), generation: 0))
         var card = try openCard(&state)
         XCTAssertEqual(card.title, "Screenshots will be sent to http://gpu-box.lan:8080.")
         XCTAssertEqual(card.consent.destination, .customEndpoint(host: "gpu-box.lan"))
@@ -94,7 +95,8 @@ final class SearchConsentCardTests: XCTestCase {
         var openRouter = AppSettings()
         openRouter.backend = .openRouter
         openRouter.uploadGrants = []
-        state = loaded(AnalyzeAgainAvailability(settings: openRouter, readiness: .needsConsent, generation: 0))
+        state = loaded(AnalyzeAgainAvailability(settings: openRouter, readiness: BackendGate.readiness(
+            settings: openRouter, hasClairicToken: false, hasOpenRouterKey: true), generation: 0))
         card = try openCard(&state)
         let model = OpenRouterBackend.effectiveModel(openRouter.openRouterModel)
         XCTAssertEqual(card.title, BackendGate.openRouterConsentPrompt(model: model) + ".")
@@ -114,6 +116,67 @@ final class SearchConsentCardTests: XCTestCase {
         XCTAssertTrue(state.beginEditing())
         _ = try openCard(&state)
         XCTAssertNil(state.nameEditor)
+    }
+
+    // MARK: Nothing behind the card acts (review of PR #47)
+
+    /// With Full Keyboard Access, Space can press a control behind the card. Each one does nothing while the card is
+    /// open, so ↩ meant for it (Save in the editor) can't turn into Allow. The app also disables them (`SearchView`).
+    private func asking() throws -> SearchWindowState {
+        var state = loaded(.asksFirst(AnalyzeAgainConsent(
+            request: try XCTUnwrap(BackendGate.consentRequest(for: clairicNotAllowed)), generation: 0)))
+        _ = try openCard(&state)
+        return state
+    }
+
+    func testEditNameDoesNothingWhileTheCardIsOpen() throws {
+        var state = try asking()
+        XCTAssertFalse(state.beginEditing())
+        XCTAssertNil(state.nameEditor)
+        XCTAssertNotNil(state.consentCard, "still asking")
+
+        XCTAssertTrue(state.cancelConsent())
+        XCTAssertTrue(state.beginEditing(), "works again once the card is gone")
+    }
+
+    func testThePickersDoNotOpenWhileTheCardIsOpen() throws {
+        var state = try asking()
+        state.toggleDatePicker()
+        XCTAssertNil(state.datePicker)
+        XCTAssertFalse(state.toggleSourcePicker(), "nothing opened")
+        XCTAssertNil(state.sourcePicker)
+        XCTAssertNotNil(state.consentCard, "still asking")
+
+        XCTAssertTrue(state.cancelConsent())
+        state.toggleDatePicker()
+        XCTAssertNotNil(state.datePicker, "works again once the card is gone")
+        XCTAssertTrue(state.toggleSourcePicker())
+        XCTAssertNotNil(state.sourcePicker)
+    }
+
+    /// A status line can't show while the card is open on its row, but its buttons are guarded too: Use This Name,
+    /// Undo and Fix Settings… do nothing.
+    func testStatusLineButtonsDoNothingWhileTheCardIsOpen() throws {
+        var state = try asking()
+        let record = UUID()
+        let suggestion = SearchStatusLine(symbol: "sparkles", tone: .brand, lead: "Analyzed again. Kept your name.",
+                                          button: SearchStatusLineButton(title: "Use This Name", isPrimary: true,
+                                                                         action: .useSuggestedName("Acme invoice")))
+        let notSaved = SearchStatusLine(symbol: "exclamationmark.triangle.fill", tone: .warning, lead: "Not saved:",
+                                        button: SearchStatusLineButton(title: "Undo", action: .undo(record)))
+        state.statusLines[2] = suggestion
+        XCTAssertNil(state.useSuggestedName("Acme invoice"))
+        state.statusLines[2] = notSaved
+        XCTAssertNil(state.undoFromStatusLine(record))
+        XCTAssertEqual(state.statusLines[2], notSaved, "the button stays")
+        XCTAssertFalse(state.fixSettingsFromStatusLine)
+        XCTAssertNotNil(state.consentCard, "still asking")
+
+        XCTAssertTrue(state.cancelConsent())
+        XCTAssertTrue(state.fixSettingsFromStatusLine)
+        XCTAssertNotNil(state.undoFromStatusLine(record), "works again once the card is gone")
+        state.statusLines[2] = suggestion
+        XCTAssertNotNil(state.useSuggestedName("Acme invoice"))
     }
 
     // MARK: Allow
@@ -296,6 +359,10 @@ final class SearchConsentCardTests: XCTestCase {
         XCTAssertEqual(key(.space, KeyCode.space), .ignored, "no typed space in the field")
         XCTAssertEqual(key(.space, KeyCode.space, field: false), .passThrough, "presses the focused button")
         XCTAssertEqual(key(nil, KeyCode.a), .ignored, "typing goes nowhere")
+        XCTAssertEqual(key(nil, KeyCode.q), .ignored, "⌘Q and ⌘W are no panel keys: swallowed too")
+        // -1: a panel key without an event (`SearchPanelController.handle`). Never Tab.
+        XCTAssertEqual(key(.open, -1), .allow)
+        XCTAssertEqual(key(nil, -1), .ignored)
         for ignored: SearchKey in [.up, .down, .deleteBackward, .copyImage, .reveal, .quickLook, .chip(.code), .dateFilter,
                                    .sourceFilter, .copyText, .editName, .analyzeAgain] {
             XCTAssertEqual(key(ignored, 0), .ignored, "\(ignored)")

@@ -511,6 +511,29 @@ not created twice.
   screenshot, which Settings' message doesn't. (2) A disabled Analyze Again also explains itself in the status line on
   click or ⇧⌘E, not only in its tooltip (all three "not available" lines above). Small additions: the ✦ VoiceOver hint
   ends ". Asks first" while the destination isn't allowed; the card buttons' tooltips name their keys.
+- 2026-11-28 (PR #47 review): **nothing behind the card acts.** With Full Keyboard Access, Space reached controls
+  behind the card: Tab to ✎, Space opened the editor, and ↩ meant as Save was Allow. Core now ignores them while
+  `consentCard` is set: `beginEditing()` returns false, `toggleDatePicker()` does nothing, `toggleSourcePicker()`
+  returns false, `useSuggestedName(_:)` and `undoFromStatusLine(_:)` return nil, and `fixSettingsFromStatusLine` is
+  false. The app disables everything behind the card except the search field (`SearchView.isAskingConsent`: the
+  clear button, the chip row and pills, the list and the preview), so Tab cycles the field, Cancel and Allow, and the
+  field takes the focus back when the card closes. ✦ keeps its pressed look under the disabled preview
+  (`PanelIconButtonStyle`: `looksPressed` draws enabled).
+- 2026-11-28 (PR #47 review): **an incomplete custom endpoint URL.** `BackendGate.readiness` checks the URL before
+  consent, so a typed URL with no identity ("gpu-box.lan:8080", "ftp://…") reads `.notConfigured("Custom endpoint URL
+  is not set")`, never `.needsConsent`; the gate is right to say so first (nothing can be processed either). So
+  `AnalyzeAgainAvailability` maps "not ready, custom endpoint selected, a URL entered, no identity" to
+  `.endpointUnidentified`, and design §5.3's "Analyze Again is off: the custom endpoint's address is incomplete…"
+  line now shows for it. No URL at all keeps "Analyze Again needs a model: Custom endpoint URL is not set." Tests
+  build these from real settings through `BackendGate.readiness` (`testTheCustomEndpointURLThroughTheGate`, app
+  `testAnIncompleteEndpointURLIsOffAndExplainsItself`).
+- 2026-11-28 (PR #47 review): **keys while an input method composes.** `SearchPanel` skips its key handlers while
+  the field has marked text; with the card open it no longer does (`takesKeysWhileComposing`), so ↩ is Allow, Esc is
+  Cancel and typing goes nowhere even if a composition was open when ✦ was clicked.
+- 2026-11-28 (PR #47 review): **app tests run the real Allow path.** `SearchConsentAppTests` call
+  `FileActions.analyzeAgain` (processor and queue checks, readiness, the request, `analyzeAgainEnqueued`, the tracker,
+  `analyzeAgainJobsChanged`) through a `RecordingHost` that forwards everything to the coordinator except the queue,
+  whose handler records the job and its request instead of analyzing (no network).
 
 ### Ticket 07 real-Mac checks (open for ticket 10)
 - ⌘E is not taken by the field ("Use Selection for Find") or the SwiftUI default menus; ⌘E and ⇧⌘E on QWERTY, Dvorak
@@ -552,8 +575,14 @@ not created twice.
   or after Allow.
 - ↩ and Esc reach the card with the search field focused; typing, ⌘V and ⌘Z change nothing; a click outside it
   cancels without selecting the row clicked.
-- Full Keyboard Access: Tab from the search field reaches Cancel, then Allow (if it stops on controls behind the card
-  first, record it), and Space presses the focused button.
+- Full Keyboard Access: Tab from the search field reaches Cancel, then Allow, then the field again, never a control
+  behind the card (they are disabled while it is open; PR #47 review), and Space presses the focused button. The
+  field has the focus again after the card closes.
+- ⌘Q and ⌘W are swallowed while the card is open (the app doesn't quit, the panel doesn't close); so is every other ⌘
+  key. (added 2026-11-28, PR #47 review)
+- With a Japanese or Chinese input method composing in the field, click ✦: ↩ is Allow and Esc is Cancel, and the
+  composition doesn't reach the query. (added 2026-11-28, PR #47 review)
+- The controls behind the card look as before apart from ✎ (dimmed, under the dimmed preview); ✦ still looks pressed.
 - Allow, then a live analysis on a fresh Cloudflare grant; Settings › Model then shows Cloudflare allowed.
 - Switching the backend in Settings while the card is open, then Allow: "The destination changed. Analyze again." and
   no grant. Switching while a job waits gives the same line.
@@ -661,3 +690,7 @@ not created twice.
   The app code, `SearchConsentAppTests` and the four new snapshots (`search-consent`,
   `search-consent-custom-endpoint`, `search-analyze-dropped`, `search-analyze-unavailable`) compile only in CI
   (`macos-app`, pending).
+- 2026-11-28 (PR #47 review fixes): `SCRATCH=.build/linux-w2-09-fix scripts/test-linux.sh` green, 809 tests;
+  `scripts/lint.sh` ok, no new `lint-allow`. Mutation check, restored afterwards: dropping the `consentCard` guard
+  from `beginEditing()` fails `testEditNameDoesNothingWhileTheCardIsOpen` (2 assertions). The app changes compile
+  only in CI (`macos-app`).
