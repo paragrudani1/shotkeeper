@@ -4,7 +4,8 @@ import ShotkeeperCore
 // The Find Screenshots action's two list parameters (docs/design/shortcuts-actions.md §4, "Option labels").
 // AppEnum and its display representations: docs/research/spotlight-shortcuts-ocr.md [AI1] [AI13]
 // (https://developer.apple.com/documentation/appintents/appenum). Values in intent metadata are read at build time,
-// so every title and label here is a constant [W25a].
+// so every title and label here is a constant [W25a]. `scripts/check-app-intents.sh` pins both type names and their
+// case identifiers in the built metadata (CI and the release build).
 
 /// Type: "Any" plus the search window's six type chips, in chip order. No "Other" (it has no chip).
 enum ScreenshotTypeOption: String, AppEnum, CaseIterable {

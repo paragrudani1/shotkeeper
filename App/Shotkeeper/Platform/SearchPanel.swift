@@ -248,10 +248,12 @@ final class SearchPanelController {
     }
 
     /// "Search in Shotkeeper" (wave 3 ticket 04): the text, when given, goes into the field through the model's
-    /// `setText` (`SearchWindowState.setText`); then the panel opens through the same `show()` as ⌥⌘S. nil leaves the
-    /// field and filters as they are. The caller has already applied `ShortcutSearchText.fieldText(from:)`.
+    /// `searchFromShortcut`, which first cancels an open consent card (nothing is sent; the query can't change under
+    /// its question, wave 2 design §9) and drops an open name edit; then the panel opens through the same `show()` as
+    /// ⌥⌘S. nil leaves the field, the filters and any card as they are. The caller has already applied
+    /// `ShortcutSearchText.fieldText(from:)`.
     func show(typing text: String?, returningFocusTo fallback: NSRunningApplication?) {
-        if let text { model.setText(text) }
+        model.searchFromShortcut(text)
         show(returningFocusTo: fallback)
     }
 

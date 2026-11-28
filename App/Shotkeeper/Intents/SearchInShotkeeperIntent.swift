@@ -9,8 +9,8 @@ import ShotkeeperCore
 /// same `show()` ⌥⌘S uses (`SearchPanelController.show(typing:returningFocusTo:)`).
 ///
 /// Nothing is read from or written to files, nothing is uploaded, and the log never holds the text. Discovery reads the
-/// bundle's build-time `Metadata.appintents` [AI1] [W23] [W25a], which CI checks names this type, its parameter and its
-/// App Shortcut (`.github/workflows/ci.yml`, "Check App Intents metadata").
+/// bundle's build-time `Metadata.appintents` [AI1] [W23] [W25a], which CI and the release build check names this type,
+/// its parameter and its App Shortcut (`scripts/check-app-intents.sh`).
 struct SearchInShotkeeperIntent: AppIntent {
     // Persisted in users' shortcuts. Never rename (docs/design/shortcuts-actions.md §6): the type name.
 
@@ -48,11 +48,8 @@ struct SearchInShotkeeperIntent: AppIntent {
         let access = self.access
         // First launch: an intent start keeps setup closed (LaunchSetupGate, ticket 03); "Finish Setup…" or opening the
         // app again shows it.
-        access.launchGate.intentStarted()
-        let started = ContinuousClock.now
-        let sinceLaunch = Self.milliseconds(access.registeredAt.duration(to: started))
-        let sinceFinished = access.launchGate.launchFinishedInstant
-            .map { "\(Self.milliseconds($0.duration(to: started))) ms" } ?? "before"
+        let timing = access.intentStarted()
+        let sinceLaunch = timing.sinceLaunch, sinceFinished = timing.sinceLaunchFinished
         access.openSearch(ShortcutSearchText.fieldText(from: text))
         // Timings only: never the text, nor whether there was any (spec, Privacy).
         Self.log.info("Search in Shotkeeper started \(sinceLaunch) ms after launch, \(sinceFinished, privacy: .public) after launch finished")
@@ -60,8 +57,4 @@ struct SearchInShotkeeperIntent: AppIntent {
     }
 
     private static let log = Logger(subsystem: "dev.shotkeeper.Shotkeeper", category: "shortcuts")
-
-    private static func milliseconds(_ duration: Duration) -> Int {
-        Int(duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000)
-    }
 }

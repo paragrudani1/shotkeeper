@@ -129,6 +129,10 @@ jobs:
             "$APP/Contents/Frameworks/Sparkle.framework/Resources/Info.plist")"
           /bin/bash scripts/check-app-plist.sh --require-public-key --version "$VERSION" --build "$BUILD_NUMBER" "$APP"
 
+      # The same check as CI's macos-app, on the build this release ships (wave 3 final review): no secrets, no network.
+      - name: Check App Intents metadata
+        run: /bin/bash scripts/check-app-intents.sh "$DERIVED_DATA/Build/Products/Release/Shotkeeper.app"
+
       # ditto keeps the framework symlinks, which upload-artifact alone drops. No Sparkle tools: publish fetches and
       # checks its own copy (header).
       - name: Package the build artifact

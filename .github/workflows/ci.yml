@@ -95,6 +95,10 @@ jobs:
       - name: Info.plist check self-test (bash 3.2, real plutil)
         run: /bin/bash scripts/check-app-plist.sh --self-test
 
+      # Fake bundles (wave 3 final review). Here, not in linux-core: the swift container has no python3.
+      - name: App Intents metadata check self-test (bash 3.2)
+        run: /bin/bash scripts/check-app-intents.sh --self-test
+
       - name: Release script self-tests (bash 3.2, fakes)
         run: |
           /bin/bash scripts/import-signing-cert.sh --self-test
@@ -135,83 +139,10 @@ jobs:
             -destination 'platform=macOS' -derivedDataPath "$DERIVED_DATA" \
             CODE_SIGNING_ALLOWED=NO
 
+      # Shortcuts finds the actions only through the build-time Metadata.appintents; saved shortcuts store the intent,
+      # parameter and AppEnum identifiers it pins. The release build job runs the same script.
       - name: Check App Intents metadata
-        run: |
-          set -euo pipefail
-          # Wave 3 ticket 03: Shortcuts finds the actions only through the build-time Metadata.appintents in the bundle
-          # (docs/research/spotlight-shortcuts-ocr.md [AI1] [W23] [W25a]); this fails if the intents drop out of it.
-          # File pinned from the probe's CI run 46149736973 (2026-11-28): Metadata.appintents held extract.actionsdata
-          # (JSON, intent type names as the keys of "actions") and version.json.
-          # Parameter names are frozen (saved shortcuts store them): read as actions.<intent>.parameters[].name, which
-          # run 46160170106 (2026-11-28) printed as ['text', 'contentType', 'date', 'source', 'limit'].
-          # Ticket 04: SearchInShotkeeperIntent (parameter text, "openAppWhenRun": true) and its App Shortcut. The probe's
-          # extract.actionsdata (run 46149736973) listed its App Shortcut in "autoShortcuts": one entry per App Shortcut
-          # with "actionIdentifier", "phraseTemplates"[].key (\(.applicationName) written as ${applicationName}),
-          # "shortTitle".key and "systemImageName"; its "OpenProbePanel" action had "openAppWhenRun": true.
-          EXPECTED_INTENTS="FindScreenshotsIntent SearchInShotkeeperIntent"
-          EXPECTED_PARAMETERS="FindScreenshotsIntent=text,contentType,date,source,limit SearchInShotkeeperIntent=text"
-          APP="$DERIVED_DATA/Build/Products/Release/Shotkeeper.app"
-          META="$APP/Contents/Resources/Metadata.appintents"
-          if [ ! -d "$META" ]; then
-            echo "::error::Shotkeeper.app has no Contents/Resources/Metadata.appintents"
-            find "$APP" -iname '*appintents*' -print
-            exit 1
-          fi
-          (cd "$META" && find . -type f -print0 | xargs -0 ls -l)
-          if [ ! -f "$META/extract.actionsdata" ]; then
-            echo "::error::Metadata.appintents has no extract.actionsdata"
-            exit 1
-          fi
-          python3 -I - "$META/extract.actionsdata" "$EXPECTED_PARAMETERS" $EXPECTED_INTENTS <<'PY'
-          import json, sys
-          path, frozen, expected = sys.argv[1], sys.argv[2], sys.argv[3:]
-          data = json.load(open(path))
-          actions = data.get("actions") or {}
-          params = {}
-          for name in sorted(actions):
-              action = actions[name] if isinstance(actions[name], dict) else {}
-              params[name] = [p.get("name") for p in action.get("parameters") or [] if isinstance(p, dict)]
-              print(f"action {name}: parameters {params[name]}, openAppWhenRun {action.get('openAppWhenRun')}")
-          missing = [name for name in expected if name not in actions]
-          if missing:
-              print(f"::error::extract.actionsdata does not name {', '.join(missing)}")
-              sys.exit(1)
-          failed = False
-          for entry in frozen.split():
-              name, _, names = entry.partition("=")
-              want = names.split(",")
-              if params.get(name) != want:
-                  print(f"::error::{name} parameters are {params.get(name)}, expected {want} (frozen names)")
-                  failed = True
-          # Search in Shotkeeper brings the panel forward; Find Screenshots runs in the background.
-          for name, want in (("SearchInShotkeeperIntent", True), ("FindScreenshotsIntent", False)):
-              if actions[name].get("openAppWhenRun") is not want:
-                  print(f"::error::{name} openAppWhenRun is {actions[name].get('openAppWhenRun')}, expected {want}")
-                  failed = True
-          # The App Shortcut (docs/design/shortcuts-actions.md §5): exactly one, for SearchInShotkeeperIntent.
-          shortcuts = [s for s in data.get("autoShortcuts") or [] if isinstance(s, dict)]
-          print(f"App Shortcut provider: {data.get('autoShortcutProviderMangledName')}")
-          def key(value):
-              return value.get("key") if isinstance(value, dict) else value
-          for s in shortcuts:
-              phrases = [key(p) for p in s.get("phraseTemplates") or []]
-              print(f"App Shortcut {s.get('actionIdentifier')}: {phrases}, {key(s.get('shortTitle'))!r}, {s.get('systemImageName')!r}")
-          want = {
-              "actionIdentifier": "SearchInShotkeeperIntent",
-              # Sorted: the probe had one phrase, so the order the metadata keeps is not pinned.
-              "phrases": sorted(["Search screenshots in ${applicationName}", "Open ${applicationName} search"]),
-              "shortTitle": "Search Screenshots",
-              "systemImageName": "magnifyingglass",
-          }
-          got = [{"actionIdentifier": s.get("actionIdentifier"),
-                  "phrases": sorted(str(key(p)) for p in s.get("phraseTemplates") or []),
-                  "shortTitle": key(s.get("shortTitle")),
-                  "systemImageName": s.get("systemImageName")} for s in shortcuts]
-          if got != [want]:
-              print(f"::error::autoShortcuts is {got}, expected [{want}]")
-              failed = True
-          sys.exit(1 if failed else 0)
-          PY
+        run: /bin/bash scripts/check-app-intents.sh "$DERIVED_DATA/Build/Products/Release/Shotkeeper.app"
 
       - name: xcodebuild test (Debug)
         env:

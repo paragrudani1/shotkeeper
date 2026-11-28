@@ -118,6 +118,26 @@ final class SearchNameEditorTests: XCTestCase {
         }
     }
 
+    /// "Search in Shotkeeper" with text while the name editor is open drops the edit unsaved (wave 2 decision 14:
+    /// a search leaves the editor), even when the text is already in the field. With no text the editor stays.
+    func testASearchFromAShortcutDropsTheEdit() {
+        var state = loaded(text: "alpha")
+        XCTAssertTrue(state.beginEditing())
+        state.setEditingText("Half typed")
+        XCTAssertFalse(state.searchFromShortcut(nil))
+        XCTAssertEqual(state.nameEditor?.text, "Half typed", "no text: the panel opens as it was left")
+
+        XCTAssertTrue(state.searchFromShortcut("bravo"))
+        XCTAssertNil(state.nameEditor)
+        XCTAssertEqual(state.text, "bravo")
+
+        state.apply(result(rows(["Bravo"])), for: state.query)
+        state.select(0)
+        XCTAssertTrue(state.beginEditing())
+        XCTAssertFalse(state.searchFromShortcut("bravo"), "the same text runs no new search")
+        XCTAssertNil(state.nameEditor, "but the edit is still dropped")
+    }
+
     /// A refresh (the change feed) keeps the editor while its row is still selected, wherever it moved; a refresh
     /// that drops the row cancels it.
     func testARefreshKeepsTheEditorWhileItsRowIsStillThere() {

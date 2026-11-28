@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 /// It reads the index only: nothing is uploaded, no file is moved, renamed or written. It runs in the background:
 /// without `openAppWhenRun`/`supportedModes` the system "typically" runs an intent in the background [AI15]
 /// (docs/research/spotlight-shortcuts-ocr.md). Discovery reads the app bundle's build-time `Metadata.appintents`
-/// [AI1] [W23] [W25a], which CI checks names this type (`.github/workflows/ci.yml`, "Check App Intents metadata").
+/// [AI1] [W23] [W25a], which CI and the release build check names this type (`scripts/check-app-intents.sh`).
 struct FindScreenshotsIntent: AppIntent {
     // Persisted in users' shortcuts. Never rename (docs/design/shortcuts-actions.md §6): the type name.
 
@@ -76,12 +76,9 @@ struct FindScreenshotsIntent: AppIntent {
     // (https://developer.apple.com/documentation/appintents/returnsvalue).
     func perform() async throws -> some IntentResult & ReturnsValue<[IntentFile]> {
         let access = self.access
-        access.launchGate.intentStarted()
-        let started = ContinuousClock.now
-        let sinceLaunch = Self.milliseconds(access.registeredAt.duration(to: started))
-        // From applicationDidFinishLaunching; "before" when the intent started first (the real-Mac check, ticket 03).
-        let sinceFinished = access.launchGate.launchFinishedInstant
-            .map { "\(Self.milliseconds($0.duration(to: started))) ms" } ?? "before"
+        // From registration and from applicationDidFinishLaunching (the real-Mac check, ticket 03).
+        let timing = access.intentStarted()
+        let sinceLaunch = timing.sinceLaunch, sinceFinished = timing.sinceLaunchFinished
         let request = FindScreenshotsRequest(text: text ?? "", contentType: contentType.contentType,
                                              date: date.dateFilter, source: source ?? "", limit: limit)
         let urls: [URL]
@@ -91,7 +88,7 @@ struct FindScreenshotsIntent: AppIntent {
                                      now: Date(), calendar: .current)
         } catch {
             // Counts and timings only: never the query, titles, paths or the message (spec, Privacy).
-            let elapsed = Self.milliseconds(started.duration(to: .now))
+            let elapsed = timing.elapsed()
             Self.log.error("Find Screenshots failed after \(elapsed) ms, started \(sinceLaunch) ms after launch, \(sinceFinished, privacy: .public) after launch finished")
             throw FindScreenshotsError(message: error.message)
         }
@@ -107,16 +104,12 @@ struct FindScreenshotsIntent: AppIntent {
             file.removedOnCompletion = false
             return file
         }
-        let count = files.count, asked = request.limit, elapsed = Self.milliseconds(started.duration(to: .now))
+        let count = files.count, asked = request.limit, elapsed = timing.elapsed()
         Self.log.info("Find Screenshots returned \(count) of limit \(asked) in \(elapsed) ms, started \(sinceLaunch) ms after launch, \(sinceFinished, privacy: .public) after launch finished")
         return .result(value: files)
     }
 
     private static let log = Logger(subsystem: "dev.shotkeeper.Shotkeeper", category: "shortcuts")
-
-    private static func milliseconds(_ duration: Duration) -> Int {
-        Int(duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000)
-    }
 }
 
 /// Shown in Shortcuts' alert when the shortcut stops: `FindScreenshotsFailure`'s approved copy. Errors that conform to
