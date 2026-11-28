@@ -920,3 +920,12 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   (Move to Trash, the critical path) started from `0d5adf5`. Its brief carries every owed item: the `.trash` undo via
   `renameNoReplace`, no `restored_by_undo` on trash records, symlinks, logging the real "no Trash" error code, no menu
   Undo during a run, PR 53's wiki lines, and real-Mac check 4 (SMB) as a ship gate. Ticket 06 waits for PR 55.
+- 2026-11-29: After PRs 53 and 54, PR 55 conflicted in the clean-up wiki and the index. I merged the base myself
+  (`d73587e`), keeping both sides.
+- 2026-11-29: The artifact-flake agent opened PR 57 (into main, head `80129b4`). Root cause: GitHub's artifact list
+  call sometimes comes back empty just after upload. That's upstream actions/download-artifact#505, open with no fix,
+  and it hits v4–v8 by name and by ID, within a job and between jobs. 5 of 39 download steps failed on 2026-11-28. No
+  documented wait window exists, so retrying is out (AGENTS.md). Fix: drop the download-back step and verify the exact
+  zip before upload, since GitHub's own digest covers the download. `release.yml` is still exposed between jobs; a
+  comment says to re-run all jobs, which is safe because the failure lands before signing. Evidence it's fixed: 39 clean
+  macos-app runs.
