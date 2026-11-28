@@ -82,8 +82,11 @@ public enum MenuText {
     ///     (`BackendGate.statusReason`); wins over the queue status, which is idle then.
     ///   - skippingForConsent: watching, but the selected backend's destination is not allowed, so new screenshots
     ///     are skipped (`SkipReason.awaitingConsent`).
+    ///   - readingTextLeft: rows left in a "Read Text in Existing Screenshots…" run (`ReadExistingTextProgress.left`),
+    ///     nil when none runs. Shown instead of "Idle" only: processing, Pause, offline and problems keep their line.
     public static func status(queue: QueueStatus, watchedFolderName: String?, indexedCount: Int?, failure: String? = nil,
                               notWatchingReason: String? = nil, skippingForConsent: Bool = false,
+                              readingTextLeft: Int? = nil,
                               now: Date, time: TimeLabel = TimeLabel()) -> MenuStatusSummary {
         let headline = watchedFolderName.map { "Watching \($0)" } ?? "Watching for screenshots"
         if let failure { return MenuStatusSummary(dot: .red, headline: "Not working", detail: failure) }
@@ -95,6 +98,9 @@ public enum MenuText {
         }
         switch queue {
         case .idle:
+            if let readingTextLeft {
+                return MenuStatusSummary(dot: .green, headline: headline, detail: readingText(left: readingTextLeft))
+            }
             let detail = indexedCount.map { "Idle · \(screenshots($0)) in the index" } ?? "Idle"
             return MenuStatusSummary(dot: .green, headline: headline, detail: detail)
         case .processing(_, let remaining):
@@ -124,6 +130,48 @@ public enum MenuText {
     public static func undoItem(for record: UndoRecord?) -> String {
         guard let record else { return "Undo" }
         return "Undo: \(URL(fileURLWithPath: record.to).deletingPathExtension().lastPathComponent)"
+    }
+
+    // MARK: Read Text in Existing Screenshots (design §5)
+
+    public static let readExistingTextItem = "Read Text in Existing Screenshots…"
+    public static let stopReadingTextItem = "Stop Reading Text"
+
+    /// The alert before a run. "Read Text" is the default button.
+    public struct Confirm: Equatable, Sendable {
+        public var title: String
+        public var message: String
+        public var confirmButton: String
+        public var cancelButton: String
+    }
+
+    /// "Read the text in 180 screenshots?"
+    public static func readExistingTextConfirm(count: Int) -> Confirm {
+        Confirm(title: "Read the text in \(screenshots(count))?",
+                message: "Shotkeeper reads them on this Mac, newest first. The text never leaves your Mac. "
+                    + "You can stop at any time from the menu.",
+                confirmButton: "Read Text", cancelButton: "Cancel")
+    }
+
+    /// The status line while a run goes on: "Reading text: 142 left".
+    public static func readingText(left: Int) -> String {
+        "Reading text: \(left) left"
+    }
+
+    /// The menu's last message when a run ends; nil while it runs. Design §5 gives the first three; "The text in 2
+    /// screenshots could not be read." (nothing read, some failed) and the singular forms are added here.
+    public static func readExistingTextResult(_ progress: ReadExistingTextProgress) -> String? {
+        switch progress.phase {
+        case .reading:
+            return nil
+        case .finished where progress.read == 0 && progress.failed > 0:
+            return "The text in \(screenshots(progress.failed)) could not be read."
+        case .finished:
+            let read = "Read the text in \(screenshots(progress.read))"
+            return progress.failed == 0 ? read : "\(read). \(progress.failed) could not be read."
+        case .stopped:
+            return "Stopped reading text. \(screenshots(progress.read)) \(progress.read == 1 ? "was" : "were") read."
+        }
     }
 
     /// "1 screenshot", "214 screenshots".

@@ -106,12 +106,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .pause: coordinator.pause(minutes: 10)
         case .resume: coordinator.resume()
         case .processExisting: Task { _ = await coordinator.capture.processExistingScreenshots() }
+        case .readExistingText: confirmReadExistingText()
+        case .stopReadingText: Task { await coordinator.existingText.stop() }
         case .search: showSearch()
         case .about:
             NSApp.activate()
             NSApp.orderFrontStandardAboutPanel(nil)
         case .quit: NSApplication.shared.terminate(nil)
         }
+    }
+
+    /// "Read Text in Existing Screenshots…": asks first with the count (design §5), then queues them. Nothing is
+    /// uploaded and no consent applies: Vision reads them on this Mac (`ExistingTextReading`).
+    private func confirmReadExistingText() {
+        let count = coordinator.existingText.refreshCount()
+        guard count > 0 else { return }
+        let copy = MenuText.readExistingTextConfirm(count: count)
+        let alert = NSAlert()
+        alert.messageText = copy.title
+        alert.informativeText = copy.message
+        alert.addButton(withTitle: copy.confirmButton) // the first button is the default (↩)
+        alert.addButton(withTitle: copy.cancelButton) // AppKit gives a "Cancel" button Esc
+        // An LSUIElement app is not active after a click in its menu: bring the alert to the front (real-Mac check).
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task { await coordinator.existingText.start() }
     }
 
     /// - Parameter tab: switch to this tab, also when the window is already open.

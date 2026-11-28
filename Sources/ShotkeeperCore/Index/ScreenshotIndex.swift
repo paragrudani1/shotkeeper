@@ -53,6 +53,8 @@ public struct IndexedScreenshot: Equatable, Sendable {
     /// rows to re-read.
     public var textRecognizedBy: String?
     /// Short reason for `textStatus == .failed` (e.g. "file missing"). Never contains recognized text.
+    /// While the row is `pending` from "Read Text in Existing Screenshots…", it holds the state to go back to on Stop
+    /// instead (`isQueuedByReadExisting`, `ScreenshotIndex.queueExistingForText()`).
     public var textError: String?
 
     public init(id: Int64 = 0, path: String, originalFilename: String, contentHash: String, capturedAt: Date? = nil,
@@ -86,6 +88,14 @@ public struct IndexedScreenshot: Equatable, Sendable {
         self.textStatus = textStatus
         self.textRecognizedBy = textRecognizedBy
         self.textError = textError
+    }
+
+    /// `pending` because "Read Text in Existing Screenshots…" queued it, and not read yet: Stop puts it back.
+    /// False for a row queued by a new screenshot's analysis.
+    public var isQueuedByReadExisting: Bool {
+        guard textStatus == .pending, let textError else { return false }
+        return textError == ScreenshotIndex.queuedNeverRequested
+            || textError.hasPrefix(ScreenshotIndex.queuedAfterFailurePrefix)
     }
 
     /// Copies the analysis fields in.
@@ -281,6 +291,10 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
+    public func lookup(id: Int64) throws -> IndexedScreenshot? {
+        try select("WHERE id = ? LIMIT 1", [.int(id)]).first
+    }
+
     public func lookup(byPath path: String) throws -> IndexedScreenshot? {
         try select("WHERE path = ? LIMIT 1", [.text(path)]).first
     }
@@ -353,6 +367,86 @@ public final class ScreenshotIndex: @unchecked Sendable {
         try select("WHERE text_status = ? ORDER BY COALESCE(captured_at, processed_at) DESC, id DESC LIMIT 1",
                    [.text(TextStatus.pending.rawValue)]).first
     }
+
+    // MARK: Read Text in Existing Screenshots (wave 1 ticket 08)
+
+    /// The rows "Read Text in Existing Screenshots…" would read (spec "Existing rows on request"): analysed (`done`)
+    /// rows whose text was never requested (`textStatus` nil) or could not be read (`.failed`).
+    public func existingTextToReadCount() throws -> Int {
+        try lock.withLock {
+            var count = 0
+            try db.query("SELECT COUNT(*) FROM screenshots WHERE \(Self.existingTextToReadCondition)", []) {
+                count = Int($0.int64(0))
+            }
+            return count
+        }
+    }
+
+    /// Marks the rows `existingTextToReadCount()` counts `pending`, so the text runner reads them (newest first, like
+    /// every `pending` row). Returns their ids; publishes `.updated` for each (that wakes the runner).
+    ///
+    /// The state to go back to on Stop is kept in the row, so it survives a quit: while such a row is `pending`, its
+    /// `text_error` is `queuedNeverRequested`, or `queuedAfterFailurePrefix` followed by the old reason
+    /// (`IndexedScreenshot.isQueuedByReadExisting`). `text_recognized_by` is left as it was. No new column, so no
+    /// migration (ticket 01 owns wave 1's only one). The runner's conditional write replaces `text_error` when the row
+    /// is read; the processor's fresh entry for a re-analysed file clears it, so that row stays `pending` on Stop.
+    @discardableResult
+    public func queueExistingForText() throws -> [Int64] {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            try db.query("""
+                UPDATE screenshots SET text_status = 'pending',
+                    text_error = CASE WHEN text_status IS NULL THEN ? ELSE ? || COALESCE(text_error, '') END
+                WHERE \(Self.existingTextToReadCondition) RETURNING id, path
+                """, [.text(Self.queuedNeverRequested), .text(Self.queuedAfterFailurePrefix)]) {
+                changes.append(IndexChange(.updated, id: $0.int64(0), path: $0.text(1) ?? ""))
+            }
+            publish(changes)
+            return changes.map(\.id)
+        }
+    }
+
+    /// Stop: rows still `pending` from `queueExistingForText()` go back to never requested (nil) or `.failed` with
+    /// their old reason. Rows already read, and rows queued by new screenshots, are not touched. Returns their ids;
+    /// publishes `.updated` for each. A read in progress for one of them is then refused by the conditional write.
+    @discardableResult
+    public func unqueueExistingText() throws -> [Int64] {
+        let never = SQLiteValue.text(Self.queuedNeverRequested)
+        let prefix = Self.queuedAfterFailurePrefix
+        return try lock.withLock {
+            var changes: [IndexChange] = []
+            try db.query("""
+                UPDATE screenshots SET
+                    text_status = CASE WHEN text_error = ? THEN NULL ELSE 'failed' END,
+                    text_error = CASE WHEN text_error = ? THEN NULL ELSE NULLIF(substr(text_error, ?), '') END
+                WHERE text_status = 'pending' AND (text_error = ? OR substr(text_error, 1, ?) = ?) RETURNING id, path
+                """, [never, never, .int(Int64(prefix.count + 1)), never, .int(Int64(prefix.count)), .text(prefix)]) {
+                changes.append(IndexChange(.updated, id: $0.int64(0), path: $0.text(1) ?? ""))
+            }
+            publish(changes)
+            return changes.map(\.id)
+        }
+    }
+
+    /// Ids of the rows still `pending` from `queueExistingForText()` (a run to continue after a relaunch).
+    public func queuedExistingTextIDs() throws -> [Int64] {
+        try lock.withLock {
+            var ids: [Int64] = []
+            try db.query("""
+                SELECT id FROM screenshots WHERE text_status = 'pending' AND (text_error = ? OR substr(text_error, 1, ?) = ?)
+                """, [.text(Self.queuedNeverRequested), .int(Int64(Self.queuedAfterFailurePrefix.count)),
+                      .text(Self.queuedAfterFailurePrefix)]) { ids.append($0.int64(0)) }
+            return ids
+        }
+    }
+
+    /// `text_error` of a row queued by `queueExistingForText()` whose text was never requested. ASCII, so SQLite's
+    /// `substr` and Swift's `count` agree on its length. Never recognized text.
+    static let queuedNeverRequested = "read existing; was not requested"
+    /// Prefix of `text_error` of a row queued by `queueExistingForText()` after a failed read; the old reason follows.
+    static let queuedAfterFailurePrefix = "read existing; was failed: "
+
+    private static let existingTextToReadCondition = "status = 'done' AND (text_status IS NULL OR text_status = 'failed')"
 
     /// E.g. pending/failed rows to re-enqueue at launch.
     public func entries(withStatus status: ProcessingStatus, limit: Int = 500) throws -> [IndexedScreenshot] {

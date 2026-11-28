@@ -392,3 +392,84 @@ Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration bran
   copied", "No text found in this screenshot." and "The text could not be read.".
 - Quick Look (Space): does macOS Live Text let the user select part of the text? Record the result here (spec
   "Which key copies the text"; design §9).
+
+## Ticket 08: Read Text in Existing Screenshots (2026-11-28, branch `t3/w1-08-read-existing`)
+
+### What was built
+- Core `ReadExistingText` (actor, `Sources/ShotkeeperCore/Text/ReadExistingText.swift`): `start()` queues the rows and
+  returns how many, `stop()` puts the unread ones back, `resume()` continues a run at launch, and `progress`/`updates`
+  give `ReadExistingTextProgress` (`phase` reading/finished/stopped, `left`, `read`, `failed`) to the menu. Index:
+  `existingTextToReadCount()`, `queueExistingForText()`, `unqueueExistingText()`, `queuedExistingTextIDs()`,
+  `lookup(id:)`, `IndexedScreenshot.isQueuedByReadExisting`. `MenuText`: the item titles, the confirm alert, "Reading
+  text: N left" (`status(…readingTextLeft:)`) and the last messages. Tests: `ReadExistingTextTests` (seam 3, stub
+  recognizer over a real index), `ReadExistingTextMenuTests`.
+- App: `ExistingTextReading` (`coordinator.existingText`, its own coordinator part), the rows `.readExistingText` /
+  `.stopReadingText` under "Process Existing Screenshots…", the `NSAlert` in `AppDelegate.confirmReadExistingText()`,
+  and snapshots `menu-reading-text` and `menu-read-text-done`. Tests: `ReadExistingTextAppTests`,
+  `MenuTests.testReadTextRows`.
+
+### Decisions and departures
+- 2026-11-28: **no migration: a queued row keeps the state to go back to in `text_error`.** Stop has to put rows
+  back as they were, after a relaunch too, and tell them apart from rows that new screenshots queued. A new column
+  would need migration 4, which wave 2 already holds (`title_source`), and the tickets README gives wave 1 one
+  migration only. So while a row is `pending` from this command, `text_error` is "read existing; was not requested",
+  or "read existing; was failed: " followed by the old reason (`ScreenshotIndex.queuedNeverRequested`,
+  `queuedAfterFailurePrefix`). `text_recognized_by` is left as it was. Departure from the spec's column meaning
+  ("`text_error`: a short reason for `failed`"): reviewers, please check it. The markers are fixed ASCII strings,
+  never recognized text. The runner's conditional write replaces them when the row is read. The processor's fresh
+  entry for a re-analysed file clears them, so that row counts as a new screenshot and stays `pending` on Stop
+  (`testARowAnalysedAgainDuringTheRunStaysQueuedOnStop`). Copy Text shows `textError` only for `failed` rows, so the
+  marker is never shown.
+- 2026-11-28: **no runner change.** `ReadExistingText` works through the index alone. Marking rows `pending` publishes
+  one `.updated` change per row, which wakes the runner. The runner's writes publish changes, and this type counts
+  them (it subscribes before it queues or resumes, so no read is missed). The runner already reads newest first and
+  goes on after a failure, so failures never stop the run (story 43), and a missing file fails as "file missing"
+  (story 44). For ticket 07: a row that 07 queues has no marker, so it is not part of a run and Stop leaves it alone.
+  If 07 reads a row that a run queued, the run counts that read.
+- 2026-11-28: **Stop during a read drops that read.** The row goes back to its previous state at once, and the
+  runner's late write is refused because the row is no longer `pending`
+  (`testStopDuringAReadPutsThatRowBackAndDropsItsLateResult`). "Stopped reading text. N screenshots were read." counts
+  rows read with or without text, not failures.
+- 2026-11-28: **counts survive a quit in `read-existing-text.json`** in the support folder. The rows wait in the
+  index (story 41), but "how many were read so far" has no home there. The file holds two numbers, is written
+  before each progress update is published, and is read only by `resume()` while marked rows remain. A file left by a
+  finished run is ignored, and a new run starts from zero. `startServices()` awaits `resume()` before it starts the
+  runner, so reads made at launch are counted.
+- 2026-11-28: **"Reading text: N left" replaces only "Idle · …".** Processing, Pause, offline, "Not watching yet",
+  consent and failures keep their line; "Stop Reading Text" still shows. N counts this run's rows, not new
+  screenshots queued during it. Pause does not stop reading (spec decision 8), so it can run unseen behind "Paused".
+- 2026-11-28: **the item needs no setup.** It shows whenever a `done` row has no text yet or failed, even before a
+  backend is usable or while paused: reading is local. It hides when nothing needs reading and while a run goes on
+  ("Stop Reading Text" takes its place). The count is re-read whenever the menu opens and after each run.
+- 2026-11-28: **wording added to design §5:** singular forms ("Read the text in 1 screenshot?", "1 screenshot was
+  read."), and for a run where nothing could be read: "The text in 2 screenshots could not be read." (the design's
+  "Read the text in 0 screenshots. 2 could not be read." would be odd). Stop with nothing read says "0 screenshots
+  were read.".
+- 2026-11-28: **privacy.** "Read Text in Existing Screenshots…" uploads nothing and needs no consent: it only marks
+  rows, and Vision reads them on this Mac (comments in `ReadExistingText`, `ExistingTextReading` and the alert code).
+  The progress and messages hold counts only; recognized text never reaches them, `text_error` or a log.
+- 2026-11-28 (PR #18 review lines):
+  - *A failed re-read drops old text* does not apply here: only rows without text (never requested, or `failed`,
+    whose text is NULL) are queued.
+  - *Crash-loop risk:* a run makes it more likely, because it reads many more images. Still not built. Stop gets a
+    looping app out of it only if the user reaches the menu before the next crash. The proposed attempt counter stays
+    the fix.
+  - *Search storm:* the open panel's debounced refresh handles a run of 300 rows with at most 2 searches for Start and
+    2 for Stop (`ReadExistingTextAppTests.testMarkingManyRowsPendingRunsABoundedNumberOfSearches`; macOS CI only).
+    The runner gets one wake-up per change too; after its pass, each leftover wake-up is one indexed query that finds
+    no `pending` row.
+
+### Real-Mac checks (CI can't see these)
+- The confirm alert comes to the front from the menu (the app is `LSUIElement`); ↩ starts and Esc cancels.
+- Quit mid-run and relaunch: the status line continues the count ("Reading text: N left" goes on from where it was)
+  and the last message counts reads from before the quit too.
+- A large backfill (hundreds of screenshots) keeps the Mac responsive, and the search panel doesn't flicker while
+  it is open.
+- "Stop Reading Text" while a big screenshot is being read: the item comes back with the right count.
+
+### Verification
+- 2026-11-28: `SCRATCH=.build/linux-w1-08 scripts/test-linux.sh` green, 572 tests; `scripts/lint.sh` ok. Each core
+  slice was written red first. Checked by hand: restoring every row as never requested (instead of `failed` with its
+  reason) fails `testStopPutsUnreadRowsBackAsTheyWereAndLeavesNewScreenshotsQueued` and
+  `testStopDuringAReadPutsThatRowBackAndDropsItsLateResult`. App tests and the two snapshots run only in `macos-app`
+  CI.

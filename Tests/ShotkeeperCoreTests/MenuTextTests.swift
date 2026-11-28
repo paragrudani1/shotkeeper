@@ -174,3 +174,48 @@ final class UserFacingErrorTests: XCTestCase {
 
     private struct CocoaLikeError: Error {}
 }
+
+/// "Read Text in Existing Screenshots…" in the menu (wave 1 ticket 08; design §5, "Read text in existing screenshots").
+final class ReadExistingTextMenuTests: XCTestCase {
+    func testItemsAndConfirmAlert() {
+        XCTAssertEqual(MenuText.readExistingTextItem, "Read Text in Existing Screenshots…")
+        XCTAssertEqual(MenuText.stopReadingTextItem, "Stop Reading Text")
+        let confirm = MenuText.readExistingTextConfirm(count: 180)
+        XCTAssertEqual(confirm.title, "Read the text in 180 screenshots?")
+        XCTAssertEqual(confirm.message, "Shotkeeper reads them on this Mac, newest first. The text never leaves your Mac. "
+                       + "You can stop at any time from the menu.")
+        XCTAssertEqual(confirm.confirmButton, "Read Text")
+        XCTAssertEqual(confirm.cancelButton, "Cancel")
+        XCTAssertEqual(MenuText.readExistingTextConfirm(count: 1).title, "Read the text in 1 screenshot?")
+    }
+
+    func testStatusLineWhileReading() {
+        let reading = MenuText.status(queue: .idle, watchedFolderName: "Desktop", indexedCount: 214,
+                                      readingTextLeft: 142, now: now)
+        XCTAssertEqual(reading, MenuStatusSummary(dot: .green, headline: "Watching Desktop", detail: "Reading text: 142 left"))
+        let notReading = MenuText.status(queue: .idle, watchedFolderName: "Desktop", indexedCount: 214, now: now)
+        XCTAssertEqual(notReading.detail, "Idle · 214 screenshots in the index")
+        // Analysing a screenshot, Pause, offline and problems keep their line: reading text is the quieter state.
+        let processing = MenuText.status(queue: .processing(current: URL(fileURLWithPath: "/a"), remaining: 0),
+                                         watchedFolderName: "Desktop", indexedCount: 214, readingTextLeft: 142, now: now)
+        XCTAssertEqual(processing.detail, "Processing: 1 left")
+        let broken = MenuText.status(queue: .idle, watchedFolderName: "Desktop", indexedCount: 214,
+                                     failure: "Could not open the index", readingTextLeft: 142, now: now)
+        XCTAssertEqual(broken.dot, .red)
+    }
+
+    func testLastMessages() {
+        func message(_ phase: ReadExistingTextProgress.Phase, read: Int, failed: Int) -> String? {
+            MenuText.readExistingTextResult(ReadExistingTextProgress(phase: phase, left: 0, read: read, failed: failed))
+        }
+        XCTAssertEqual(message(.finished, read: 180, failed: 0), "Read the text in 180 screenshots")
+        XCTAssertEqual(message(.finished, read: 178, failed: 2), "Read the text in 178 screenshots. 2 could not be read.")
+        XCTAssertEqual(message(.finished, read: 1, failed: 1), "Read the text in 1 screenshot. 1 could not be read.")
+        XCTAssertEqual(message(.finished, read: 0, failed: 2), "The text in 2 screenshots could not be read.")
+        XCTAssertEqual(message(.finished, read: 0, failed: 1), "The text in 1 screenshot could not be read.")
+        XCTAssertEqual(message(.stopped, read: 38, failed: 3), "Stopped reading text. 38 screenshots were read.")
+        XCTAssertEqual(message(.stopped, read: 1, failed: 0), "Stopped reading text. 1 screenshot was read.")
+        XCTAssertEqual(message(.stopped, read: 0, failed: 0), "Stopped reading text. 0 screenshots were read.")
+        XCTAssertNil(message(.reading, read: 3, failed: 0), "no last message while it runs")
+    }
+}
