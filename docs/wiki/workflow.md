@@ -870,3 +870,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   - New `IntentTiming`.
 
   The wiki commit `63796c4` is held until macos-app reports.
+- 2026-11-29: PR 53 macos-app run 46199183050 failed only at "Download the app artifact back": `download-artifact@v4`
+  reported "No artifacts found" for an artifact the same run had just uploaded. This is a GitHub flake, first seen
+  here. I re-ran the failed job; if it comes back, look into it (a retry or a delay is a workaround). PR 54's
+  macos-app failed to compile: `CleanUpSnapshots.swift:111` was too complex to type-check. Its fix agent should hit
+  that on its own push. PR 54 also conflicts with `t3/cleanup` after PR 50.
