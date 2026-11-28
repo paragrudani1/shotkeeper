@@ -34,7 +34,9 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
   note backfill, `rename(_:to:asSuggestedTitle:)` (2026-11-28); ticket 05 Sort Existing: plan and run, Stop, one undo
   batch per sort with the menu's "Undo Sort", Undo All measured (25 s → 0.3 s with a one-read batch undo) (2026-11-28);
   ticket 09 Analyze Again asks first: the in-panel consent card, Allow through Settings' grant path only when nothing
-  changed since the press, "The destination changed" otherwise, keys and Esc order (2026-11-28).
+  changed since the press, "The destination changed" otherwise, keys and Esc order (2026-11-28); ticket 10
+  integration: main merged (auto-update), all 65 spec stories against the code, design §12 departures as implemented,
+  snapshots checked, real-Mac checks in one list, not run (Parag: release 0.3.0, feedback instead) (2026-11-28).
 - [ui-polish](ui-polish.md): UI polish PRs (spec `../specs/ui-polish-2026-11.md`): toast batching, restored-by-undo rule, status item menu, focus, deviations; PR 2 search window rules, Quick Look, batch view; PR 3 setup steps, consent and watch gate, computed Clairic cost, icon geometry (2026-11-21); the consent choke point `UploadConsent.decide` (2026-11-22); PR 4 Settings scene, shortcut recorder, filename style, contrast; app icon: one geometry source, SVG + asset catalog + Icon Composer `.icon` (shipped on every macOS, Parag's decision), glyph stays code-drawn (2026-11-22).
 
 - [prefactor-app](prefactor-app.md): app prefactor before the eight features: `AppCoordinator` parts (`FolderCapture`, `FileActions`), search-panel action set, search key table in core (`SearchKeyMap`), shared app test harness and row builder, snapshots per screen, `scripts/lint.sh` in CI (2026-11-28).

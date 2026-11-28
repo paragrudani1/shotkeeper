@@ -538,7 +538,183 @@ not created twice.
   `analyzeAgainJobsChanged`) through a `RecordingHost` that forwards everything to the coordinator except the queue,
   whose handler records the job and its request instead of analyzing (no network).
 
-### Ticket 07 real-Mac checks (open for ticket 10)
+- 2026-11-28 (`a40f0ee`, ticket 10): **main merged into `t3/wave2`** (auto-update PR 44, PR 46's `test-await-loop`
+  lint). Conflicts kept both sides: the menu has Stop Sorting and Check for Updates… (`MenuViewState.sortingLeft` and
+  `canCheckForUpdates`, `MenuRowID.stopSorting` and `.checkForUpdates`), the snapshot fixture `Fixtures.menu` takes
+  both, and the coordinator's map lists `fileActions.sorting`, Analyze Again and `updates`. Wave 2's six bare `for
+  await` loops in `Tests/` read through `collectOrFail` now (`ScreenshotProcessorSubfolderTests` ×3,
+  `ReanalyzeTests`, `ProcessingQueueTests.waitForJobStates` and `testJobStateUpdatesStreamEachChange`);
+  `testCancellingTheIteratingTaskUnsubscribes` takes wave 3's resolution (`d79d861`). Migrations: main has 1–3, wave 2's
+  `title_source` is 4, and `shippedColumns` runs 1, 2, 3, 4.
+- 2026-11-28 (`6441392`, ticket 10): **American spelling.** `git grep -i analyse` over `Sources App Tests
+  CODING_STANDARDS.md docs/core-api.md` found 26 "analysed" in wave 1's text-reading comments and test names (on main),
+  none in wave 2 code; all now "analyzed". This settles design §12's open point: the UI says "Analyze Again" /
+  "Analyzed again" (tickets 08 and 09 already said "with 'Analyze'"), matching the older "The test image was analyzed."
+- 2026-11-28 (ticket 10): **CHANGELOG `## 0.3.0 (unreleased)`.** `ReleasePlan`'s `Changelog.section` takes the first
+  word after `## ` as the version and never reads the date, and CI's step takes `awk '/^## [0-9]/ { print $2 }'`, so
+  the heading passes CI's release-plan step (tag `v0.3.0`, `--previous none`) and its rehearsal. Before tagging
+  v0.3.0, replace "(unreleased)" with the date: the release would not fail, but the heading would stay wrong in the
+  file. Wave 3 adds its own lines to this section.
+- 2026-11-28 (ticket 10): **deviation (CODING_STANDARDS #7): the real-Mac pass is not run.** Parag chose on
+  2026-11-28 to "just release" 0.3.0 and report problems as feedback, so there is no manual QA before the merge. The
+  checks from tickets 04–09 and ticket 10's migration check are collected below under "Real-Mac checks", marked not
+  run. They are covered by user feedback after 0.3.0. The CI snapshots (light and dark) and the app tests are the only
+  macOS evidence until then.
+- 2026-11-28 (ticket 10, follow-up, not fixed): `SearchEditNameAppTests.testAnalyzeAgainBeepsUntilItExists` and its
+  comment date from ticket 07 ("beeps until ticket 08 performs it"). It still passes because the test harness has no
+  usable backend, so ⇧⌘E beeps as "not available". It should be renamed for what it checks now. Left alone here
+  because it is an app-only change that needs another `macos-app` run.
+
+## Spec stories against the code (ticket 10, 2026-11-28)
+Each story of `../specs/subfolders-and-retitle-2026-11.md` and the test or code that meets it (core tests unless
+marked "app"). A dated deviation is named where one applies. VoiceOver, focus and Finder behaviour are only checked
+through the strings and states in tests; the real-Mac pass is open (deviation above).
+
+Subfolders: setting and rule
+1. `ScreenshotProcessorSubfolderTests.testByTypeMovesIntoTheTypeFolderAndReportsIt`.
+2. `SubfolderRuleTests.testByTypeUsesFixedPluralFolderNames`, `ScreenshotProcessorSubfolderTests.testEachRuleRoutesEachType`.
+3. `SubfolderRuleTests.testBySourceNamesANewFolderFromTheSpelling`; folder named from the index's display name
+   (decision above, ticket 04).
+4. `testEachRuleRoutesEachType` (`.byTypeThenSource`).
+5. `SettingsTests.testSubfolderRuleIsOffByDefaultAndAnUnknownStoredValueIsOff`.
+6. `SettingsView.swift` shows the section only while `moveEnabled` is on; snapshots `settings-general-subfolders-*`.
+7. `SubfolderRuleTests.testExamplePerRule`, `testExampleFollowsTheFilenameStyle`. The example uses the design's
+   breadcrumb ("Screenshots › Receipts › …") rather than the spec's slash form.
+8. `testByTypeUsesFixedPluralFolderNames`.
+9. `testEachRuleRoutesEachType` (`.other` → "Other").
+10. `SubfolderRuleTests.testAnUnknownSourceGoesToOtherOrStaysInTheTypeFolder`, `testTheNonAnswerListIsFixed`.
+11. `ScreenshotProcessorSubfolderTests.testAnExistingFolderIsReusedBySourceKeyAndInAnyLetterCase` (`SourceKey`).
+12. `SubfolderRuleTests.testATypeFolderIsReusedInAnyLetterCase`, `testAnExistingFolderWithTheSameSourceKeyIsReused`.
+13. `SubfolderRuleTests.testSlashesAndColonsBecomeADash`, `testLeadingDotsAndWwwAreDropped`,
+    `testPathTraversalNeverLeavesTheFolder`, `testHostileSourcesRouteInsideTheOrganizedFolder`.
+14. `ScreenshotProcessorSubfolderTests.testAKeptNameIsStillSorted`.
+15. `testAFileNamedLikeTheSubfolderSendsTheScreenshotToTheOrganizedFolder`,
+    `testWhenTheOrganizedFolderFailsTooTheFileKeepsItsNameAndPlace`.
+
+Subfolders: safety and undo
+16. `testAClashInASubfolderGetsANumberAndReplacesNothing` (moves through `FileOrganizer`; lint `file-op`).
+17–18. `testUndoPutsASortedFileBackAndLeavesTheEmptySubfolder`.
+19. app `ExistingScreenshotScannerTests.testScreenshotsInSubfoldersAreNotFound`,
+    `FolderWatcherTests.testEmitsRenamedScreenshotAndIgnoresHiddenAndNested`.
+
+Subfolders: existing screenshots
+20. By construction: only new screenshots and the Sort Existing run move files; a rule change starts nothing. Settings
+    says "Screenshots already there stay where they are." (snapshots).
+21. app `SortExistingAppTests.testCountSortThenUndoSortFromTheMenu`.
+22. `SortExistingTests.testThePlanMovesFilesNotInTheirRuleFolderAndCountsTheOthers`,
+    `SortTextTests.testTheSortAlertNamesTheRuleAndTheCounts`, `testTheThreeNothingToSortAnswers`.
+23. The plan reads stored `content_type` / `source_app_or_site`; the sort path has no analyzer
+    (`ScreenshotProcessor+Sort.swift`).
+24. `SortExistingTests.testAFileThatVanishesOrIsRenamedDuringTheRunIsSkippedNotFailed` and the plan's "missing" count.
+25. `!row.restoredByUndo` in the plan and the run (`ScreenshotProcessor+Sort.swift`);
+    `testUndoAllPutsEachFileBackAtItsOldOrganizedPathAndTheNextPlanSkipsThem`.
+26. `testSortMovesEachFileWithItsNameUnchangedAndOneUndoRecordInOneBatch`.
+27. `SortTextTests.testAFinishedSortShowsSortedWithViewInSearchAndUndoAll`, `testUndoAllOfAThousandSortedFiles`
+    (deviation above: not fed through `ToastBatcher.beginRun`).
+28. `testStopEndsTheRunBetweenFilesAndLeavesTheRestWhereTheyAre`, app `testTheMenuShowsTheRunAndStopSorting`.
+29. Each move publishes `.updated` (`testTheMoveIsPublishedOnTheChangeFeed`; `docs/core-api.md` change feed).
+
+Rename by hand from the search window
+30. app `SearchEditNameAppTests.testCommandEThenReturnRenamesTheFileKeepsItSelectedAndTheMenuCanUndoIt`.
+31. `SearchKeyMapTests.testCommandEEditsTheNameOnEveryLayout`.
+32. `SearchNameEditorTests.testBeginEditingStartsWithTheSelectedFilesNameWithoutItsExtension`.
+33–34. `testEscapeCancelsTheEditFirstThenTheWaveOneOrder`, app `testEscapeWhileEditingCancelsOnlyTheEdit`.
+35. app `testWhileEditingOnlyReturnAndEscapeArePanelKeys`.
+36. `ScreenshotProcessorSubfolderTests.testARenameByHandOntoATakenNameReportsTheTakenName`, app
+    `testATakenNameGetsANumberAndAStatusLine` (the processor's `rename` sanitizes and applies the filename style).
+37. `testAnUnusableNameKeepsTheEditorOpenWithTheMessage`, app `testAnUnusableNameKeepsTheEditorOpenAndIsAnnounced`.
+38. `testAMissingFileClosesTheEditor`, app `testAFileMovedAwayClosesTheEditorWithTheMissingFilePill`.
+39. `testASuccessfulRenameClosesTheEditorAndKeepsTheRowSelectedAfterTheRefresh`.
+40. `ScreenshotProcessorSubfolderTests.testARenameByHandKeepsASortedFileInItsSubfolder` ("Undo: <title>"),
+    app `testCommandEThenReturnRenamesTheFileKeepsItSelectedAndTheMenuCanUndoIt`.
+41. `testHideSearchChipFilterOrSelectionChangeCancelsTheEdit`, app `testHidingThePanelCancelsTheEdit`.
+
+Analyze Again
+42. `ReanalyzeTests.testAnalyzingAgainUpdatesTheRowAndRenamesTheFile`.
+43. ⇧⌘E: `SearchKeyMapTests.testShiftCommandEAnalyzesAgainOnEveryLayout`.
+44. `SearchAnalyzeAgainTests.testAPressWithTheDestinationAllowedQueuesTheRowOnce`.
+45. `ReanalyzeTests.testAFileTakenBeforeTheGrantIsAnalyzedAgainOnlyWithARequestForThatTarget`.
+46. `SearchConsentCardTests.testAPressWithoutAGrantOpensTheCardAndSendsNothing`,
+    `testTheCardNamesTheDestinationLikeSettings`. Deviation: spec departure 1 (ticket 09 line above), the message is new.
+47. `testAllowAfterASettingsChangeGrantsNothingAndSaysTheDestinationChanged`, `testAnEndpointChangeWhileAskingIsDropped`,
+    `UploadConsentTests.testAnInvalidatedUserRequestCountsAsNone`, app
+    `SetupModelTests.testUserUploadRequestsAreInvalidatedWhenTheDestinationChanges`.
+48. `SearchAnalyzeAgainTests.testAvailabilityComesFromTheGate` (local is ready without consent),
+    `testTheButtonsTooltipsAndHints` ("…on this Mac").
+49–50. `ReanalyzeTests.testMissingExcludedAndPausedAreRefusedWithoutAnUpload`, `testRefusalsSayWhyAndChangeNothing`.
+51. `testQueueStatesShowOnTheLineAndTheRowAndAreAnnounced`, `ProcessingQueueTests.testJobStatesReportTheHoldReason`.
+52. `ProcessingQueueTests.testAFrontJobBehindFiftyWaitingJobsRunsNextAndStillTakesAToken`.
+53. `testAnalyzingAgainUpdatesTheRowAndRenamesTheFile`, `testAReanalysisIsPublishedAsAnUpdate`.
+54. `testAnalyzeAgainAppliesTodaysMoveSettings`, `testNoTitleKeepsTheOldTitleAndRenameOffKeepsTheName`.
+55. `testLowConfidenceKeepsTheCurrentNameAndTheOldTitle`, `testARenameFailureKeepsTheNameAndTheOldTitle`.
+56. `testAnalyzeAgainMovesToTheNewTypesFolder`, `testAUserNamedFileKeepsItsNameButMoves`.
+57–58. `testAUserTypedNameIsKeptAndTheModelsTitleIsSuggested`, `SearchAnalyzeAgainTests.testKeptYourNameOffersUseThisNameOnASecondLine`,
+    `testUseThisNameWorksWithoutTheEditor`. No "Named by you" mark (spec departure 5).
+59. `testARowRestoredWithUndoIsUpdatedInTheIndexOnly`.
+60. `testAFailedAnalysisLeavesTheRowIdentical`.
+61. `testFailuresSayWhyAndOfferFixSettingsOnlyWhenItApplies`, `testRefusalsSayWhyAndChangeNothing`,
+    `testADroppedRequestSaysTheDestinationChanged`; spec departure 2 (reason line on click or ⇧⌘E).
+62. `testTheRenameAndMoveAreUndoable`.
+63. `ProcessingQueueTests.testASecondReanalyzeOfAQueuedRowDoesNothing`, `testASecondReanalyzeOfARunningRowDoesNothing`.
+64. `testTheAnalyzerRequestCarriesNoRecognizedText`.
+65. Announcement strings: `testRenamedTurnsTheTitleOverAndAnnouncesTheNewName`, `testQueueStatesShowOnTheLineAndTheRowAndAreAnnounced`,
+    app `testAnUnusableNameKeepsTheEditorOpenAndIsAnnounced`, `ToastTests.testSortedLabelAndVoiceOver`. VoiceOver itself
+    is a real-Mac check (not run).
+
+## Design §12 departures, as implemented (ticket 10, 2026-11-28)
+Against the polish spec: (1) ✎ and ✦ icon buttons on the preview title, four-button row unchanged
+(`UI/SearchTitleViews.swift`; every `search-analyze-*` snapshot). (2) The status line and the "✓ Renamed" pill
+(`Search/SearchStatusLine.swift`; `search-analyze-renamed`). (3) The name editor takes the focus from the field and
+gives it back (ticket 07 lines; real-Mac check). (4) Esc order card → editor → wave 1
+(`SearchConsentCardTests.testEscapeOrderStartsWithTheCard`, `testEscapeCancelsTheEditFirstThenTheWaveOneOrder`).
+(5) "Sorted into Receipts" label and "Moved back" (`ToastTests.testASortedScreenshotSaysWhereItWent`,
+`SortTextTests.testUndoingOneSortMoveSaysMovedBack`; `toast-sorted`, `toast-moved-back`). (6) Analyze Again result
+toasts ignore the rename-toast setting (`ToastTests.testAnalyzedAgainToastsShowEvenWithRenameToastsOff`). (7) "Undo
+Move: <title>", "Sorting into subfolders: N left" and Stop Sorting (`SortTextTests.testAMoveOnlyRecordReadsUndoMove`,
+`testProgressAndTheMenuWhileSorting`; `menu-sorting`, `menu-undo-move`). (8) Folder value "Screenshots › Receipts"
+(`testTheFolderLineShowsThePathInsideTheOrganizedFolder`). (9) The subfolder picker, example, note and Sort Existing
+row in Settings › General (`UI/SettingsSubfolderSection.swift`; `settings-general-subfolders-*`). (10) Use This Name
+and Fix Settings… have no key (keyboard deviation, tickets 07 and 08 above).
+Against the wave 1 design: (1) Full Keyboard Access order gains ✎, ✦ and the status line button (real-Mac check).
+(2) Esc order gains the card and the editor (as polish 4). (3) ⌘E and ⇧⌘E are ignored while a picker is open (app
+`testEditNameIsIgnoredWhileAPickerIsOpen`, `testTheEditorAndAPickerAreNeverOpenTogether`).
+Against the wave 2 spec: (1)–(2) as recorded for ticket 09 above. (3) The toast label "Sorted into Receipts" (as
+polish 5). (4) Sort progress and Stop Sorting in the menu (app `testTheMenuShowsTheRunAndStopSorting`). (5) No "Named
+by you" mark; the ✦ tooltip says "…Your name is kept." (`testTheButtonsTooltipsAndHints`). (6) "Undo Move: <title>"
+(as polish 7).
+Open point (spelling): settled as "Analyze" (American), see the ticket 10 line above.
+
+## CI snapshots (ticket 10, 2026-11-28)
+All 33 names from tickets 04, 05, 07, 08 and 09 are rendered in `App/ShotkeeperAppTests` and were present, light and
+dark (66 PNGs), in the `Shotkeeper-ui-snapshots` artifact of PR #47's green run 46188048285 (head `3fc7f37`, the last
+wave 2 head before this merge): 04 `settings-general-subfolders-off`, `-by-type`, `-by-app`, `-two-level`,
+`-folder-missing`, `toast-sorted`; 05 `settings-general-subfolders-sorting`, `sort-confirm`, `sort-nothing`,
+`toast-sort-batch`, `toast-sort-stopped`, `toast-moved-back`, `menu-sorting`, `menu-undo-move`; 07 `search-edit-name`,
+`-error`, `-clash`; 08 `search-analyze-waiting`, `-analyzing`, `-held`, `-renamed`, `-kept-your-name`,
+`-kept-restored`, `-excluded`, `-paused`, `-failed`, `search-row-indicators`, `toast-analyzed-again`,
+`toast-analyzed-kept-your-name`; 09 `search-consent`, `search-consent-custom-endpoint`, `search-analyze-dropped`,
+`search-analyze-unavailable`. Looked at (sample, both modes): `settings-general-subfolders-two-level-dark`,
+`search-analyze-kept-your-name-light`, `search-consent-dark`, `toast-sort-batch-light`, which match the design. The menu
+snapshots change with this merge (Check for Updates… row); the integration PR's own `macos-app` run renders them.
+
+## Real-Mac checks (tickets 04–10): not run; covered by user feedback after 0.3.0
+Deviation recorded above (2026-11-28, Parag: "just release"). Nothing below was run on a real Mac before the merge.
+
+### Ticket 04 real-Mac checks
+- Finder shows the subfolders after a few real screenshots (by type, then two-level).
+- An existing "slack" folder is reused for "Slack" on APFS.
+- Undo from the toast and from the menu puts the file back and leaves the empty folder.
+- The Settings page doesn't jump when the picker changes.
+- (added 2026-11-28, PR #30 review) An organized folder in Documents or Desktop without privacy access shows the
+  Settings warning, and a screenshot falls back to the organized folder itself.
+
+### Ticket 05 real-Mac checks
+- The sheet alert over the Settings window; the progress row and Stop.
+- Stop Sorting from the menu with Settings closed.
+- Finder after a real sort of a few hundred files; Undo All of that sort and the "Moved back" toast.
+- View in Search opens the batch.
+
+### Ticket 07 real-Mac checks
 - ⌘E is not taken by the field ("Use Selection for Find") or the SwiftUI default menus; ⌘E and ⇧⌘E on QWERTY, Dvorak
   and Russian.
 - The editor in the non-activating panel takes the focus with the name selected, and the search field gets it back on
@@ -556,7 +732,7 @@ not created twice.
   case-insensitive volume: the file gets the new case, no " 2" is added, and the row shows the new name.
 - (added 2026-11-28, PR 42 review) Dvorak ⇧⌘. is not Analyze Again; Dvorak ⌘. edits the name.
 
-### Ticket 08 real-Mac checks (open for ticket 10)
+### Ticket 08 real-Mac checks
 - A live Analyze Again on Clairic and on the local model; it jumps a running Process Existing batch.
 - Offline: "Waiting to analyze: you're offline…", then it resumes and finishes. Needs attention: Fix Settings… opens
   Settings › Model.
@@ -573,7 +749,7 @@ not created twice.
 - (added 2026-11-28, PR #45 review) The not-saved line's Undo (hard to trigger: two writes to the row while the
   analysis is written) puts the file back and the line says "Undone."; the menu's Undo lists that rename meanwhile.
 
-### Ticket 09 real-Mac checks (open for ticket 10)
+### Ticket 09 real-Mac checks
 - The card never activates Shotkeeper (the frontmost app stays frontmost) and the panel doesn't hide while it is open
   or after Allow.
 - ↩ and Esc reach the card with the search field focused; typing, ⌘V and ⌘Z change nothing; a click outside it
@@ -591,6 +767,10 @@ not created twice.
   no grant. Switching while a job waits gives the same line.
 - VoiceOver reads "Screenshots will be sent to <destination>. Allow or Cancel." when the card opens.
 - The dim (30% light, 40% dark) and the card's opaque background over a busy screenshot, in both modes.
+
+### Ticket 10 real-Mac check
+- Migration 4 on a real index from 0.2.0: every row kept, and names fixed earlier with the toast's Edit name now count
+  as "your name" (`title_source = 'user'`, so Analyze Again keeps them).
 
 ## Verification
 - 2026-11-28 (`1312ab1`, ticket 02): `SCRATCH=.build/linux-w2-02 scripts/test-linux.sh` green, 433 tests;
@@ -697,3 +877,6 @@ not created twice.
   `scripts/lint.sh` ok, no new `lint-allow`. Mutation check, restored afterwards: dropping the `consentCard` guard
   from `beginEditing()` fails `testEditNameDoesNothingWhileTheCardIsOpen` (2 assertions). The app changes compile
   only in CI (`macos-app`).
+- 2026-11-28 (ticket 10, `6441392`, main merged): `SCRATCH=.build/linux-w2-10 scripts/test-linux.sh` green, 828
+  tests (twice: after the merge and after the spelling fix); `scripts/lint.sh` ok, no new `lint-allow`. Pushed to
+  `t3/wave2` as a fast-forward; CI run 46189632922: `linux-core` green, `macos-app` running at hand-back.
