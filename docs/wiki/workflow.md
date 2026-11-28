@@ -400,3 +400,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: **PR #31** (macOS 15 minimum, against main) opened. The chief of staff replaced an unverified API example
   in the AGENTS.md availability line (`defa6d8`). Known conflicts with the new minimum: wave 1 spec story 50 and
   ticket 04 mention macOS 14; specs stay verbatim, and the wiki records that D1 supersedes them.
+- 2026-11-28: **PR #30 review (subfolders): fix first.** No path escape or overwrite. Symlinks at either level fall
+  back to the organized folder's root, NFD/NFC and letter-case spellings reuse one folder, and the 255-byte cap holds.
+  Blocker: it conflicts with #27, and Analyze Again would move a sorted file back to the root, so one `place` and
+  `destination(for:)` are needed for both paths. Should-fix: invisible format characters (U+200E/F, FEFF, 00AD, 2060,
+  061C) pass the sanitiser and create look-alike folders. `SourceKey.fold` has the same gap, fixed in a separate
+  wave 1 PR. Two fix agents started.
