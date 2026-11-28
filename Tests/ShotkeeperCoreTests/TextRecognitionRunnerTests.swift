@@ -203,7 +203,7 @@ final class TextRecognitionRunnerTests: XCTestCase {
 
         let after = try XCTUnwrap(index.lookup(byPath: row.path))
         XCTAssertEqual(after.textStatus, .failed)
-        XCTAssertEqual(after.textError, "file missing")
+        XCTAssertEqual(after.textError, TextRecognitionRunner.fileMissingReason)
         XCTAssertNil(after.recognizedText)
         XCTAssertEqual(recognizer.reads.get, [])
     }

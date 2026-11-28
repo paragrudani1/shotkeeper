@@ -107,7 +107,8 @@ public struct IndexedScreenshot: Equatable, Sendable {
     }
 
     /// `pending` because "Read Text in Existing Screenshots…" queued it, and not read yet: Stop puts it back.
-    /// False for a row queued by a new screenshot's analysis.
+    /// False for a row queued by a new screenshot's analysis. The index's SQL uses the same rule,
+    /// `ScreenshotIndex.queuedByRunCondition`; change both together.
     public var isQueuedByReadExisting: Bool {
         textStatus == .pending && textStatusBeforeRun != nil
     }
@@ -412,10 +413,10 @@ public final class ScreenshotIndex: @unchecked Sendable {
             try db.query("""
                 UPDATE screenshots SET text_status = ?, text_status_before_run = NULL
                 WHERE id = ? AND status = ?
-                    AND (text_status IS NULL OR text_status = ? OR (text_status = ? AND text_status_before_run IS NOT NULL))
+                    AND (text_status IS NULL OR text_status = ? OR \(Self.queuedByRunCondition))
                 RETURNING path
                 """, [.text(TextStatus.pending.rawValue), .int(id), .text(ProcessingStatus.done.rawValue),
-                      .text(TextStatus.failed.rawValue), .text(TextStatus.pending.rawValue)]) {
+                      .text(TextStatus.failed.rawValue)] + Self.queuedByRunBindings) {
                 changes.append(IndexChange(.updated, id: id, path: $0.text(0) ?? ""))
             }
             publish(changes)
@@ -435,7 +436,7 @@ public final class ScreenshotIndex: @unchecked Sendable {
     /// The text runner's next row: the newest with `textStatus == .pending`, by `COALESCE(captured_at, processed_at)`
     /// (when it was taken, else when it was processed), then newest id. Nil when nothing waits.
     public func newestPendingTextRow() throws -> IndexedScreenshot? {
-        try select("WHERE text_status = ? ORDER BY COALESCE(captured_at, processed_at) DESC, id DESC LIMIT 1",
+        try select("WHERE text_status = ? ORDER BY \(Self.takenAt("screenshots")) DESC, id DESC LIMIT 1",
                    [.text(TextStatus.pending.rawValue)]).first
     }
 
@@ -446,7 +447,8 @@ public final class ScreenshotIndex: @unchecked Sendable {
     public func existingTextToReadCount() throws -> Int {
         try lock.withLock {
             var count = 0
-            try db.query("SELECT COUNT(*) FROM screenshots WHERE \(Self.existingTextToReadCondition)", []) {
+            try db.query("SELECT COUNT(*) FROM screenshots WHERE \(Self.existingTextToReadCondition)",
+                         Self.existingTextToReadBindings) {
                 count = Int($0.int64(0))
             }
             return count
@@ -466,10 +468,11 @@ public final class ScreenshotIndex: @unchecked Sendable {
         try lock.withLock {
             var changes: [IndexChange] = []
             try db.query("""
-                UPDATE screenshots SET text_status = 'pending',
+                UPDATE screenshots SET text_status = ?,
                     text_status_before_run = CASE WHEN text_status IS NULL THEN ? ELSE ? END
                 WHERE \(Self.existingTextToReadCondition) RETURNING id, path
-                """, [.text(TextStatusBeforeRun.notRequested.rawValue), .text(TextStatusBeforeRun.failed.rawValue)]) {
+                """, [.text(TextStatus.pending.rawValue), .text(TextStatusBeforeRun.notRequested.rawValue),
+                      .text(TextStatusBeforeRun.failed.rawValue)] + Self.existingTextToReadBindings) {
                 changes.append(IndexChange(.updated, id: $0.int64(0), path: $0.text(1) ?? ""))
             }
             publish(changes)
@@ -487,11 +490,12 @@ public final class ScreenshotIndex: @unchecked Sendable {
             var changes: [IndexChange] = []
             try db.query("""
                 UPDATE screenshots SET
-                    text_status = CASE WHEN text_status_before_run = ? THEN 'failed' ELSE NULL END,
+                    text_status = CASE WHEN text_status_before_run = ? THEN ? ELSE NULL END,
                     text_error = CASE WHEN text_status_before_run = ? THEN text_error ELSE NULL END,
                     text_status_before_run = NULL
-                WHERE text_status = 'pending' AND text_status_before_run IS NOT NULL RETURNING id, path
-                """, [.text(TextStatusBeforeRun.failed.rawValue), .text(TextStatusBeforeRun.failed.rawValue)]) {
+                WHERE \(Self.queuedByRunCondition) RETURNING id, path
+                """, [.text(TextStatusBeforeRun.failed.rawValue), .text(TextStatus.failed.rawValue),
+                      .text(TextStatusBeforeRun.failed.rawValue)] + Self.queuedByRunBindings) {
                 changes.append(IndexChange(.updated, id: $0.int64(0), path: $0.text(1) ?? ""))
             }
             publish(changes)
@@ -503,14 +507,24 @@ public final class ScreenshotIndex: @unchecked Sendable {
     public func queuedExistingTextIDs() throws -> [Int64] {
         try lock.withLock {
             var ids: [Int64] = []
-            try db.query("""
-                SELECT id FROM screenshots WHERE text_status = 'pending' AND text_status_before_run IS NOT NULL
-                """) { ids.append($0.int64(0)) }
+            try db.query("SELECT id FROM screenshots WHERE \(Self.queuedByRunCondition)", Self.queuedByRunBindings) {
+                ids.append($0.int64(0))
+            }
             return ids
         }
     }
 
-    private static let existingTextToReadCondition = "status = 'done' AND (text_status IS NULL OR text_status = 'failed')"
+    /// The rows "Read Text in Existing Screenshots…" reads; bind `existingTextToReadBindings` for its `?`s.
+    private static let existingTextToReadCondition = "status = ? AND (text_status IS NULL OR text_status = ?)"
+    private static var existingTextToReadBindings: [SQLiteValue] {
+        [.text(ProcessingStatus.done.rawValue), .text(TextStatus.failed.rawValue)]
+    }
+
+    /// The one SQL copy of the "queued by a run" rule: `pending` because "Read Text in Existing Screenshots…" queued it,
+    /// and not read yet (`IndexedScreenshot.isQueuedByReadExisting` on a loaded row). Bind `queuedByRunBindings` for
+    /// its `?`.
+    private static let queuedByRunCondition = "(text_status = ? AND text_status_before_run IS NOT NULL)"
+    private static var queuedByRunBindings: [SQLiteValue] { [.text(TextStatus.pending.rawValue)] }
 
     /// E.g. pending/failed rows to re-enqueue at launch.
     public func entries(withStatus status: ProcessingStatus, limit: Int = 500) throws -> [IndexedScreenshot] {
@@ -597,7 +611,7 @@ public final class ScreenshotIndex: @unchecked Sendable {
             // The date the result row and the preview's "Taken" show (`SearchResultItem.date`). The same expression
             // as the `screenshots_taken_at` index (migration 3), so SQLite can use it.
             let days = date.interval(now: now, calendar: calendar)
-            conditions.append("\(takenAt) >= ? AND \(takenAt) < ?")
+            conditions.append("\(takenAt()) >= ? AND \(takenAt()) < ?")
             bindings += [.optional(days.lowerBound), .optional(days.upperBound)]
         }
         let from = match == nil
@@ -605,18 +619,22 @@ public final class ScreenshotIndex: @unchecked Sendable {
             : "FROM screenshots_fts JOIN screenshots s ON s.id = screenshots_fts.rowid"
         let whereClause = "WHERE " + conditions.joined(separator: " AND ")
         let order = match != nil ? "ORDER BY bm25(screenshots_fts, \(bm25Weights)), s.id DESC"
-            : query.date != nil || query.source != nil ? "ORDER BY \(takenAt) DESC, s.id DESC"
+            : query.date != nil || query.source != nil ? "ORDER BY \(takenAt()) DESC, s.id DESC"
             : "ORDER BY COALESCE(s.processed_at, s.captured_at, 0) DESC, s.id DESC"
         return ("SELECT \(selectColumns("s")) \(from) \(whereClause) \(order) LIMIT ?",
                 "SELECT COUNT(*) \(from) \(whereClause)", bindings)
     }
 
+    /// A JSON array of strings: the `tags` column and the `json_each` bindings.
     private static func jsonArray(_ values: [String]) -> String {
         (try? JSONEncoder().encode(values)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
     }
 
-    /// When a screenshot was taken, else when it was processed: what the date filter and the result rows use.
-    private static let takenAt = "COALESCE(s.captured_at, s.processed_at)"
+    /// When a screenshot was taken, else when it was processed: what the date filter, the result rows and the text
+    /// runner's order use. `alias` is the table name or alias the columns are qualified with.
+    private static func takenAt(_ alias: String = "s") -> String {
+        "COALESCE(\(alias).captured_at, \(alias).processed_at)"
+    }
 
     /// The source list for the source filter: one `SourceFacet` per `SourceKey` over all analyzed (`done`) rows,
     /// highest count first, then by name. Rows without a source are left out. Counts cover the whole index, not a query
@@ -699,7 +717,7 @@ public final class ScreenshotIndex: @unchecked Sendable {
         IndexColumn("content_type", "TEXT", bind: { .optional($0.contentType?.rawValue) },
                     read: { $0.contentType = $1.text.flatMap(ContentType.init(rawValue:)) }),
         IndexColumn("description", "TEXT", bind: { .optional($0.description) }, read: { $0.description = $1.text }),
-        IndexColumn("tags", "TEXT NOT NULL DEFAULT '[]'", bind: { .text(tagsJSON($0.tags)) },
+        IndexColumn("tags", "TEXT NOT NULL DEFAULT '[]'", bind: { .text(jsonArray($0.tags)) },
                     read: { $0.tags = $1.text.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? [] }),
         IndexColumn("key_text", "TEXT", bind: { .optional($0.keyText) }, read: { $0.keyText = $1.text }),
         IndexColumn("date_mentioned", "TEXT", bind: { .optional($0.dateMentioned) }, read: { $0.dateMentioned = $1.text }),
@@ -836,10 +854,6 @@ public final class ScreenshotIndex: @unchecked Sendable {
             """,
             "INSERT INTO screenshots_fts(screenshots_fts) VALUES ('rebuild')",
         ]
-    }
-
-    private static func tagsJSON(_ tags: [String]) -> String {
-        (try? JSONEncoder().encode(tags)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
     }
 
     /// `id` then every column, so `row(_:)` finds each value at the position its column has in this list.

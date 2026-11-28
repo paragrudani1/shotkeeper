@@ -213,7 +213,7 @@ public enum CopyTextBadge: Equatable, Sendable {
 
     public var help: String {
         switch self {
-        case .copyText: return "Copy the text in this screenshot (⇧⌘C)"
+        case .copyText: return "Copy the text in this screenshot" + SearchKeyMap.shortcutHint(for: .copyText)
         case .reading: return "Reading the text. It's copied when it's ready."
         case .readAgain: return "The text could not be read. Read it again."
         }
@@ -506,7 +506,7 @@ public struct SearchWindowState: Equatable, Sendable {
     }
 
     public var datePillHelp: String {
-        date == nil ? "Filter by the day it was taken (⌘D)" : "Change the date (⌘D)"
+        (date == nil ? "Filter by the day it was taken" : "Change the date") + SearchKeyMap.shortcutHint(for: .dateFilter)
     }
 
     // MARK: No match (design §5, "No-match states")

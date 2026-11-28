@@ -172,7 +172,7 @@ public enum MenuText {
             return "The text in \(screenshots(progress.failed)) could not be read."
         case .finished:
             let read = "Read the text in \(screenshots(progress.read))"
-            return progress.failed == 0 ? read : "\(read). \(progress.failed) could not be read."
+            return progress.failed == 0 ? "\(read)." : "\(read). \(progress.failed) could not be read."
         case .stopped:
             return "Stopped reading text. \(screenshots(progress.read)) \(progress.read == 1 ? "was" : "were") read."
         }
