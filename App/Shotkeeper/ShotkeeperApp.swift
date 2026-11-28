@@ -55,7 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // What kind of launch this is, for the real-Mac check of intent launches (docs/wiki/shortcuts-spotlight.md,
         // ticket 03). Four-character Apple event codes only, never the event's parameters.
         let event = NSAppleEventManager.shared().currentAppleEvent
-        Self.launchLog.info("Launch Apple event: \(Self.fourCharacters(event?.eventClass), privacy: .public)/\(Self.fourCharacters(event?.eventID), privacy: .public)")
+        let kind = "\(Self.fourCharacters(event?.eventClass))/\(Self.fourCharacters(event?.eventID))"
+        Self.launchLog.info("Launch Apple event: \(kind, privacy: .public)")
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -64,7 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // NSApplication.launchIsDefaultUserInfoKey (https://developer.apple.com/documentation/appkit/nsapplication/launchisdefaultuserinfokey):
         // false when the launch was "in some other sense not a 'default' launch". Absent → nil.
         let isDefaultLaunch = notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool
-        Self.launchLog.info("Launch is default: \(isDefaultLaunch.map { String($0) } ?? "absent", privacy: .public)")
+        let isDefault = isDefaultLaunch.map { String($0) } ?? "absent"
+        Self.launchLog.info("Launch is default: \(isDefault, privacy: .public)")
         let coordinator = self.coordinator
         let undo: ([UUID]) -> ToastContent = { ids in coordinator.fileActions.undo(ids: ids) }
         let rename: (RenamedToast, String) -> Result<RenamedToast, UserFacingProblem> = { toast, name in

@@ -88,7 +88,8 @@ struct FindScreenshotsIntent: AppIntent {
                                      now: Date(), calendar: .current)
         } catch {
             // Counts and timings only: never the query, titles, paths or the message (spec, Privacy).
-            Self.log.error("Find Screenshots failed after \(Self.milliseconds(started.duration(to: .now))) ms, started \(sinceLaunch) ms after launch")
+            let elapsed = Self.milliseconds(started.duration(to: .now))
+            Self.log.error("Find Screenshots failed after \(elapsed) ms, started \(sinceLaunch) ms after launch")
             throw FindScreenshotsError(message: error.message)
         }
         let files = urls.map { url in
@@ -102,7 +103,8 @@ struct FindScreenshotsIntent: AppIntent {
             file.removedOnCompletion = false
             return file
         }
-        Self.log.info("Find Screenshots returned \(files.count) of limit \(request.limit) in \(Self.milliseconds(started.duration(to: .now))) ms, started \(sinceLaunch) ms after launch")
+        let count = files.count, asked = request.limit, elapsed = Self.milliseconds(started.duration(to: .now))
+        Self.log.info("Find Screenshots returned \(count) of limit \(asked) in \(elapsed) ms, started \(sinceLaunch) ms after launch")
         return .result(value: files)
     }
 
