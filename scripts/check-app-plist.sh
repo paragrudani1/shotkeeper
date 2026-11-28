@@ -13,7 +13,8 @@
 #   --version / --build      CFBundleShortVersionString / CFBundleVersion equal the given values.
 #   SUPublicEDKey            when present, the base64 of a 32-byte ed25519 public key: 43 base64 characters and one
 #                            "=". Sparkle 2.10.1 decodes it and marks any other length invalid (Sparkle/SUSignatures.m,
-#                            SUPublicKeys, lines 147-172), and then refuses to start with SUVerifyUpdateBeforeExtraction.
+#                            SUPublicKeys, lines 147-172), and then refuses to start with
+#                            SUVerifyUpdateBeforeExtraction.
 #   --require-public-key     SUPublicEDKey must also be present (CI's macos-app since ticket 08; the release build).
 # Every failing check prints one line; the script exits 1 if any failed, 2 on a usage error. Nothing here is secret
 # (the public key is public). Runs under macOS's bash 3.2 and BSD tools.
