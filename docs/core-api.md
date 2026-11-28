@@ -269,7 +269,7 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `.perform(outcome)`); `cancelWaitingTextCopy(id:)` drops a copy waiting for row `id` when its read will not happen
     (the request threw, or the runner did not queue the row); a copy waiting for another row is kept. `SearchKeyMap`: ⇧⌘C (`.copyText`, trigger `.shiftCommand("c")`).
   - Edit name (wave 2 ticket 07, 2026-11-28, `Search/NameEditor.swift`): `SearchWindowState.nameEditor:
-    NameEditorState?` (`rowID`, `path`, `text`, `problem`, `isSaving`), `editingText`, `isEditingName`,
+    NameEditorState?` (`rowID`, `text`, `problem`, `isSaving`), `editingText`, `isEditingName`,
     `beginEditing()` (false without a selection or with a picker open), `setEditingText(_:)`, `cancelEdit()`,
     `commitEdit() -> NameEditCommit?`, `finishEdit(_:renamed:)` / `finishEdit(_:failed:) -> NameEditFeedback`
     (`.renamed(announcement:)`, `.unchanged`, `.editorStays(message:)`, `.fileMissing`). `escape()` returns
@@ -285,7 +285,7 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `.plain(keyCode:)`, `.command(Character)` or `.shiftCommand(Character)` (⇧⌘ plus a letter; ⇧⌘C and ⇧⌘E are bound) → a
     `SearchKey`: up, down, open, close, space, copyImage, reveal, quickLook, `chip(_)`, dateFilter (⌘D), sourceFilter
     (⌘S), deleteBackward, copyText (⇧⌘C), editName (⌘E), analyzeAgain (⇧⌘E)), `plain(keyCode:modifiers:)` (no ⌘⌥⌃⇧), `command(keyCode:modifiers:characters:)` (typed ASCII
-    letter/digit, else the ANSI physical key via `physicalCharacter(_:)`), `commandShortcutText(for:)` ("⌘C"),
+    letter/digit, else the ANSI physical key via `physicalCharacter(_:)`; with ⇧ only a non-ASCII character falls back, so Dvorak ⇧⌘. does nothing), `commandShortcutText(for:)` ("⌘C"),
     `shortcutHint(for:)` (" (⌘D)", the tooltip ending, built from `bindings`),
     `reservedCommandCharacters` (A V X Z H M Q stay free). `SearchKeyMapTests` fail when two actions share a key. The app
     only translates `NSEvent`s (`SearchPanel.swift`) and performs the action (`SearchPanelController.handle`).

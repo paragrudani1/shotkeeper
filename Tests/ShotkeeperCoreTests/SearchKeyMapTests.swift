@@ -167,6 +167,24 @@ final class SearchKeyMapTests: XCTestCase {
         XCTAssertEqual(SearchKeyMap.commandShortcutText(for: .analyzeAgain), "⇧⌘E")
     }
 
+    /// ⇧⌘ plus ASCII punctuation never falls back to the physical key: Dvorak types ">" for ⇧⌘. on the QWERTY E key,
+    /// a Finder habit, and Analyze Again uploads in ticket 08. Non-ASCII still falls back (Russian), and plain ⌘. on
+    /// that key still edits the name.
+    func testShiftCommandFallsBackToThePhysicalKeyOnlyForNonASCII() {
+        // Dvorak ⇧⌘.: AppKit reports ">" (or "." on some systems) on key code 14.
+        XCTAssertNil(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift], characters: ">"))
+        XCTAssertNil(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift], characters: "."))
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command], characters: "."), .editName, "⌘. unchanged")
+        // Russian ⇧⌘E: the E key types "У"; the physical key decides.
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift], characters: "У"), .analyzeAgain)
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 8, modifiers: [.command, .shift], characters: "С"), .copyText)
+        // QWERTY ⇧⌘E and ⇧⌘C.
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift], characters: "E"), .analyzeAgain)
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 8, modifiers: [.command, .shift], characters: "C"), .copyText)
+        // No characters at all: the physical key.
+        XCTAssertEqual(SearchKeyMap.command(keyCode: 14, modifiers: [.command, .shift], characters: nil), .analyzeAgain)
+    }
+
     /// The tooltips name the keys (the footer keeps its five hints).
     func testTheEditNameAndAnalyzeAgainTooltipsNameTheirKeys() {
         XCTAssertEqual(SearchWindowState.editNameHelp, "Edit name (⌘E)")

@@ -158,6 +158,18 @@ final class SearchNameEditorTests: XCTestCase {
         XCTAssertNil(closed.commitEdit(), "no editor")
     }
 
+    /// The file was renamed while the editor was open (a refresh shows the row at a new path, as after Analyze Again
+    /// in ticket 08): Save renames the file where it is now, not where it was when the editor opened.
+    func testSavingUsesTheRowsCurrentPathAfterARefreshWhileEditing() throws {
+        var state = loaded(selected: 1)
+        state.beginEditing()
+        state.setEditingText("Bravo two")
+        state.apply(result([row("Alpha", id: 1), row("Bravo analyzed", id: 2), row("Charlie", id: 3)]), for: state.query)
+        XCTAssertEqual(state.editingText, "Bravo two", "the refresh keeps the editor and its text")
+        let commit = try XCTUnwrap(state.commitEdit())
+        XCTAssertEqual(commit, NameEditCommit(rowID: 2, path: "\(folder)/Bravo analyzed.png", name: "Bravo two"))
+    }
+
     /// Design §5.2 "Success": the editor closes, the title shows the new name at once, "Renamed to …" is announced,
     /// and the row stays selected by id after the refresh, wherever the new name ranks it.
     func testASuccessfulRenameClosesTheEditorAndKeepsTheRowSelectedAfterTheRefresh() throws {
@@ -319,24 +331,31 @@ final class SearchNameEditorTests: XCTestCase {
         }
     }
 
-    /// The editor was cancelled while saving (the panel hid): the rename happened, so the row shows it, but no
-    /// editor or status line comes back.
+    /// The editor was cancelled while saving (the panel hid, or Esc): the rename happened, so the row shows it, but
+    /// no editor, status line, pill or announcement comes (`.notShown`; the app performs nothing for it).
     func testAResultAfterTheEditorWasCancelledLeavesNoEditorOrLine() throws {
         var state = loaded()
         state.beginEditing()
         let commit = try XCTUnwrap(state.commitEdit())
         state.windowHidden()
-        XCTAssertEqual(state.finishEdit(commit, renamed: renamed("Alpha 2", taken: "Alpha")),
-                       .renamed(announcement: "Renamed to Alpha 2"))
+        XCTAssertEqual(state.finishEdit(commit, renamed: renamed("Alpha 2", taken: "Alpha")), .notShown)
         XCTAssertNil(state.nameEditor)
         XCTAssertNil(state.statusLine)
         XCTAssertEqual(state.selected?.title, "Alpha 2")
+
+        var escaped = loaded()
+        escaped.beginEditing()
+        let same = try XCTUnwrap(escaped.commitEdit())
+        XCTAssertEqual(escaped.escape(), .cancelledEdit)
+        XCTAssertEqual(escaped.finishEdit(same, renamed: renamed("Alpha")), .notShown, "unchanged, but not shown")
 
         var failed = loaded()
         failed.beginEditing()
         let other = try XCTUnwrap(failed.commitEdit())
         failed.cancelEdit()
-        _ = failed.finishEdit(other, failed: ManualRenameError.unusableName(""))
+        XCTAssertEqual(failed.finishEdit(other, failed: ManualRenameError.unusableName("")), .notShown)
+        XCTAssertEqual(failed.finishEdit(other, failed: FileOrganizerError.sourceMissing("")), .notShown,
+                       "no missing-file pill either")
         XCTAssertNil(failed.nameEditor, "a cancelled editor does not reopen with the error")
 
         // The user opened the editor again before the late result came: it is not theirs to show or close.

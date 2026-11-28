@@ -8,8 +8,6 @@ import Foundation
 public struct NameEditorState: Equatable, Sendable {
     /// The row being renamed; the editor closes when the selection leaves it.
     public var rowID: Int64
-    /// The file's path when the editor opened (what the rename moves).
-    public var path: String
     /// The field's text. It starts as the file's name without its extension.
     public var text: String
     /// The error line in place of the key hint ("Choose a name with letters or numbers."); nil shows the hint.
@@ -41,6 +39,9 @@ public enum NameEditFeedback: Equatable, Sendable {
     /// The file was moved or deleted since it was indexed: the editor closed, and the existing missing-file pill
     /// (`SearchWindowState.missingFileMessage`) shows and is announced.
     case fileMissing
+    /// The editor was cancelled or the panel hidden while saving: nothing is shown or announced (a renamed row
+    /// still shows its new name).
+    case notShown
 }
 
 /// A rename saved from the panel, until the change feed's refresh shows the row at `finalPath` (or without it).
@@ -91,7 +92,7 @@ extension SearchWindowState {
     @discardableResult
     public mutating func beginEditing() -> Bool {
         guard let selected, !isPickerOpen, nameEditor?.isSaving != true else { return false }
-        nameEditor = NameEditorState(rowID: selected.id, path: selected.path, text: selected.title)
+        nameEditor = NameEditorState(rowID: selected.id, text: selected.title)
         return true
     }
 
@@ -116,12 +117,14 @@ extension SearchWindowState {
     }
 
     /// ↩ or Save: what to rename, and the editor shows that it is saving. Nil when no editor is open or a save is
-    /// already running.
+    /// already running. The path is the row's current one, not the one it had when the editor opened: a refresh
+    /// while editing (another rename, Analyze Again in ticket 08) may have moved the file.
     public mutating func commitEdit() -> NameEditCommit? {
-        guard var editor = nameEditor, !editor.isSaving else { return nil }
+        guard var editor = nameEditor, !editor.isSaving,
+              let item = items.first(where: { $0.id == editor.rowID }) else { return nil }
         editor.isSaving = true
         nameEditor = editor
-        return NameEditCommit(rowID: editor.rowID, path: editor.path, name: editor.text)
+        return NameEditCommit(rowID: editor.rowID, path: item.path, name: editor.text)
     }
 
     /// The editor of `commit` is still open and saving (it was not cancelled meanwhile, e.g. by hiding the panel).
@@ -132,27 +135,30 @@ extension SearchWindowState {
     // MARK: Results (design §5.2)
 
     /// The rename of `commit` worked. The row shows its new name at once, the editor closes, and the selection
-    /// stays on the row after the change feed's refresh (`apply`). A name that was taken leaves a status line.
+    /// stays on the row after the change feed's refresh (`apply`). A name that was taken leaves a status line. When
+    /// the editor was cancelled or hidden meanwhile, only the row's name changes (`.notShown`).
     public mutating func finishEdit(_ commit: NameEditCommit, renamed result: ManualRenameResult) -> NameEditFeedback {
         let shown = isSaving(commit)
         if shown { nameEditor = nil }
         let final = result.finalURL.standardizedFileURL
-        guard final.path != URL(fileURLWithPath: commit.path).standardizedFileURL.path else { return .unchanged }
+        guard final.path != URL(fileURLWithPath: commit.path).standardizedFileURL.path else {
+            return shown ? .unchanged : .notShown
+        }
         let finalStem = final.deletingPathExtension().lastPathComponent
         if let index = items.firstIndex(where: { $0.id == commit.rowID }) {
             items[index].path = final.path
             items[index].title = finalStem
         }
-        if shown {
-            statusLines[commit.rowID] = result.takenStem.map { SearchStatusLine.renamed(to: finalStem, taken: $0) }
-            pendingRename = PendingRename(rowID: commit.rowID, finalPath: final.path)
-        }
+        guard shown else { return .notShown }
+        statusLines[commit.rowID] = result.takenStem.map { SearchStatusLine.renamed(to: finalStem, taken: $0) }
+        pendingRename = PendingRename(rowID: commit.rowID, finalPath: final.path)
         return .renamed(announcement: "Renamed to \(finalStem)")
     }
 
     /// The rename of `commit` threw. Spec "Errors": an unusable name and other errors keep the editor open with a
-    /// readable line (never `String(describing:)`); a missing file closes it.
+    /// readable line (never `String(describing:)`); a missing file closes it. `.notShown` when the editor is gone.
     public mutating func finishEdit(_ commit: NameEditCommit, failed error: any Error) -> NameEditFeedback {
+        guard isSaving(commit) else { return .notShown }
         let feedback: NameEditFeedback
         switch error {
         case ManualRenameError.unusableName, FileOrganizerError.invalidStem:
@@ -163,7 +169,6 @@ extension SearchWindowState {
             let message = "Could not rename: \(UserFacingError.problem(for: error).message)"
             feedback = .editorStays(message: message.hasSuffix(".") ? message : message + ".")
         }
-        guard isSaving(commit) else { return feedback }
         if case .editorStays(let message) = feedback {
             nameEditor?.isSaving = false
             nameEditor?.problem = message

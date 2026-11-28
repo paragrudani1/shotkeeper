@@ -79,17 +79,23 @@ public enum SearchKeyMap {
 
     /// A ⌘ or ⇧⌘ shortcut. The key is the typed character, lowercased, when it is an ASCII letter or digit (QWERTY,
     /// Dvorak, …; with Shift held AppKit reports "C"), else the physical key (Cyrillic or Greek layouts type other
-    /// letters; AZERTY types "&" for 1).
+    /// letters; AZERTY types "&" for 1). With Shift, ASCII punctuation is not a fallback case: Dvorak's ⇧⌘. (">", on
+    /// the QWERTY E key) is a Finder habit and must not analyze again (ticket 08 uploads), so only a non-ASCII
+    /// character falls back to the physical key there.
     public static func command(keyCode: Int, modifiers: HotKeyShortcut.Modifiers, characters: String?) -> SearchKey? {
         let table: [Character: SearchKey]
+        let shift: Bool
         switch modifiers {
-        case [.command]: table = commandKeys
-        case [.command, .shift]: table = shiftCommandKeys
+        case [.command]: (table, shift) = (commandKeys, false)
+        case [.command, .shift]: (table, shift) = (shiftCommandKeys, true)
         default: return nil
         }
         let typed = characters?.lowercased()
-        let ascii = typed.flatMap { $0.count == 1 && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } ? $0 : nil }
-        guard let character = ascii?.first ?? physicalCharacter(keyCode) else { return nil }
+        if let typed, typed.count == 1, let first = typed.first, first.isASCII {
+            if first.isLetter || first.isNumber { return table[first] }
+            if shift { return nil }
+        }
+        guard let character = physicalCharacter(keyCode) else { return nil }
         return table[character]
     }
 

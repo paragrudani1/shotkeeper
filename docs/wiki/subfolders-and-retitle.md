@@ -250,7 +250,32 @@ not created twice.
   in the panel's status line have no key (appkit-gotchas: "every control works with the keyboard"). Use This Name is ⌘E
   plus pasting the suggestion; Fix Settings… is ⌘, from the menu. Ticket 08 adds both buttons.
 - 2026-11-28 (ticket 07): tests wait for the change feed's refresh with `SearchViewModel.waitForSearch(where:)`: the
-  condition is checked again after each applied answer (no polling); its timeout is only a backstop.
+  condition is checked again after each applied answer (no polling); its timeout is only a backstop, cancelled when
+  the waiter resumes (PR 42 review fix).
+- 2026-11-28 (ticket 07, PR 42 review fixes): **⇧⌘ falls back to the physical key only for a non-ASCII character.**
+  Dvorak ⇧⌘. types ">" on the QWERTY E key; with the ⌘ rule it fired `.analyzeAgain`, which uploads in ticket 08,
+  and Finder users press ⇧⌘. by habit. Now ASCII punctuation with ⇧⌘ does nothing; Russian ⇧⌘E ("У") still works by
+  the physical key, and plain ⌘. stays Edit name (entry above). Test:
+  `testShiftCommandFallsBackToThePhysicalKeyOnlyForNonASCII`.
+- 2026-11-28 (ticket 07, PR 42 review fixes): **Save renames the file where it is now.** `NameEditorState` no longer
+  keeps a path; `commitEdit()` takes the row's current path from `items` by `rowID`, so a refresh while the editor is
+  open (Analyze Again in ticket 08 renaming the file) no longer makes Save report "no longer there". Test:
+  `testSavingUsesTheRowsCurrentPathAfterARefreshWhileEditing`.
+- 2026-11-28 (ticket 07, PR 42 review fixes): **a result after the editor went shows nothing.** Esc, Cancel or hiding
+  while saving closes the editor at once (the rename can't be stopped); `finishEdit` then returns
+  `NameEditFeedback.notShown` and the app shows no pill and announces nothing. The row still gets its new name. Tests:
+  `testAResultAfterTheEditorWasCancelledLeavesNoEditorOrLine`, app `testEscapeWhileSavingShowsNoResult`.
+- 2026-11-28 (ticket 07, note for ticket 08): **"Use This Name" needs its own route.** `finishEdit(_:renamed:)` sets
+  the status line and the pending rename (the selection following the row after the refresh) only when the name
+  editor is open and saving that row; with no editor it returns `.notShown` and only updates the row. Use This Name
+  runs with no editor, so 08 must set its own line and pending rename (or add a core entry point for it) rather than
+  call `finishEdit`.
+- 2026-11-28 (ticket 07, open, found in PR 42 review fixes): **a refresh between the rename's two index writes.**
+  `ScreenshotProcessor.rename` writes the path (`updatePath`) and then the title (`recordTitle`) in two transactions.
+  A search that reads between them sees the new path with the old title; if it is applied after `finishEdit`, it
+  clears the pending rename (path matches), and the next refresh that drops the row (title no longer matches) neither
+  moves the selection by the "no longer matches" rule nor announces it. The window is microseconds (debounce 0 in
+  tests); not worked around. Fix: one index write for path and title.
 
 ### Ticket 07 real-Mac checks (open for ticket 10)
 - ⌘E is not taken by the field ("Use Selection for Find") or the SwiftUI default menus; ⌘E and ⇧⌘E on QWERTY, Dvorak
@@ -264,6 +289,11 @@ not created twice.
   matches" line, ", renaming" on the row; "New name, …, text field" when the editor opens.
 - Full Keyboard Access order: … Copy Text badge → Edit name → Analyze Again → (status line button) → tags → Open …;
   in the editor Field → Cancel → Save. The disabled ✦ shows its tooltip on hover.
+- (added 2026-11-28, PR 42 review) Clicking back into the search field while editing: ↩ then saves the name (not
+  Open), and ↑/↓ move the caret in the field rather than the selection.
+- (added 2026-11-28, PR 42 review) A rename that only changes letter case ("invoice" → "Invoice") on a
+  case-insensitive volume: the file gets the new case, no " 2" is added, and the row shows the new name.
+- (added 2026-11-28, PR 42 review) Dvorak ⇧⌘. is not Analyze Again; Dvorak ⌘. edits the name.
 
 ## Verification
 - 2026-11-28 (`1312ab1`, ticket 02): `SCRATCH=.build/linux-w2-02 scripts/test-linux.sh` green, 433 tests;
@@ -325,3 +355,8 @@ not created twice.
   path, keeping it when the selection moves, keeping a `clearsWhenLeft` line, letting a late result touch a newer
   editor, typing without cancelling the edit, and keeping the selection by path each fail a `SearchNameEditorTests` or
   `SearchWindowStateTests` case. The app code and `SearchEditNameAppTests` compile only in CI (`macos-app`, pending).
+- 2026-11-28 (ticket 07, PR 42 review fixes): `SCRATCH=.build/linux-w2-07f2 scripts/test-linux.sh` green, 718 tests;
+  `scripts/lint.sh` ok. The clash snapshot's rows already had distinct ids (1…8, `Fixtures.searchRows`);
+  `testTheEditNameClashSnapshotRenamesTheSelectedInvoice` now checks that the selected invoice is the row renamed.
+  App changes (`testARenameOutOfTheTypedSearchMovesTheSelectionAfterTheRefresh`, `testEscapeWhileSavingShowsNoResult`,
+  the waiter's timeout) compile only in CI (`macos-app`, pending).

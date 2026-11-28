@@ -182,6 +182,8 @@ final class SearchResultActions {
             announce(message)  // the editor shows it in place of the key hint
         case .fileMissing:
             report(SearchWindowState.missingFileMessage)
+        case .notShown:
+            break  // cancelled or hidden while saving: no pill, no announcement
         }
     }
 

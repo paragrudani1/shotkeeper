@@ -40,6 +40,21 @@ final class SearchSnapshotsTests: XCTestCase {
     func testRenderSearchInLightAndDark() throws {
         try UISnapshotWriter.write(SearchSnapshots.all)
     }
+
+    /// The fixture rows have distinct ids, so `finishEdit` renames the selected invoice in `search-edit-name-clash`,
+    /// not another row (review of PR 42: with every id 0 it renamed the Tweet row).
+    func testTheEditNameClashSnapshotRenamesTheSelectedInvoice() throws {
+        XCTAssertEqual(Set(Fixtures.searchRows.map(\.id)).count, Fixtures.searchRows.count, "distinct row ids")
+        let (state, pill) = Fixtures.searchEditNameState(.clash)
+        XCTAssertEqual(pill, .renamed)
+        XCTAssertEqual(state.selectedIndex, 1)
+        XCTAssertEqual(state.selected?.id, Fixtures.searchRows[1].id)
+        XCTAssertEqual(state.selected?.title, "Invoice from Acme 2")
+        XCTAssertEqual(state.selected?.path, "\(Fixtures.organizedFolder)/Receipts/Invoice from Acme 2.png")
+        XCTAssertEqual(state.items.first?.title, "Tweet semiconductor flashcards", "the other rows keep their names")
+        XCTAssertEqual(state.statusLine?.text,
+                       "Renamed to “Invoice from Acme 2”: “Invoice from Acme” is already in this folder.")
+    }
 }
 
 @MainActor
@@ -135,6 +150,12 @@ extension Fixtures {
     }
 
     static func searchEditName(_ stage: EditNameSnapshot) -> some View {
+        let (state, pill) = searchEditNameState(stage)
+        return searchView(state, copied: false, problem: nil, pill: pill)
+    }
+
+    /// The state behind `searchEditName(_:)`, checked by `testTheEditNameClashSnapshotRenamesTheSelectedInvoice`.
+    static func searchEditNameState(_ stage: EditNameSnapshot) -> (SearchWindowState, SearchPill?) {
         var state = SearchWindowState(now: now, time: time)
         state.organizedFolder = organizedFolder
         state.setSources(searchSources)
@@ -159,7 +180,7 @@ extension Fixtures {
             }
             pill = .renamed
         }
-        return searchView(state, copied: false, problem: nil, pill: pill)
+        return (state, pill)
     }
 
     static func searchIndexError() -> some View {

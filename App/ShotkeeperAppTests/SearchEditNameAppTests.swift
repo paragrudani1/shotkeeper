@@ -27,6 +27,7 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
         }, sources: { try index.sources() }))
         controller.indexChanges = { index.changes() }
         controller.resultActions.announce = { [unowned self] in self.announced.append($0) }
+        controller.model.announce = { [unowned self] in self.announced.append($0) }  // a refresh's announcement
         controller.resultActions.rename = { [unowned self] url, name in
             try await self.coordinator.fileActions.renameFromSearch(url, to: name)
         }
@@ -67,7 +68,6 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
         defer { close() }
         let original = try screenshot("Settings window dialog")
         await showPanel()
-        let id = try XCTUnwrap(model.selected?.id)
 
         XCTAssertTrue(controller.handle(.editName))
         XCTAssertEqual(model.state.editingText, "Settings window dialog", "the name without its extension")
@@ -83,15 +83,39 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
         XCTAssertEqual(model.selected?.title, "Invoice from Acme", "shown at once")
         XCTAssertEqual(try index.lookup(byPath: renamed.path)?.titleSource, .user)
 
-        // The change feed's refresh shows the row at its new path, still selected.
-        let refreshed = await model.waitForSearch { $0.items.first?.path == renamed.path }
-        XCTAssertTrue(refreshed)
-        XCTAssertEqual(model.selected?.id, id)
-
         // The menu's "Undo: <new title>" undoes it with the ordinary rename record.
         XCTAssertEqual(MenuText.undoItem(for: coordinator.undoCandidate), "Undo: Invoice from Acme")
         coordinator.fileActions.undoLast()
         XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
+    }
+
+    /// The change feed's refresh after a rename (design §5.2): typed "settings", two rows; the selected one is renamed
+    /// out of the search. Only the refresh can drop it from the list, so the wait proves the refresh ran; the next row
+    /// is then selected with the status line, and the refresh's announcement follows "Renamed to …".
+    func testARenameOutOfTheTypedSearchMovesTheSelectionAfterTheRefresh() async throws {
+        try start()
+        defer { close() }
+        try screenshot("Settings window dialog")
+        try screenshot("Settings for the printer")
+        await showPanel()
+        model.setText("settings")
+        await model.waitForPendingSearch()
+        XCTAssertEqual(model.state.items.count, 2)
+        let renamedID = try XCTUnwrap(model.selected?.id)
+        let otherID = try XCTUnwrap(model.state.items.first { $0.id != renamedID }?.id)
+
+        XCTAssertTrue(controller.handle(.editName))
+        model.setEditingText("Invoice from Acme")
+        await save()
+        XCTAssertEqual(model.state.items.map(\.id).contains(renamedID), true, "shown at once, still listed")
+
+        let refreshed = await model.waitForSearch { state in !state.items.contains { $0.id == renamedID } }
+        XCTAssertTrue(refreshed, "the change feed's refresh dropped the renamed row")
+        XCTAssertEqual(model.state.items.map(\.id), [otherID])
+        XCTAssertEqual(model.selected?.id, otherID)
+        XCTAssertEqual(model.state.statusLine, .renamedOutOfSearch)
+        XCTAssertEqual(announced, ["Renamed to Invoice from Acme", SearchStatusLine.renamedOutOfSearch.text])
+        XCTAssertEqual(model.state.text, "settings", "the search stays")
     }
 
     func testATakenNameGetsANumberAndAStatusLine() async throws {
@@ -187,6 +211,30 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
         XCTAssertEqual(model.state.text, "settings")
         XCTAssertTrue(controller.isVisible)
         XCTAssertEqual(model.selected?.title, "Settings window dialog")
+    }
+
+    /// Esc while the name is saving: the editor goes, the rename still happens (the row shows it), and no pill or
+    /// announcement follows (`NameEditFeedback.notShown`).
+    func testEscapeWhileSavingShowsNoResult() async throws {
+        try start()
+        defer { close() }
+        let original = try screenshot("Settings window dialog")
+        await showPanel()
+        controller.resultActions.rename = { [unowned self] url, name in
+            XCTAssertTrue(self.controller.handle(.close), "Esc while saving")
+            return try await self.coordinator.fileActions.renameFromSearch(url, to: name)
+        }
+        XCTAssertTrue(controller.handle(.editName))
+        model.setEditingText("Invoice from Acme")
+        await save()
+
+        let renamed = original.deletingLastPathComponent().appendingPathComponent("Invoice from Acme.png")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: renamed.path))
+        XCTAssertNil(model.state.nameEditor)
+        XCTAssertEqual(model.selected?.title, "Invoice from Acme")
+        XCTAssertNil(model.pill)
+        XCTAssertEqual(announced, [])
+        XCTAssertTrue(controller.isVisible)
     }
 
     /// Spec decision 14: leaving the panel while editing saves nothing.

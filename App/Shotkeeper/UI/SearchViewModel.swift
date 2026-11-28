@@ -376,17 +376,19 @@ final class SearchViewModel {
         if condition(state) { return true }
         let id = UUID()
         return await withCheckedContinuation { continuation in
-            searchWaiters[id] = SearchWaiter(condition: condition, continuation: continuation)
-            Task { [weak self] in
+            let timeoutTask = Task { [weak self] in
                 try? await Task.sleep(for: timeout)
+                guard !Task.isCancelled else { return }
                 self?.searchWaiters.removeValue(forKey: id)?.continuation.resume(returning: false)
             }
+            searchWaiters[id] = SearchWaiter(condition: condition, continuation: continuation, timeout: timeoutTask)
         }
     }
 
     private func resumeSearchWaiters() {
         for (id, waiter) in searchWaiters where waiter.condition(state) {
             searchWaiters.removeValue(forKey: id)
+            waiter.timeout.cancel()  // the backstop is no longer needed
             waiter.continuation.resume(returning: true)
         }
     }
@@ -446,6 +448,7 @@ final class SearchViewModel {
     private struct SearchWaiter {
         let condition: @MainActor (SearchWindowState) -> Bool
         let continuation: CheckedContinuation<Bool, Never>
+        let timeout: Task<Void, Never>
     }
 
     private enum SearchOutcome: Sendable {
