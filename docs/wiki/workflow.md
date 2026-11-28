@@ -580,3 +580,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   `title_source`, and reset `textStatusBeforeRun` in reanalyze. Started: the wave 1 → 2 → 3 merge with those
   instructions, and the final code review of wave 1 against main (implement-spec step 7), which also gathers one
   real-Mac checklist.
+- 2026-11-28: **PR #38 merged into `t3/wave3`** (`ae7e644`; wave 3 04, Search in Shotkeeper plus the Siri phrases).
+  Wave 3 code is done apart from 05 (README/Spotlight wording, blocked on the overnight check) and 06 (integration
+  and the real-Mac pass). The wave 1 → 2 → 3 merge agent may need to merge this new `t3/wave3` tip before its push.
