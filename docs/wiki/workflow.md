@@ -594,3 +594,14 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   lines, the macOS 14 comment in the Vision recognizer, one SQL constant for "queued by a run", and domain-and-code
   errors in the measure script. Story 5 (midnight rollover while the panel is open) is partial. The reviewer gathered
   a **34-item real-Mac checklist** (items 1–34 across tickets 02–08), which becomes docs/wiki/mac-checklist-wave1.md.
+- 2026-11-28: **Parag's working preference (important for every future plan):** "I don't want to spend time on
+  anything. just release and I'll provide you feedback if anything doesn't work." From now on there are **no manual QA
+  passes for Parag**. Agents check what they can (CI, the Mac agent without UI clicks), releases go out, and Parag
+  reports problems. The real-Mac checklists stay as a record of what is unverified, not as tasks for Parag. This
+  supersedes the "P5 N → N+1 prompt test by Parag" plan: the first auto-update to 0.3.0 is that test, and Parag reports
+  any prompts.
+- 2026-11-28: **Parag authorised the Mac agent to set up the release secrets** on Parag's MacBook Air: the
+  self-signed "Shotkeeper Release" certificate in the login keychain, Sparkle's EdDSA key, the GitHub `release`
+  environment and secrets via Parag's logged-in `gh`, and an encrypted backup in `~/ShotkeeperSecrets` for Parag to
+  move later. Secrets are never printed or sent anywhere except GitHub secrets. **Release plan (chief of staff):** ship
+  0.2.0 from main as soon as wave 1 and auto-update are in; waves 2 and 3 follow as 0.3.0 through auto-update.
