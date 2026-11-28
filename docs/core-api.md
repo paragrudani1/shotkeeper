@@ -222,6 +222,13 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     letter/digit, else the ANSI physical key via `physicalCharacter(_:)`), `commandShortcutText(for:)` ("⌘C"),
     `reservedCommandCharacters` (A V X Z H M Q stay free). `SearchKeyMapTests` fail when two actions share a key. The app
     only translates `NSEvent`s (`SearchPanel.swift`) and performs the action (`SearchPanelController.handle`).
+  - Find Screenshots (wave 3 ticket 02, 2026-11-28): **`FindScreenshotsRequest`** (`Search/FindScreenshotsRequest.swift`),
+    the Shortcuts action's core. `init(text:contentType:date:source:limit:)` clamps `limit` to `limits` (1…50, default
+    1); `query` is the search window's `ScreenshotQuery` (source through `SourceKey`, blank = none).
+    `run(in:fileExists:now:calendar:) -> [URL]`: `index.search` for `limit + missingFileAllowance` (20) rows, rows
+    whose file is missing dropped, the first `limit` paths in ranked order; no match → `[]`; index errors are thrown
+    (show `UserFacingError.problem(for:)`). Reads only; sends and logs nothing. The app's intent (ticket 03) maps its
+    parameters to it and wraps the URLs as `IntentFile`s.
 - **Setup/** (first-run setup; the app renders it)
   - **`UploadConsent.decide(target:grants:capturedAt:userRequest:) -> UploadDecision`** (`Setup/UploadConsent.swift`):
     THE consent decision (CODING_STANDARDS #2), pure. `.allow` for `UploadTarget.thisMac`; for a cloud target only
