@@ -22,6 +22,7 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
 
 ## Process
 - [roadmap-survey](roadmap-survey.md): code state at `295df83` for the eight approved features, hotspots, prefactors, waves (2026-11-28).
+- [retro-2026-11-28-ticket-08](retro-2026-11-28-ticket-08.md): ticket 08 session: app tests broken by stale `.init(...)` call sites, a change-feed test that hung with no timeout, and candidate fixes (2026-11-28).
 - [workflow](workflow.md): specs stay in `docs/specs/` (2026-11-28); weekly wiki lint on Gemini 4 Hydrogen (2026-11-28).
 
 ## Environment

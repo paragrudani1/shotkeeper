@@ -732,3 +732,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: PR 45 (ticket 08) merged into `t3/wave2` as `af25cf0` via merge-if-green at `dccce6b`. Ticket 09 (asks
   first) started from `af25cf0`. A retro started on the ticket 08 session (app tests broken by a stale initializer call;
   a hung Linux test).
+- 2026-11-28: Retro on ticket 08 ([retro-2026-11-28-ticket-08](retro-2026-11-28-ticket-08.md), `78e8581`). Decisions
+  (chief of staff): candidates 1 (a time limit and log in `test-linux.sh`) and 4 (bounded change-feed waits plus a lint
+  rule) go into an environment PR against main. Candidate 2 becomes a brief rule: implementers push app edits as soon
+  as they are written, then read the macOS CI result before handing back if it has finished. They still never wait or
+  poll, per the T3 rule. Candidate 3 (the label-count heuristic) is deferred until stale call sites happen again;
+  candidate 5 is skipped.
