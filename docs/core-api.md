@@ -70,6 +70,13 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `exclusion(for:capturedAt:now:)`. Pausing = screenshots captured or processed in the window are skipped (not held).
   - `FileOrganizer`: `organize(_:stem:into:) -> URL` (rename and/or move, "Title 2.png" on collision, never
     overwrites), `move(_:to:)` (exact target or `.destinationExists`). Errors: `FileOrganizerError`.
+    `trash(_:) -> URL` (clean-up ticket 02): the only code that puts a user file in the Trash (CODING_STANDARDS #1
+    exception; only Clean Up calls it, from ticket 07). Returns the item's URL in the Trash (renamed on a clash
+    there). Never deletes: `.trashFailed(path:reason:)` with `TrashFailure` `.noTrashOnVolume` / `.permission` /
+    `.other("<domain> <code>")` leaves the file at its path; `.trashedWithoutLocation` when the call succeeded with
+    no URL (defensive); `.sourceMissing` before trying. Default primitive: `FileManager.trashItem` inside
+    `#if canImport(Darwin)` (Linux: throws `.noTrashOnVolume`); tests inject `init(trashPrimitive:)`. Lint rule
+    `trash` allows `trashItem`/`recycle` only in `FileOrganizer.swift`. Finder's Put Back is not promised.
   - `FilenameStyle(casing:datePrefix:)` (`AppSettings.filenameStyle`): `stem(from:capturedAt:timeZone:)` = `FilenameSanitizer`
     then Sentence case (first letter only; default) / Title Case / kebab-case, plus the optional "2026-11-21 " date prefix.
     The pipeline and `ScreenshotProcessor.rename(_:to:)` (toast "Edit name") both use it.

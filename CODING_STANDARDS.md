@@ -8,6 +8,13 @@ An exception is marked on its line with `// lint-allow: <rule> (<why>)`; review 
 
 1. **User files are sacred.** Every rename/move goes through `FileOrganizer` (no-replace primitives). No code path deletes a user file;
    on any error the file stays where it was, and the undo log is written as soon as a move happens.
+   **One exception, moving to the Trash (Parag, 2026-11-28):** `FileOrganizer.trash` is the only call that puts a user file in the
+   Trash, and only Clean Up calls it. It may run only when (a) the user ticked that file in Clean Up's list and confirmed, (b) the
+   file is in the watched folder or anywhere below the organized folder, checked again right before the move, (c) its fingerprint
+   still equals the one listed, and for a duplicate the kept copy still exists and is byte-identical, and (d) a `trash` undo record
+   is written right after the move, or the file is put back. Nothing empties the Trash, removes a file from it, or falls back to
+   deleting when a volume has no Trash. `scripts/lint.sh` (rule `trash`) allows `trashItem` and `recycle` only in
+   `Sources/ShotkeeperCore/Files/FileOrganizer.swift`, with no `lint-allow` exceptions.
 2. **Consent before upload.** No image is sent anywhere off the Mac unless the user allowed that destination
    and either the image was taken after the grant, or the user asked to send that image while that destination
    was selected and allowed (a `UserUploadAuthorization`: "Process Existing Screenshots…", "Analyze Again"). The
