@@ -543,3 +543,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   design: Stop uses a marker in `text_error` plus `read-existing-text.json`, with no runner change and no migration.
   The review judges it on its own and trial-merges it with #36 (07/08 interaction, marker parsing, waiting copy), and
   decides which merges first.
+- 2026-11-28: **PR #34 merged into `t3/wave3`** (`ee2cf23`; wave 3 03, Find Screenshots action, with the approved
+  launch gate and the CI assertion on the frozen parameter names). Wave 3 ticket 04 (Search in Shotkeeper plus the Siri
+  phrase) started. The real-Mac checks for 03 and 04 (Parag builds the test shortcuts once, then the Mac agent runs
+  them) are batched into wave 3 ticket 06.
