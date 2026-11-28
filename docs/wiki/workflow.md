@@ -441,3 +441,5 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   `t3/probe-shortcuts` has its own `probe.yml`; it is never merged. The overnight check: two generated PNGs in
   `~/Projects/shotkeeper/build/spotlight-overnight/` on the Mac, and a one-off T3 scheduled task for
   2026-11-29 08:00 UTC that checks `mdfind` through the Mac agent and then deletes the folder.
+- 2026-11-28: **PR #32 merged into `t3/wave1-search`** (`ce535e1`): `SourceKey.fold` drops Cf characters. `t3/wave2`
+  still needs to take the wave 1 tip after #30 merges.
