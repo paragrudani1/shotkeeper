@@ -245,3 +245,11 @@ not created twice.
   afterwards: sending Analyze Again to the organized folder only (06's old rule) fails
   `testAnalyzeAgainMovesToTheNewTypesFolder` and `testAReceiptAlreadyInReceiptsStaysThereWithoutAnUndoRecord`. The
   `macos-app` CI job is pending.
+- 2026-11-28 (merged `main` with PR #35 into `t3/wave2`): `ProcessingQueueTests` takes PR #35's event waits
+  (`CallGate`, status stream, `awaitOrFail`) renamed to wave 2's API. Wave 2's own waits that gave up after about 2 s
+  of real time are now event waits too: `waitUntil { recorder.isBlocked }` became `JobRecorder.waitUntilBlocked()`
+  (the blocked attempt resumes the test when it parks), the job-state poll became `waitForJobStates` on
+  `jobStateUpdates()`, `testJobStateUpdatesStreamEachChange` reads its stream until the job is gone and then awaits
+  the reader, and `testCancellingTheIteratingTaskUnsubscribes` waits for a signal from the iterating task. Timeouts are
+  backstops only (60 s). 622 tests green; 20 parallel `--filter ProcessingQueueTests` runs and 5 full-suite runs with
+  16 workers: 0 failures, 0 hangs.
