@@ -654,3 +654,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   the main app test doesn't exercise the refresh; the editor saves to the path it saw when it opened (it breaks once
   Analyze Again renames mid-edit); and Dvorak ⇧⌘. would fire Analyze Again, which uploads in ticket 08. A fix agent
   started.
+- 2026-11-28: The auto-update agent merged main into `t3/auto-update` (`904817b`, CI run 46169686888 green; menu order:
+  Process Existing, Read Text, Search, Settings, About, Check for Updates…, Quit) and opened PR 43 (tickets 09 and 10,
+  head `c4f427f`). Release workflow: a secret-free `build` job and a `publish` job in the `release` environment that
+  creates a draft first, then publishes. Found in Sparkle's source: `generate_appcast` only warns on a key mismatch and
+  writes an unsigned item (`Appcast.swift:199-210`), so `make-appcast.sh` fails on that. `macos-app` now rehearses the
+  whole release on every push with throwaway keys. A high-effort review started.
