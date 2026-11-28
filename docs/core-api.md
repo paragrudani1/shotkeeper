@@ -53,12 +53,12 @@ At launch, re-enqueue `index.entries(withStatus: .pending)` and `.failed` if you
 | Part | File | Owns |
 |---|---|---|
 | `FolderCapture` (`coordinator.capture`) | `App/Shotkeeper/Coordinator/FolderCapture.swift` | Folder watcher, `ScreenshotDetector`, re-queue of `pending` rows, Process Existing (a `UserUploadRequest` from `coordinator.userUploadRequests`). |
-| `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast()` (the menu's Undo: `undoLastAction()`, a whole sort or one record), `undo(ids:)`, `rename(_:to:)` through `ScreenshotProcessor`. `FileActions+Retitle.swift` (wave 2 tickets 07, 08): `renameFromSearch(rowID:to:)` (Edit name) and `useSuggestedName(rowID:title:)` (Use This Name), both `ScreenshotProcessor.rename(rowID:to:asSuggestedTitle:)` off the main actor, then the menu's Undo; `useSuggestedName(_ toast:)` for the hidden-panel toast; `analyzeAgain(rowID:) -> String?` (issues `UserUploadRequests.request(forSelectedIn:madeIn:)` only when ready and allowed now, enqueues `.reanalyze` at the front; nil = queued, else the reason; an enqueue the queue ignored is taken back), through `AnalyzeAgainHost` (the coordinator); `undoFromSearch(recordID:) -> URL` (the not-saved line's Undo). |
+| `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast()` (the menu's Undo: `undoLastAction()`, a whole sort or one record), `undo(ids:)`, `rename(_:to:)` through `ScreenshotProcessor`. `FileActions+Retitle.swift` (wave 2 tickets 07, 08): `renameFromSearch(rowID:to:)` (Edit name) and `useSuggestedName(rowID:title:)` (Use This Name), both `ScreenshotProcessor.rename(rowID:to:asSuggestedTitle:)` off the main actor, then the menu's Undo; `useSuggestedName(_ toast:)` for the hidden-panel toast; `analyzeAgain(rowID:) -> String?` (issues `UserUploadRequests.request(forSelectedIn:madeIn:)` only when ready and allowed now, enqueues `.reanalyze` at the front; nil = queued, else the reason; an enqueue the queue ignored is taken back; also called after the consent card's Allow granted through `AppCoordinator.allowUploads`, ticket 09), through `AnalyzeAgainHost` (the coordinator); `undoFromSearch(recordID:) -> URL` (the not-saved line's Undo). |
 | `SortExistingRun` (`coordinator.fileActions.sorting`) | `App/Shotkeeper/Coordinator/FileActions+Subfolders.swift` | "Sort Existing Screenshots…" (observable): `count(settings:folderName:)` (plan off the main actor, `showsSpinner` after 0.3 s, then `question` for the sheet alert), `start(_:)` (sort off the main actor, `phase`/`progress`, then the toast and last message), `stop()` (cancels the task; "Stop" and "Stop Sorting"). |
 | `ExistingTextReading` (`coordinator.existingText`) | `App/Shotkeeper/Coordinator/ExistingTextReading.swift` | "Read Text in Existing Screenshots…" / "Stop Reading Text" over core `ReadExistingText`: `progress`, `countToRead`, `start()`, `stop()` (hands the put-back ids to `onRowsPutBack`, wired to the search panel), `resume()` (in `startServices()`, before the runner starts). |
 | `textRunner` (private) | `App/Shotkeeper/Coordinator/AppCoordinator.swift` | `TextRecognitionRunner` with `VisionTextRecognizer`: `start()` in `startServices()`, `stop()` in `stopServices()`; `readTextNow(id:)` (ticket 07) calls `readNow(id:)` for the search panel. |
 | Test Connection | `App/Shotkeeper/Coordinator/ConnectionTest.swift` | `testConnection(settings:secrets:)` (generated image only). |
-| `SearchResultActions` | `App/Shotkeeper/Platform/SearchResultActions.swift` | Open / Copy Image / Reveal / Copy Text on a search result; `clickCopyTextBadge()`; Edit name: `editName()`, `saveName()`, `cancelName()`, `rename` (wired to `renameFromSearch(rowID:to:)`); Analyze Again: `analyzeAgain() -> AnalyzeAgainPress`, `analyzeAgainJobsChanged(_:)`, `analyzeAgainFinished(rowID:_:)`, `statusLineButton(_:)` (Use This Name through `renameToSuggestion`, Fix Settings… through `fixSettings`), wired to `analyzeAgainAvailability` / `enqueueAnalyzeAgain`; `readText` (wired to `readTextNow(id:)`; ⇧⌘C on a queued row calls it too); `readsCancelled(_:)` (rows Stop put back drop their waiting copy). `WorkspaceActions`: the `NSWorkspace`/pasteboard calls. |
+| `SearchResultActions` | `App/Shotkeeper/Platform/SearchResultActions.swift` | Open / Copy Image / Reveal / Copy Text on a search result; `clickCopyTextBadge()`; Edit name: `editName()`, `saveName()`, `cancelName()`, `rename` (wired to `renameFromSearch(rowID:to:)`); Analyze Again: `analyzeAgain() -> AnalyzeAgainPress`, `analyzeAgainJobsChanged(_:)`, `analyzeAgainFinished(rowID:_:)`, `statusLineButton(_:)` (Use This Name through `renameToSuggestion`, Fix Settings… through `fixSettings`), wired to `analyzeAgainAvailability` / `enqueueAnalyzeAgain`; the consent card (ticket 09): `allowConsent()` (core's check against the availability now, then `grantConsent`, wired to Settings' `AppCoordinator.allowUploads`, then `enqueueAnalyzeAgain`) and `cancelConsent()`; `SearchPanelController` routes every key to the card while it is open (`SearchWindowState.consentCardKey`), and `SearchConsentCardView.swift` draws it over the dimmed preview; `readText` (wired to `readTextNow(id:)`; ⇧⌘C on a queued row calls it too); `readsCancelled(_:)` (rows Stop put back drop their waiting copy). `WorkspaceActions`: the `NSWorkspace`/pasteboard calls. |
 Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and pause/hold state are kept). Do not rebuild the queue for it.
 
 ## Types by folder
@@ -323,11 +323,24 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `detailOnOwnLine`, `showsSpinner`, `text`; factories per state; `SearchStatusLineAction` `.useSuggestedName(title)`,
     `.fixSettings`, `.undo(recordID)`). Row indicator: `activity(for:) -> SearchRowActivity?` (`.renaming`,
     `.waitingToAnalyze(held:)`, `.analyzing`), `rowAccessibilityLabel(_:now:)`.
-  - Analyze Again (wave 2 ticket 08, `Search/AnalyzeAgain.swift`): `AnalyzeAgainAvailability(settings:readiness:)`
-    (`.available(AnalyzeAgainDestination)` / `.unavailable(reason:)`, UI only) in
-    `SearchWindowState.analyzeAgainAvailability`; `analyzeAgainButton` (enabled, `looksDisabled`, tooltip, VoiceOver
-    hint); `pressAnalyzeAgain() -> AnalyzeAgainPress` (`.noSelection`, `.alreadyQueued`, `.unavailable(announcement:)`
-    with the "needs a model" line, `.enqueue(rowID:announcement:)`); `analyzeAgainNotQueued(rowID:reason:)`;
+  - Analyze Again (wave 2 tickets 08–09, `Search/AnalyzeAgain.swift`):
+    `AnalyzeAgainAvailability(settings:readiness:generation:)` (UI only: `.available(AnalyzeAgainDestination)`,
+    `.asksFirst(AnalyzeAgainConsent)` (set up, not allowed: Settings' `ConsentRequest` and the
+    `UserUploadRequests.generation` at the press), `.unavailable(reason:)` (not set up), `.endpointUnidentified`,
+    `.noIndex(reason:)`) in `SearchWindowState.analyzeAgainAvailability`; `analyzeAgainButton` (enabled,
+    `looksDisabled`, `isPressed` while its card is open, tooltip, VoiceOver hint); `pressAnalyzeAgain() ->
+    AnalyzeAgainPress` (`.noSelection`, `.alreadyQueued`, `.unavailable(announcement:)` with the "needs a model" or
+    "is off" line, `.askConsent(AnalyzeAgainConsentCard)`, `.enqueue(rowID:announcement:)`);
+    `analyzeAgainNotQueued(rowID:reason:)`. The consent card (ticket 09): `consentCard` (`title` = the prompt plus a
+    period, `message`, `announcement`), `allowConsent(current:) -> AnalyzeAgainConsentAllow` (`.grant(rowID:request:
+    announcement:)` only when `current` is still the captured question and generation, else `.dropped` with "The
+    destination changed. Analyze again."; `.none` with no card), `cancelConsent()`, `analyzeAgainDropped(rowID:)`,
+    `consentCardKey(_:keyCode:fieldHasFocus:) -> ConsentCardKey` (↩ allow, Esc cancel, Tab and a focused button's
+    Space pass through, the rest ignored); `escape()` closes the card first (`.cancelledConsent`), and a selection
+    change, `windowHidden()` or a failed search close it as Cancel. While the card is open nothing behind it acts:
+    `beginEditing()`, the picker toggles, `useSuggestedName(_:)`, `undoFromStatusLine(_:)` and
+    `fixSettingsFromStatusLine` say no. A typed custom endpoint URL without an identity is `.endpointUnidentified`
+    even though the gate reads `.notConfigured` for it;
     `setAnalyzeAgainJobs(_:) -> String?` (queue states: "Waiting to analyze…", "Analyzing…", held, and the selected
     row's announcement); `finishAnalyzeAgain(rowID:_: AnalyzeAgainResult) -> AnalyzeAgainFeedback` (the outcome's
     line, the turn-over, the announcement); `isAnalyzing(_:)`. Use This Name's own route:
@@ -360,7 +373,7 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     only file-level caller: on the `AnalyzerSnapshot` read once after preparing the image, right before `analyze`.
     `UserUploadRequests` issues generation-stamped `UserUploadRequest`s and `invalidateAll()`s them on a
     backend/endpoint/grant change; `request(forSelectedIn:madeIn:)` (Analyze Again) issues one only when the selected
-    destination is allowed at the click (local, or `grant(for:in:)` finds a grant); `ProcessingQueue.enqueue(_:atFront:userRequest:)` carries one with its job (either kind) for every
+    destination is allowed at the click (local, or `grant(for:in:)` finds a grant; when it isn't, the panel asks first and Allow grants through `BackendGate.granting` before a request is issued with the new generation); `ProcessingQueue.enqueue(_:atFront:userRequest:)` carries one with its job (either kind) for every
     attempt (retries, holds) and drops it when the job ends; a running job does not take on a later request. `UploadConsent.grant(for:in:)` is the shared matching rule.
   - `BackendGate.readiness(settings:hasClairicToken:) -> BackendReadiness` (`.ready`, `.needsConsent`,
     `.notConfigured(reason)`): what the UI shows and offers (the analyzer factory's hold, `mayWatch` for the folder

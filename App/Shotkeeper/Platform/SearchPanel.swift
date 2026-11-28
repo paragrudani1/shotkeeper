@@ -9,9 +9,13 @@ import SwiftUI
 final class SearchPanel: NSPanel {
     /// Called when the panel hides itself (Esc, or focus loss).
     var onDismiss: (() -> Void)?
-    /// Sees every key-down first (except while an input method is composing). Return true to consume it
-    /// (↑/↓/Return/Esc/Space never reach the text field then).
+    /// Sees every key-down first (except while an input method is composing, unless `takesKeysWhileComposing`).
+    /// Return true to consume it (↑/↓/Return/Esc/Space never reach the text field then).
     var keyHandler: ((NSEvent) -> Bool)?
+    /// True while the key handlers see keys even when an input method is composing: the consent card is open, so ↩
+    /// and Esc are Allow and Cancel and typing goes nowhere, whatever the field held when the card opened (review of
+    /// PR #47).
+    var takesKeysWhileComposing: () -> Bool = { false }
     /// Sees ⌘ shortcuts (⌘C, ⌘R, ⌘Y, ⌘1…⌘7) in `performKeyEquivalent`, before the main menu's Edit > Copy can take
     /// them (except while an input method is composing). Return true to consume.
     var commandKeyHandler: ((NSEvent) -> Bool)?
@@ -43,13 +47,15 @@ final class SearchPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, !isComposingText, keyHandler?(event) == true { return }
+        if event.type == .keyDown, !isComposingText || takesKeysWhileComposing(), keyHandler?(event) == true { return }
         super.sendEvent(event)
     }
 
     /// AppKit routes ⌘ keys through key equivalents (and the main menu), not through `sendEvent`'s key-down path.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.type == .keyDown, !isComposingText, commandKeyHandler?(event) == true { return true }
+        if event.type == .keyDown, !isComposingText || takesKeysWhileComposing(), commandKeyHandler?(event) == true {
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
 
@@ -304,6 +310,9 @@ final class SearchPanelController {
 
     /// Returns true when the key was handled.
     func handle(_ key: SearchKey) -> Bool {
+        // -1: no key code here (a panel key from a test or a SwiftUI action, not an NSEvent). It is never Tab, so
+        // only ↩, Esc and Space (with a focused card button) do anything; the event paths pass the real key code.
+        if model.state.consentCard != nil { return handleInConsentCard(key, keyCode: -1) }
         if model.state.isEditingName { return handleInNameEditor(key) }
         if let picker = model.state.datePicker { return handleInDatePicker(key, picker) }
         if let picker = model.state.sourcePicker { return handleInSourcePicker(key, picker) }
@@ -355,7 +364,7 @@ final class SearchPanelController {
             switch resultActions.analyzeAgain() {
             case .noSelection: return false
             case .alreadyQueued, .unavailable: beep()  // the line (or the disabled ✦) says why
-            case .enqueue: break
+            case .enqueue, .askConsent: break
             }
         }
         return true
@@ -376,6 +385,23 @@ final class SearchPanelController {
             return false  // caret moves, typing, deleting, copying the field's selected text
         case .reveal, .quickLook, .chip, .dateFilter, .sourceFilter, .copyText, .editName, .analyzeAgain:
             break  // ignored while editing (consumed, so they never reach the main menu)
+        }
+        return true
+    }
+
+    /// Keys while the consent card is open (wave 2 design §9, core `SearchWindowState.consentCardKey`): ↩ is Allow, Esc
+    /// is Cancel, Tab (and Space on a focused card button) go to AppKit for Full Keyboard Access, and every other key,
+    /// typing and ⌘ keys included, is consumed and ignored. The card never takes the keyboard: the search field keeps
+    /// it, and the panel stays key, so Shotkeeper is never activated. `keyCode` is -1 when only the panel key is known.
+    /// The controls behind the card are disabled while it is open (`SearchView`), so Full Keyboard Access never
+    /// focuses them and Space can't press one; core ignores them too (review of PR #47).
+    private func handleInConsentCard(_ key: SearchKey?, keyCode: Int) -> Bool {
+        switch SearchWindowState.consentCardKey(key, keyCode: keyCode, fieldHasFocus: panel.fieldHasFocus,
+                                                isComposing: panel.isComposingText) {
+        case .allow: resultActions.allowConsent()
+        case .cancel: resultActions.cancelConsent()
+        case .passThrough: return false
+        case .ignored: break
         }
         return true
     }
@@ -449,6 +475,8 @@ final class SearchPanelController {
                           editName: { [weak self] in _ = self?.resultActions.editName() },
                           analyzeAgain: { [weak self] in _ = self?.resultActions.analyzeAgain() },
                           statusLineButton: { [weak self] in self?.resultActions.statusLineButton($0) },
+                          allowConsent: { [weak self] in self?.resultActions.allowConsent() },
+                          cancelConsent: { [weak self] in self?.resultActions.cancelConsent() },
                           saveName: { [weak self] in self?.resultActions.saveName() },
                           cancelName: { [weak self] in self?.resultActions.cancelName() },
                           reveal: { [weak self] in self?.resultActions.reveal($0) },
@@ -512,6 +540,7 @@ final class SearchPanelController {
     /// Keys while Quick Look's own panel is key (the user clicked into it).
     private func handleQuickLookKey(_ event: NSEvent) -> Bool {
         guard let key = SearchKeyMap.plain(event) ?? SearchKeyMap.command(event) else { return false }
+        if model.state.consentCard != nil { return handleInConsentCard(key, keyCode: Int(event.keyCode)) }
         switch key {
         case .up, .down:
             return handle(key)
@@ -555,13 +584,30 @@ final class SearchPanelController {
             }
             self.previousApp = nil
         }
+        // While the consent card is open every key-down goes to it first, including keys that are not panel keys
+        // (typing goes nowhere, so the query can't change under the question; design §9).
+        panel.takesKeysWhileComposing = { [weak self] in
+            MainActor.assumeIsolated { self?.model.state.consentCard != nil }
+        }
         panel.keyHandler = { [weak self] event in
-            guard let self, let key = SearchKeyMap.plain(event) else { return false }
-            return MainActor.assumeIsolated { self.handle(key) }
+            guard let self else { return false }
+            return MainActor.assumeIsolated { () -> Bool in
+                if self.model.state.consentCard != nil {
+                    return self.handleInConsentCard(SearchKeyMap.plain(event), keyCode: Int(event.keyCode))
+                }
+                guard let key = SearchKeyMap.plain(event) else { return false }
+                return self.handle(key)
+            }
         }
         panel.commandKeyHandler = { [weak self] event in
-            guard let self, let key = SearchKeyMap.command(event) else { return false }
-            return MainActor.assumeIsolated { self.handle(key) }
+            guard let self else { return false }
+            return MainActor.assumeIsolated { () -> Bool in
+                if self.model.state.consentCard != nil {
+                    return self.handleInConsentCard(SearchKeyMap.command(event), keyCode: Int(event.keyCode))
+                }
+                guard let key = SearchKeyMap.command(event) else { return false }
+                return self.handle(key)
+            }
         }
         return panel
     }

@@ -93,11 +93,12 @@ extension SearchWindowState {
     public var isEditingName: Bool { nameEditor != nil }
 
     /// ⌘E or the ✎ button: the selected title becomes a field holding the file's name without its extension. Returns
-    /// false (nothing opens) without a selection, while a picker is open (the two are never open together), or while
-    /// a name is being saved.
+    /// false (nothing opens) without a selection, while a picker is open (the two are never open together), while
+    /// a name is being saved, or while the consent card is open (a control behind it must not act: with Full
+    /// Keyboard Access, ✎ then ↩ would otherwise be Allow; review of PR #47).
     @discardableResult
     public mutating func beginEditing() -> Bool {
-        guard let selected, !isPickerOpen, nameEditor?.isSaving != true else { return false }
+        guard let selected, !isPickerOpen, consentCard == nil, nameEditor?.isSaving != true else { return false }
         nameEditor = NameEditorState(rowID: selected.id, text: selected.title)
         return true
     }
@@ -214,6 +215,7 @@ extension SearchWindowState {
         dropWaitingTextCopyIfMovedOn()
         let id = selected?.id
         if let editor = nameEditor, editor.rowID != id { nameEditor = nil }
+        if let card = consentCard, card.rowID != id { consentCard = nil }  // a selection change is Cancel (design §6)
         if let pending = pendingRename, pending.rowID != id { pendingRename = nil }
         statusLines = statusLines.filter { !$0.value.clearsWhenLeft || $0.key == id }
     }

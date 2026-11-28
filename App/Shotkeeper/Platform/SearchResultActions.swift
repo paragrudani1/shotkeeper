@@ -33,6 +33,10 @@ final class SearchResultActions {
     }
     /// Issues the request and enqueues row `id` (`FileActions.analyzeAgain(rowID:)`): nil when queued, else why not.
     var enqueueAnalyzeAgain: @MainActor (Int64) -> String? = { _ in FileActions.indexNotOpen.message }
+    /// The consent card's Allow: grants the request through Settings' path (`AppCoordinator.allowUploads`, which
+    /// calls `BackendGate.granting` and so grants nothing if the settings no longer match). Set by the app delegate;
+    /// the default grants nothing.
+    var grantConsent: @MainActor (ConsentRequest) -> Void = { _ in }
     /// "Fix Settings…" in a status line: Settings › Model. Set by the app delegate.
     var fixSettings: @MainActor () -> Void = {}
     /// "Undo" on a not-saved line: undoes that record and returns where the file is now
@@ -221,10 +225,39 @@ final class SearchResultActions {
             announce(announcement)
         case .unavailable(let announcement):
             announce(announcement)
+        case .askConsent(let card):
+            announce(card.announcement)  // the card is drawn over the preview; nothing is queued or sent yet
         case .noSelection, .alreadyQueued:
             break
         }
         return press
+    }
+
+    /// Allow on the consent card (the button, or ↩). Core checks that nothing changed since the press, against the
+    /// availability read now; only then is the destination granted through Settings' path and the request issued
+    /// with the generation after that grant (`FileActions.analyzeAgain`, which reads the grant again). Anything else
+    /// sends nothing and says "The destination changed. Analyze again." `UploadConsent.decide` still decides on the
+    /// job's own snapshot right before `analyze`.
+    func allowConsent() {
+        switch model.allowConsent(current: analyzeAgainAvailability()) {
+        case .none:
+            break
+        case .dropped(_, let announcement):
+            announce(announcement)
+        case .grant(let rowID, let request, let announcement):
+            grantConsent(request)
+            model.setAnalyzeAgainAvailability(analyzeAgainAvailability())
+            if enqueueAnalyzeAgain(rowID) != nil {
+                announce(model.analyzeAgainDropped(rowID: rowID))
+            } else {
+                announce(announcement)
+            }
+        }
+    }
+
+    /// Cancel on the consent card, or a click outside it: nothing is sent and no line is left.
+    func cancelConsent() {
+        model.cancelConsent()
     }
 
     /// The queue's Analyze Again jobs changed (the coordinator's tracker).
@@ -242,7 +275,7 @@ final class SearchResultActions {
     func statusLineButton(_ action: SearchStatusLineAction) {
         switch action {
         case .useSuggestedName(let title): useSuggestion(title)
-        case .fixSettings: fixSettings()
+        case .fixSettings: if model.state.fixSettingsFromStatusLine { fixSettings() }  // not behind the consent card
         case .undo(let recordID): undoNotSaved(recordID)
         }
     }

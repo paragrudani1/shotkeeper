@@ -40,20 +40,59 @@ final class SearchAnalyzeAgainTests: XCTestCase {
 
     // MARK: Readiness and the ✦ button (design §5.1)
 
-    func testAvailabilityComesFromTheGate() {
+    func testAvailabilityComesFromTheGate() throws {
         var settings = AppSettings()
         settings.backend = .clairic
-        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .ready), .available(.cloudflare))
-        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .notConfigured("Cloudflare API token is not set")),
+        settings.uploadGrants = []
+        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .ready, generation: 0), .available(.cloudflare))
+        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .notConfigured("Cloudflare API token is not set"),
+                                                generation: 0),
                        .unavailable(reason: "Cloudflare API token is not set"))
-        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .needsConsent),
-                       .unavailable(reason: BackendGate.consentReason), "not allowed: unavailable until ticket 09")
+        // Ticket 09: set up but not allowed asks first, with Settings' question and the generation of the press.
+        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .needsConsent, generation: 3),
+                       .asksFirst(AnalyzeAgainConsent(request: try XCTUnwrap(BackendGate.consentRequest(for: settings)),
+                                                      generation: 3)))
         settings.backend = .localInkling
-        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .ready), .available(.thisMac))
+        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .ready, generation: 0), .available(.thisMac))
         settings.backend = .customEndpoint
         settings.customEndpointURL = URL(string: "http://gpu-box.lan:8080/v1")
-        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .ready),
+        XCTAssertEqual(AnalyzeAgainAvailability(settings: settings, readiness: .ready, generation: 0),
                        .available(.customEndpoint(host: "gpu-box.lan")))
+    }
+
+    /// The custom endpoint's URL, through the real gate (review of PR #47). The gate checks the URL before consent, so a
+    /// URL that names no endpoint reads `.notConfigured("Custom endpoint URL is not set")`; Analyze Again then says the
+    /// address is incomplete (design §5.3, "Not available, unidentified endpoint"). No URL at all keeps the gate's
+    /// reason, and a complete one asks first.
+    func testTheCustomEndpointURLThroughTheGate() throws {
+        func availability(_ url: String?) -> (BackendReadiness, AnalyzeAgainAvailability) {
+            var settings = AppSettings()
+            settings.backend = .customEndpoint
+            settings.customEndpointURL = url.flatMap { URL(string: $0) }
+            settings.customModelName = "inkling-2-mini"
+            settings.uploadGrants = []
+            let readiness = BackendGate.readiness(settings: settings, hasClairicToken: false)
+            return (readiness, AnalyzeAgainAvailability(settings: settings, readiness: readiness, generation: 0))
+        }
+        for incomplete in ["gpu-box.lan:8080", "ftp://gpu-box.lan/v1", "/v1/chat"] {
+            let (readiness, result) = availability(incomplete)
+            XCTAssertEqual(readiness, .notConfigured("Custom endpoint URL is not set"), incomplete)
+            XCTAssertEqual(result, .endpointUnidentified, incomplete)
+        }
+        XCTAssertEqual(SearchStatusLine.analyzeAgainUnavailable(availability("gpu-box.lan:8080").1)?.text,
+                       "Analyze Again is off: the custom endpoint's address is incomplete, so it can't be allowed. "
+                       + "Check the URL in Settings › Model.")
+
+        let (missing, off) = availability(nil)
+        XCTAssertEqual(missing, .notConfigured("Custom endpoint URL is not set"))
+        XCTAssertEqual(off, .unavailable(reason: "Custom endpoint URL is not set"))
+        XCTAssertEqual(SearchStatusLine.analyzeAgainUnavailable(off)?.text,
+                       "Analyze Again needs a model: Custom endpoint URL is not set.")
+
+        let (complete, asks) = availability("http://gpu-box.lan:8080/v1")
+        XCTAssertEqual(complete, .needsConsent)
+        guard case .asksFirst(let consent) = asks else { return XCTFail("expected to ask first, got \(asks)") }
+        XCTAssertEqual(consent.destination, .customEndpoint(host: "gpu-box.lan"))
     }
 
     func testTheButtonsTooltipsAndHints() throws {
@@ -84,6 +123,15 @@ final class SearchAnalyzeAgainTests: XCTestCase {
         XCTAssertTrue(button.looksDisabled)
         XCTAssertEqual(button.help, "Analyze Again needs a model: Cloudflare API token is not set.")
 
+        state = loaded(availability: .endpointUnidentified)
+        button = try XCTUnwrap(state.analyzeAgainButton)
+        XCTAssertTrue(button.looksDisabled)
+        XCTAssertEqual(button.help, "Analyze Again is off: the custom endpoint's address is incomplete, so it can't be "
+                       + "allowed. Check the URL in Settings › Model.")
+        state = loaded(availability: .noIndex(reason: "the index is not open"))
+        XCTAssertEqual(state.analyzeAgainButton?.help, "Analyze Again is off: the index is not open.")
+        XCTAssertEqual(state.analyzeAgainButton?.looksDisabled, true)
+
         XCTAssertNil(SearchWindowState().analyzeAgainButton, "no selection")
     }
 
@@ -108,12 +156,11 @@ final class SearchAnalyzeAgainTests: XCTestCase {
         XCTAssertEqual(state.pressAnalyzeAgain(), .alreadyQueued)
     }
 
-    /// Interim until ticket 09: not allowed (or not set up) → "Analyze Again needs a model: <reason>." with Fix
-    /// Settings…; nothing is queued.
+    /// Not set up → "Analyze Again needs a model: <reason>." with Fix Settings…; nothing is queued (design §5.3).
     func testAPressWhenNotAvailableExplainsAndQueuesNothing() {
-        var state = loaded(availability: .unavailable(reason: BackendGate.consentReason))
+        var state = loaded(availability: .unavailable(reason: "Cloudflare API token is not set"))
         let press = state.pressAnalyzeAgain()
-        let expected = "Analyze Again needs a model: \(BackendGate.consentReason)."
+        let expected = "Analyze Again needs a model: Cloudflare API token is not set."
         XCTAssertEqual(press, .unavailable(announcement: expected))
         XCTAssertEqual(state.statusLine?.text, expected)
         XCTAssertEqual(state.statusLine?.button, SearchStatusLineButton(title: "Fix Settings…", action: .fixSettings))
@@ -122,6 +169,20 @@ final class SearchAnalyzeAgainTests: XCTestCase {
 
         var none = SearchWindowState()
         XCTAssertEqual(none.pressAnalyzeAgain(), .noSelection)
+
+        state = loaded(availability: .endpointUnidentified)
+        let off = "Analyze Again is off: the custom endpoint's address is incomplete, so it can't be allowed. Check the "
+            + "URL in Settings › Model."
+        XCTAssertEqual(state.pressAnalyzeAgain(), .unavailable(announcement: off))
+        XCTAssertEqual(state.statusLine?.lead, "Analyze Again is off:")
+        XCTAssertEqual(state.statusLine?.button, SearchStatusLineButton(title: "Fix Settings…", action: .fixSettings))
+        XCTAssertNil(state.consentCard, "never asked: it can't be allowed")
+        XCTAssertTrue(state.analyzeAgainJobs.isEmpty)
+
+        state = loaded(availability: .noIndex(reason: "the index is not open"))
+        XCTAssertEqual(state.pressAnalyzeAgain(), .unavailable(announcement: "Analyze Again is off: the index is not open."))
+        XCTAssertNil(state.statusLine?.button, "Settings can't fix it")
+        XCTAssertTrue(state.analyzeAgainJobs.isEmpty)
     }
 
     /// The app could not issue a request after all (the destination changed between the availability and the click):

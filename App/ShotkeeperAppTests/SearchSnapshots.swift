@@ -42,6 +42,12 @@ enum SearchSnapshots {
             UISnapshot("search-analyze-paused") { Fixtures.searchAnalyze(.paused) },
             UISnapshot("search-analyze-failed") { Fixtures.searchAnalyze(.failed) },
             UISnapshot("search-row-indicators") { Fixtures.searchAnalyze(.rowIndicators) },
+            // Analyze Again asks first (wave 2 ticket 09, design §5.3, §6): the consent card, a dropped request, not
+            // available.
+            UISnapshot("search-consent") { Fixtures.searchAnalyze(.consentCloudflare) },
+            UISnapshot("search-consent-custom-endpoint") { Fixtures.searchAnalyze(.consentCustomEndpoint) },
+            UISnapshot("search-analyze-dropped") { Fixtures.searchAnalyze(.dropped) },
+            UISnapshot("search-analyze-unavailable") { Fixtures.searchAnalyze(.unavailable) },
         ]
     }
 }
@@ -197,6 +203,20 @@ extension Fixtures {
     /// Analyze Again states (wave 2 ticket 08) on the selected invoice (row 2), through core's state machine.
     enum AnalyzeSnapshot {
         case waiting, analyzing, held, renamed, keptYourName, keptRestored, excluded, paused, failed, rowIndicators
+        case consentCloudflare, consentCustomEndpoint, dropped, unavailable
+    }
+
+    /// The question Settings asks for `backend`, not allowed yet (ticket 09's card shows it word for word).
+    static func consentAvailability(_ backend: AppSettings.Backend) -> AnalyzeAgainAvailability {
+        var settings = AppSettings()
+        settings.backend = backend
+        settings.clairicAccountID = "0123456789abcdef0123456789abcdef"
+        settings.customEndpointURL = URL(string: "http://gpu-box.lan:8080/v1")
+        settings.customModelName = "inkling-2-mini"
+        settings.uploadGrants = []
+        // The real gate's answer (a saved token for Cloudflare): set up, not allowed.
+        let readiness = BackendGate.readiness(settings: settings, hasClairicToken: true)
+        return AnalyzeAgainAvailability(settings: settings, readiness: readiness, generation: 0)
     }
 
     static func searchAnalyze(_ stage: AnalyzeSnapshot) -> some View {
@@ -249,6 +269,17 @@ extension Fixtures {
         case .rowIndicators:
             // Design §5.4: analyzing (spinner), queued (clock) and held (clock in the warning color) on three rows.
             _ = state.setAnalyzeAgainJobs([rows[0].id: .running, id: .queued, rows[2].id: .held(.offline)])
+        case .consentCloudflare:
+            state.analyzeAgainAvailability = consentAvailability(.clairic)
+            _ = state.pressAnalyzeAgain()
+        case .consentCustomEndpoint:
+            state.analyzeAgainAvailability = consentAvailability(.customEndpoint)
+            _ = state.pressAnalyzeAgain()
+        case .dropped:
+            finished(.skipped(.awaitingConsent))
+        case .unavailable:
+            state.analyzeAgainAvailability = .unavailable(reason: "Cloudflare API token is not set")
+            _ = state.pressAnalyzeAgain()
         }
         return state
     }

@@ -14,6 +14,9 @@ struct SearchViewActions {
     var analyzeAgain: () -> Void
     /// A status line's button: Use This Name, Fix Settings….
     var statusLineButton: (SearchStatusLineAction) -> Void
+    /// The consent card's Allow (↩) and Cancel (esc, or a click outside it) (wave 2 ticket 09).
+    var allowConsent: () -> Void = {}
+    var cancelConsent: () -> Void = {}
     var saveName: () -> Void
     var cancelName: () -> Void
     var reveal: (URL) -> Void
@@ -43,9 +46,11 @@ struct SearchView: View {
         VStack(spacing: 0) {
             searchRow
             chipRow
+                .disabled(isAskingConsent)
             Divider()
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .disabled(isAskingConsent)
             Divider()
             footer
         }
@@ -55,6 +60,12 @@ struct SearchView: View {
         }
         .overlayPreferenceValue(FilterPillAnchorKey.self) { anchors in
             pickerOverlay(anchors)
+        }
+        .overlayPreferenceValue(PreviewAreaAnchorKey.self) { area in
+            if let card = model.state.consentCard {
+                SearchConsentOverlay(card: card, previewArea: area, allow: actions.allowConsent,
+                                     cancel: actions.cancelConsent)
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
@@ -68,7 +79,18 @@ struct SearchView: View {
         .onChange(of: model.state.isEditingName) { _, editing in
             if !editing { fieldFocused = !model.state.isPickerOpen }
         }
+        // Full Keyboard Access may have moved the focus to the card's Cancel or Allow: the field gets it back when the
+        // card closes.
+        .onChange(of: isAskingConsent) { _, asking in
+            if !asking { fieldFocused = searchFieldKeepsFocus }
+        }
     }
+
+    /// The consent card is open (wave 2 ticket 09). Everything behind it except the search field is disabled, so
+    /// Full Keyboard Access cycles only the field, Cancel and Allow, and Space can't press a control behind the card
+    /// (review of PR #47; core ignores those controls too). The field keeps the keyboard; the panel routes ↩ and Esc to
+    /// the card and swallows typing.
+    private var isAskingConsent: Bool { model.state.consentCard != nil }
 
     /// Neither a picker nor the name editor holds the focus.
     private var searchFieldKeepsFocus: Bool {
@@ -134,6 +156,7 @@ struct SearchView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .disabled(isAskingConsent)
                 .accessibilityLabel("Clear search")
                 .help("Clear search")
             }
@@ -175,11 +198,14 @@ struct SearchView: View {
                 SearchResultList(model: model, actions: actions)
                     .frame(width: Self.listWidth)
                 Divider()
-                if let item = model.selected {
-                    SearchPreview(item: item, model: model, actions: actions)
-                } else {
-                    Color.clear
+                Group {
+                    if let item = model.selected {
+                        SearchPreview(item: item, model: model, actions: actions)
+                    } else {
+                        Color.clear
+                    }
                 }
+                .anchorPreference(key: PreviewAreaAnchorKey.self, value: .bounds) { $0 }
             }
         case .noMatch(let message):
             SearchMessageView(symbol: "magnifyingglass", tint: .secondary, title: message.title, message: message.message) {
