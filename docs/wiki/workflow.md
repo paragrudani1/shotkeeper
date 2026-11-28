@@ -558,3 +558,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: **PR #38** (wave 3 04, Search in Shotkeeper plus the Siri phrases) opened; review started. It adds a
   front-app tracker so that Esc after a Shortcuts-opened panel gives focus back to the previous app (⌥⌘S unchanged).
   The CI metadata check now also asserts `autoShortcuts` and `openAppWhenRun`.
+- 2026-11-28: PR #37 fixes pushed (`f1950f1`). New column `text_status_before_run` (NULL, `not_requested` or
+  `failed`), added by **amending the unshipped migration 3**; local v3 dev databases must be deleted. `requestText`
+  takes a row out of the run, ⇧⌘C on any pending row calls `readNow`, and Stop returns ids so waiting copies are
+  cancelled. Both of the reviewer's cases failed before the fix and pass after. New `recordManualRename` writes title
+  and note in one statement. **Wave 2 merge hazard:** that statement must also set `title_source = 'user'`, or hand
+  renames lose their mark. A re-check started.
