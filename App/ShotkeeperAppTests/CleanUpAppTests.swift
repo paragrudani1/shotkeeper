@@ -73,7 +73,7 @@ final class CleanUpAppTests: TempDirectoryTestCase {
         let running = Task { await check.check() }
         check.stop()
         await running.value
-        XCTAssertTrue([.checkStopped, .list].contains(check.state.body), "stopped, or finished before Stop arrived")
+        XCTAssertTrue([CleanUpReviewState.Body.checkStopped, .list].contains(check.state.body), "stopped, or finished before Stop arrived")
         check.stop()  // nothing to stop: no change
     }
 

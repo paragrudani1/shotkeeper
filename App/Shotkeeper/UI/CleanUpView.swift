@@ -120,7 +120,7 @@ struct CleanUpFooter: View {
             }
             Text(state.footerText)
                 .font(.system(size: 13))
-                .foregroundStyle(state.tickedCount > 0 ? AnyShapeStyle(.primary) : AnyShapeStyle(Brand.secondaryText))
+                .foregroundStyle(state.tickedCount > 0 ? AnyShapeStyle(HierarchicalShapeStyle.primary) : AnyShapeStyle(Brand.secondaryText))
                 .monospacedDigit()
             if state.showsTickedToggle {
                 Button(state.showOnlyTicked ? CleanUpText.showAll : CleanUpText.showOnlyTicked) {

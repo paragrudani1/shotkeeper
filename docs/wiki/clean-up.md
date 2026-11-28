@@ -24,3 +24,36 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
 - 2026-11-28: left as is: `SetupView`'s "It never deletes a file" stays true (the Trash is not deletion) and
   `WorkspaceActions`'s comment stays true (it still moves nothing). Ticket 07 decides whether setup copy mentions
   Clean Up.
+
+## Ticket 05: the Clean Up window, duplicates (read-only)
+- 2026-11-28 (`c15247e`): **the plan** is `ScreenshotProcessor.cleanUpPlan(scope:digest:progress:)` in
+  `ScreenshotProcessor+CleanUp.swift`; ticket 06 adds the spec's `age:lastUsed:` half. It reads only sizes seen
+  twice **with a `done` copy among them** (a size bucket with no `done` row can't produce a listed group, so it is
+  never read), digests them with `ContentDigest` (FNV-1a 64 over every byte, 1 MiB chunks), and lists a group only
+  with a `done` copy. Rows are matched to files by symlink-resolved path. Groups are ordered newest kept copy first.
+- 2026-11-28 (`c15247e`): **scope details** the spec left open. A file directly in the watched folder is judged by
+  the watched folder's rule (row or screenshot name) even when that folder is also the organized folder or inside
+  it. Packages are found with `isPackage` on macOS plus a fixed extension list (`CleanUpScope.packageExtensions`) so
+  Linux tests check the same rule. `skipped.outsideScope` counts image files the walk saw and the scope refused
+  (symbolic links, non-screenshots without a row in the watched folder); hidden files are never looked at, so they
+  aren't counted. `skipped.stillProcessing` counts files with a non-`done` row that are not shown in a listed group.
+  A subfolder that can't be listed is left out silently; only the two roots report `missing`/`unreadable`.
+- 2026-11-28 (`c15247e`): **departures from the design**, ticket 05:
+  1. The list is a `ScrollView` with a `LazyVStack` and pinned section headers, not a SwiftUI `List` (design §2):
+     selection is our indigo tint and ↑/↓/Space are handled by the view (`focusable(interactions: .edit)`,
+     `onKeyPress`), so Space can never Quick Look or scroll.
+  2. A `done` copy restored with Undo that is not the Keep copy is shown with a disabled checkbox and the note
+     "Restored with Undo" (the run would skip it as `restoredByUndo`; design §5.2 has no note for it).
+  3. A sixth Keep tooltip, "Kept: the copies are alike, so the first by name is kept", when every rule ties and
+     the shortest path decided (design §5.2 lists five).
+  4. "3,512 files checked at 4:24 PM." shows from 1,000 files checked (design §6 "Many results" gives no number).
+  5. The centered "Can't find your folders" state also covers neither folder being listable for other reasons
+     ("Can't open your folders" when none is missing).
+  6. Show Only Ticked with nothing ticked says "No ticked copies." under the Duplicates header.
+  7. ⌘⌫ beeps until ticket 07 wires Move to Trash… (the button stays disabled).
+- 2026-11-28: **real-Mac checks for ticket 05 not run** (no Mac here; they go to ticket 10's list): Space ticks in
+  the list without Quick Look or scrolling; ⌘Y Quick Look from this regular window (`quickLookPreview`, with the app
+  delegate also answering `acceptsPreviewPanelControl` for the search panel); the zero-size key-command buttons
+  (⌘K, ⌘Y, ⌘R, ⌘A, ⇧⌘A, ⌘T, ⌘., ⌘W) reaching the window before the SwiftUI main menu's Select All/Close; pinned
+  headers; scrolling 1,000 rows; both Keyboard navigation settings; VoiceOver. **Listing time on a few thousand
+  files is not measured yet** (spec "Exact duplicates", "Further Notes"): add the numbers here when measured.

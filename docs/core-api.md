@@ -159,6 +159,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `titleSource: TitleSource?` (wave 2): `.user` = a name the user typed (Analyze Again keeps it), `.model` or nil =
     the model's title or the original name.
   - `ContentFingerprint.compute(for:)`: size + mtime + first 64 KiB (not a security hash).
+  - `ContentDigest.compute(for:) -> UInt64` (`Files/ContentDigest.swift`, clean-up ticket 05): FNV-1a 64 over every
+    byte, read in 1 MiB chunks. Groups exact copies for Clean Up; never stored, not the safety check (ticket 07
+    compares bytes before a move).
 - **Text/** (wave 1, on-device text recognition; the text never leaves the Mac)
   - `TextRecognizer` (port): `recognizedBy` (what `text_recognized_by` records) and `recognize(_ url:) async throws ->
     [RecognizedLine]` (`text`, `confidence`, `boundingBox: NormalizedBox`, normalized with the origin at the bottom
@@ -267,6 +270,46 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       that can't be written moves the file back and fails it; cancelling the task stops between files. Never analyzes.
     - Undo flags the file in the index (`restoredByUndo`); `process` then returns `.skipped(.restoredByUndo)` for it forever,
       also after a restart and after the file changed.
+    - Clean Up, duplicates (`ScreenshotProcessor+CleanUp.swift`, clean-up ticket 05; ticket 06 adds the Never opened
+      half, the spec's `age:lastUsed:`): `cleanUpPlan(scope:digest:progress:) throws -> CleanUpPlan`. Read-only (no
+      file, row, undo line or setting written; no analyzer). Walks the `CleanUpScope`, groups by size, digests only
+      sizes seen twice with a `done` copy (`digest` defaults to `ContentDigest.compute`; tests inject one), lists a
+      group only with a `done` copy. `CleanUpPlan`: `watched`/`organized` `FolderState` (`.notSet`, `.listed`,
+      `.missing`, `.unreadable`), `duplicateGroups` (`CleanUpGroup`: `id`, `copies` in the default Keep order,
+      `defaultKeep`, `keepReason: CleanUpKeepReason`, `size`; newest kept copy first), `skipped` (`unreadable`,
+      `outsideScope`, `stillProcessing`), `filesChecked`, `knownScreenshots` (`done` rows), `checkedAt` (the injected
+      clock). `CleanUpCandidate`: `url`, `rowID`, `size`, `capturedAt` (row, else file creation, else modification
+      date), `fingerprint` (`ContentFingerprint` at listing, ticket 07's "changed" check), `location`
+      (`CleanUpScope.Location`), `rowState` (`.rowless`, `.indexed`, `.restoredByUndo`, `.stillBeingNamed`), `title`,
+      `canBeTicked`, `isDone`. Default Keep: restored by Undo, `done` row, inside the organized folder, oldest, shortest
+      path then alphabetical. `progress` gets `CleanUpProgress.listing(files:)` every 100 files and
+      `.comparing(done:total:)` per digest; a cancelled task throws `CancellationError` between files. Index read
+      errors are thrown.
+- **CleanUp/** (clean-up wave 4; the app renders `CleanUpReviewState`)
+  - `CleanUpScope(settings:watchedFolder:detector:)` / `(watchedFolder:organizedFolder:detector:)`: where Clean Up
+    looks. `location(of:hasRow:) -> Location?` (`.watched`, `.organized(subfolder:)`, nil = out of scope): a regular
+    file (no symbolic link), image extension, not hidden, no hidden folder or package below the organized folder,
+    symlink-resolved folder compared by path components; in the watched folder only with a row or a screenshot name.
+    The walk never enters hidden folders, so `~/.Trash` and `.Trashes` are never listed. Ticket 07 calls
+    `location(of:hasRow:)` again right before each move.
+  - `CleanUpReviewState(watchedName:organizedName:sameFolder:format:)`: the window's state. `startCheck()`,
+    `report(_:)`, `stopCheck()`, `failCheck()`, `finishCheck(_:)` (keeps ticks and Keep choices on files with the
+    same path and fingerprint); `body` (`.checking`, `.checkStopped`, `.noFolders`, `.foldersUnavailable`,
+    `.indexEmpty`, `.indexError`, `.list`), `headerLine`, `headerDetail`, `banners`, `checkingTitle`,
+    `duplicatesSummary`, `groups` (`GroupRow` with `CopyRow`s: name, folder, date, Keep and its tooltip, tick,
+    `canTick`, `note`, selection, VoiceOver label), `visibleRowPaths`, `tickedCount`, `tickedBytes`, `footerText`,
+    `stackPaths`, `showingTickedLine`, `showsTickedToggle`, `canMoveToTrash` (false until ticket 07),
+    `canSelectAll/None(_:)`, `selectedSection`; actions `toggleTick(_:) -> TickOutcome`, `keep(_:) -> KeepOutcome`
+    (swaps the two copies' states), `selectAll/None(_:)`, `toggleShowOnlyTicked()`, `dropLingering()`, `select(_:)`,
+    `moveSelection(by:)`; `announcement(for:)` for VoiceOver, `checkFinishedAnnouncement`. `CleanUpSection`:
+    `.duplicates` (06 adds Never opened).
+  - `CleanUpText` (the window's words), `CleanUpFormat` (`size(_:)` in Finder's decimal units, `count(_:)` with
+    grouping, `date(_:)`, `time(_:)` with an injected calendar and locale).
+  - App: `CleanUpCheck` (`coordinator.fileActions.cleanUp`, `App/Shotkeeper/Coordinator/FileActions+CleanUp.swift`)
+    runs `cleanUpPlan` off the main actor with `check()` / `stop()` and applies the user's actions; the scope comes
+    from `AppCoordinator` (`FolderCapture.cleanUpWatchedFolder` and the settings). Views: `UI/CleanUpView.swift`,
+    `CleanUpRows.swift`, `CleanUpStateViews.swift`; window id `clean-up` (`AppDelegate.showCleanUp()`). Quick Look and
+    Reveal in this window never count as opened.
 - **Feedback/** (UI wording and rules for the toast and the menu; the app only renders)
   - `ToastBatcher`: `beginRun(_:)` (Process existing), `record(_ event: ScreenshotEvent, at:) -> ToastContent?`. One summary
     for > 3 counted files within 10 s or for a run; counts renamed/moved and excluded files.
