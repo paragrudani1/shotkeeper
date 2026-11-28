@@ -21,7 +21,8 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
   core, Esc order, newest-taken order with a date, no-match buttons, the `screenshots_taken_at` query plan, one clock
   and calendar for index and panel, real-Mac checks (2026-11-28). Ticket 06's Copy Text: the badge on the image
   (a departure from a button), ⇧⌘C, the late-copy rule, the panel refreshing on index changes, the interim
-  never-read behaviour until 07 (2026-11-28).
+  never-read behaviour until 07 (2026-11-28). Tickets 07 and 08: read on demand, "Read Text in Existing
+  Screenshots…", column `text_status_before_run` (migration 3 amended before release), Stop and Copy Text (2026-11-28).
 - [subfolders-and-retitle](subfolders-and-retitle.md): wave 2 (subfolders, Edit name, Analyze Again): consent
   generalized as `UserUploadAuthorization`, CODING_STANDARDS #2 reworded; index migration 4 `title_source` with the
   note backfill, `rename(_:to:asSuggestedTitle:)` (2026-11-28).
@@ -55,7 +56,7 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
 - [../research/capture-types.md](../research/capture-types.md): screen recordings (naming, finishing, frames, cost) and clipboard screenshots (pasteboard, privacy alert from macOS 27.2) (2026-11-28).
 - [../research/auto-update.md](../research/auto-update.md): Sparkle 2 on an ad-hoc build: EdDSA-only trust, keychain and privacy prompts after each update, quarantine, self-signed option, release flow (2026-11-28).
 - [../research/openrouter.md](../research/openrouter.md): OpenRouter + Inkling 2 Mini: parameters per provider, reasoning switch, logprobs, headers, usage/cost, privacy routing, errors (2026-11-22).
-- [../research/vision-ocr-settings.md](../research/vision-ocr-settings.md): Vision OCR settings sweep for ticket 04: `scripts/measure-vision.swift` (macOS only, type-checked and sample-run in `macos-app` CI), how Parag runs it; results pending (2026-11-28).
+- [../research/vision-ocr-settings.md](../research/vision-ocr-settings.md): Vision OCR settings sweep for ticket 04: `scripts/measure-vision.swift` (macOS only, type-checked and sample-run in `macos-app` CI), how Parag runs it; results and the chosen settings (`.accurate`, 1/32, language correction off), the 28.9 s first-read outlier, known errors (2026-11-28).
 
 ## Code map
 - [../core-api.md](../core-api.md): public core types and how the macOS app wires them.

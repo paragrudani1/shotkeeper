@@ -5,17 +5,21 @@ import XCTest
 
 /// Copy Text in the panel (wave 1 ticket 06): ⇧⌘C and the badge perform core's `CopyTextOutcome` on a private
 /// pasteboard, with the pills and VoiceOver announcements, and a waiting copy follows the late-copy rule through a real
-/// in-memory index and its change feed. The rules are core's (`SearchCopyTextTests`).
+/// in-memory index and its change feed. Ticket 07: a never-read row and "Read text again" ask the runner to read the
+/// row now. The rules are core's (`SearchCopyTextTests`, `TextRecognitionRunnerTests`).
 @MainActor
 final class SearchCopyTextAppTests: XCTestCase {
-    /// The panel over an in-memory index, with a private pasteboard and recorded announcements and beeps.
+    /// The panel over an in-memory index, with a private pasteboard and recorded announcements. Read requests are
+    /// recorded and marked in the index the way the runner's `readNow` marks them (`ScreenshotIndex.requestText`);
+    /// the test then writes the result the runner would.
     @MainActor
     private final class Harness {
         let index: ScreenshotIndex
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("shotkeeper-test-\(UUID().uuidString)"))
         let controller: SearchPanelController
         var announced: [String] = []
-        var beeps = 0
+        var readRequests: [Int64] = []
+        var readFails = false
 
         init(debounce: Duration = .zero) throws {
             let index = try ScreenshotIndex.inMemory()
@@ -26,7 +30,11 @@ final class SearchCopyTextAppTests: XCTestCase {
             controller.indexChanges = { index.changes() }
             controller.resultActions.pasteboard = pasteboard
             controller.resultActions.announce = { [unowned self] in self.announced.append($0) }
-            controller.resultActions.beep = { [unowned self] in self.beeps += 1 }
+            controller.resultActions.readText = { [unowned self] id in
+                self.readRequests.append(id)
+                if self.readFails { throw CocoaError(.fileWriteOutOfSpace) }
+                return try self.index.requestText(id: id)
+            }
         }
 
         func close() {
@@ -40,7 +48,7 @@ final class SearchCopyTextAppTests: XCTestCase {
     private var pasteboard: NSPasteboard { harness.pasteboard }
     private var controller: SearchPanelController { harness.controller }
     private var announced: [String] { harness.announced }
-    private var beeps: Int { harness.beeps }
+    private var readRequests: [Int64] { harness.readRequests }
 
     /// A fresh harness for the test; the test closes it (`defer { close() }`).
     private func start(debounce: Duration = .zero) throws {
@@ -115,6 +123,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         XCTAssertNil(controller.model.state.copyTextBadge, "no badge for a screenshot without text")
     }
 
+    /// ⇧⌘C on a failed row only shows why; it doesn't re-read (the badge does).
     func testAFailedReadShowsWhy() async throws {
         try start()
         defer { close() }
@@ -123,6 +132,8 @@ final class SearchCopyTextAppTests: XCTestCase {
         XCTAssertEqual(controller.model.pill, .problem("The text could not be read."))
         XCTAssertEqual(announced, ["The text could not be read."])
         XCTAssertEqual(controller.model.state.copyTextBadge, .readAgain)
+        await controller.resultActions.readRequest?.value
+        XCTAssertEqual(readRequests, [], "⇧⌘C does not re-read")
     }
 
     func testAFileMissingAtReadTimeGetsTheMissingFileSentence() async throws {
@@ -133,17 +144,101 @@ final class SearchCopyTextAppTests: XCTestCase {
         XCTAssertEqual(controller.model.pill, .problem(SearchWindowState.missingFileMessage))
     }
 
-    /// Interim until ticket 07: a never-read row has no badge and ⇧⌘C beeps.
-    func testANeverReadRowBeeps() async throws {
+    // MARK: Ticket 07: never read, and "Read text again"
+
+    /// The runner's write for row `row` (what `TextRecognitionRunner` stores after reading it).
+    private func finishRead(_ row: IndexedScreenshot, _ result: TextRecognitionResult) throws {
+        XCTAssertTrue(try index.setRecognizedText(result, recognizedBy: "test", id: row.id,
+                                                  ifContentHash: row.contentHash, ifPath: row.path))
+    }
+
+    /// A never-read row shows the same badge as a ready one; ⇧⌘C reads it now, says "Reading text", and copies when
+    /// the text arrives (late-copy rule).
+    func testCopyTextOnANeverReadRowReadsItThenCopies() async throws {
+        try start()
+        defer { close() }
+        let row = try await show(status: nil)
+        XCTAssertEqual(controller.model.state.copyTextBadge, .copyText, "looks the same as a ready row")
+        XCTAssertTrue(controller.handle(.copyText))
+        await controller.resultActions.readRequest?.value
+        XCTAssertEqual(readRequests, [row.id], "read now, ahead of the queue")
+        XCTAssertEqual(announced, ["Reading text"])
+        XCTAssertNil(controller.model.pill)
+        let reading = await waitUntil { self.controller.model.state.copyTextBadge == .reading }
+        XCTAssertTrue(reading, "the badge switches to reading after the mark's refresh")
+        try finishRead(row, .text("Receipt 2024-03"))
+        let copied = await waitUntil { self.pasteboard.string(forType: .string) == "Receipt 2024-03" }
+        XCTAssertTrue(copied)
+        XCTAssertEqual(pasteboard.pasteboardItems?.first?.types, [.string])
+        XCTAssertEqual(controller.model.pill, .textCopied)
+        XCTAssertEqual(announced, ["Reading text", "Text copied"])
+    }
+
+    /// The badge on a never-read row does what ⇧⌘C does.
+    func testTheBadgeOnANeverReadRowReadsItThenCopies() async throws {
+        try start()
+        defer { close() }
+        let row = try await show(status: nil)
+        controller.resultActions.clickCopyTextBadge()
+        await controller.resultActions.readRequest?.value
+        XCTAssertEqual(readRequests, [row.id])
+        try finishRead(row, .text("Receipt 2024-03"))
+        let copied = await waitUntil { self.pasteboard.string(forType: .string) == "Receipt 2024-03" }
+        XCTAssertTrue(copied)
+    }
+
+    /// Switching rows while a never-read row is being read leaves the clipboard alone; the text is still stored.
+    func testSwitchingRowsDuringTheReadLeavesTheClipboardAlone() async throws {
+        try start()
+        defer { close() }
+        var older = ScreenshotRow.make("Older", processedAt: Date(timeIntervalSinceNow: -60), type: .receipt)
+        older.textStatus = .done
+        older.recognizedText = "older text"
+        try index.save(older)
+        let row = try await show(status: nil)
+        XCTAssertTrue(controller.handle(.copyText))
+        await controller.resultActions.readRequest?.value
+        let before = pasteboard.changeCount
+        controller.model.moveSelection(by: 1)
+        try finishRead(row, .text("Receipt 2024-03"))
+        let refreshed = await waitUntil { self.controller.model.state.items.first { $0.id == row.id }?.textStatus == .done }
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(pasteboard.changeCount, before)
+        XCTAssertEqual(announced, ["Reading text"])
+    }
+
+    /// "Read text again" re-queues the failed row and switches to reading; when the read succeeds the badge reads Copy
+    /// Text and nothing is copied (the user didn't ask to copy).
+    func testReadTextAgainReadsTheRowAndCopiesNothing() async throws {
+        try start()
+        defer { close() }
+        let row = try await show(status: .failed, error: TextRecognitionRunner.fileMissingReason)
+        let before = pasteboard.changeCount
+        controller.resultActions.clickCopyTextBadge()
+        await controller.resultActions.readRequest?.value
+        XCTAssertEqual(readRequests, [row.id])
+        let reading = await waitUntil { self.controller.model.state.copyTextBadge == .reading }
+        XCTAssertTrue(reading, "the badge switches to reading")
+        XCTAssertNil(controller.model.pill, "no error pill for the badge")
+        try finishRead(row, .text("Boarding pass"))
+        let ready = await waitUntil { self.controller.model.state.copyTextBadge == .copyText }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(pasteboard.changeCount, before, "nothing is copied")
+        XCTAssertNil(controller.model.pill)
+        XCTAssertEqual(announced, [])
+    }
+
+    /// The request could not be stored (the index refused the write): say the text could not be read.
+    func testARequestThatCannotBeStoredSaysTheTextCouldNotBeRead() async throws {
         try start()
         defer { close() }
         try await show(status: nil)
-        let before = pasteboard.changeCount
+        harness.readFails = true
         XCTAssertTrue(controller.handle(.copyText))
-        XCTAssertEqual(beeps, 1)
-        XCTAssertEqual(pasteboard.changeCount, before)
-        XCTAssertNil(controller.model.pill)
-        XCTAssertNil(controller.model.state.copyTextBadge)
+        await controller.resultActions.readRequest?.value
+        XCTAssertEqual(controller.model.pill, .problem("The text could not be read."))
+        XCTAssertEqual(announced, ["Reading text", "The text could not be read."])
+        XCTAssertNil(controller.model.state.waitingTextCopy, "a later read of the row copies nothing")
     }
 
     func testWithoutASelectionTheKeyIsNotHandled() throws {
@@ -185,7 +280,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         XCTAssertEqual(controller.model.state.copyTextBadge, .reading)
         XCTAssertTrue(controller.handle(.copyText))
         XCTAssertNil(controller.model.pill)
-        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash)
+        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash, ifPath: row.path)
         let copied = await waitUntil { self.pasteboard.string(forType: .string) == "Order #A-20417" }
         XCTAssertTrue(copied, "the row's `.updated` change refreshed the panel and the copy happened")
         XCTAssertEqual(controller.model.pill, .textCopied)
@@ -201,7 +296,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         XCTAssertTrue(controller.handle(.copyText))
         pasteboard.clearContents()
         pasteboard.setString("copied meanwhile", forType: .string)
-        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash)
+        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash, ifPath: row.path)
         let refreshed = await waitUntil { self.controller.model.state.copyTextBadge == .copyText }
         XCTAssertTrue(refreshed)
         XCTAssertEqual(pasteboard.string(forType: .string), "copied meanwhile")
@@ -217,10 +312,46 @@ final class SearchCopyTextAppTests: XCTestCase {
         XCTAssertTrue(controller.handle(.copyText))
         let before = pasteboard.changeCount
         controller.hide()
-        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash)
+        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash, ifPath: row.path)
         controller.model.refresh()
         await controller.model.waitForPendingSearch()
         XCTAssertEqual(pasteboard.changeCount, before)
+    }
+
+    /// Story 36 (PR #37 review): ⇧⌘C on a queued row reads it now, ahead of the queue. A row queued by "Read Text in
+    /// Existing Screenshots…" leaves that run, so Stop leaves it queued and the copy still happens.
+    func testShiftCommandCOnARowQueuedByARunReadsItNowAndStopLeavesIt() async throws {
+        try start()
+        defer { close() }
+        var row = try await show(status: nil)
+        XCTAssertEqual(try index.queueExistingForText(), [row.id])
+        await controller.model.waitForPendingSearch()
+        let queued = await waitUntil { self.controller.model.state.copyTextBadge == .reading }
+        XCTAssertTrue(queued)
+
+        XCTAssertTrue(controller.handle(.copyText))
+        await controller.resultActions.readRequest?.value
+        XCTAssertEqual(readRequests, [row.id], "read now, ahead of the queue")
+        XCTAssertNil(try index.lookup(id: row.id)?.textStatusBeforeRun, "no longer the run's")
+        let putBack = try await ReadExistingText(index: index).stop()
+        XCTAssertEqual(putBack, [], "Stop leaves it")
+        row = try XCTUnwrap(index.lookup(id: row.id))
+        XCTAssertEqual(row.textStatus, .pending)
+        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash, ifPath: row.path)
+        let copied = await waitUntil { self.pasteboard.string(forType: .string) == "Order #A-20417" }
+        XCTAssertTrue(copied)
+    }
+
+    /// The backstop: rows Stop put back drop a Copy Text waiting for them; a copy waiting for another row is kept.
+    func testRowsPutBackByStopDropTheirWaitingCopy() async throws {
+        try start()
+        defer { close() }
+        let row = try await show(status: .pending)
+        XCTAssertTrue(controller.handle(.copyText))
+        controller.resultActions.readsCancelled([row.id + 1])
+        XCTAssertEqual(controller.model.state.waitingTextCopy?.id, row.id)
+        controller.resultActions.readsCancelled([row.id])
+        XCTAssertNil(controller.model.state.waitingTextCopy)
     }
 
     // MARK: The change feed (refreshes while the panel is shown)
@@ -250,7 +381,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         let before = controller.model.searchesRun
         for row in rows {
             try index.setRecognizedText(.text("Total \(row.id)"), recognizedBy: "test", id: row.id,
-                                        ifContentHash: row.contentHash)
+                                        ifContentHash: row.contentHash, ifPath: row.path)
         }
         let refreshed = await waitUntil { self.controller.model.searchesRun > before }
         XCTAssertTrue(refreshed, "the changes refreshed the panel")
@@ -267,7 +398,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         let rows = try await showPendingRows(3)
         let before = controller.model.searchesRun
         controller.model.setText("Receipt 2")
-        try index.setRecognizedText(.text("Total"), recognizedBy: "test", id: rows[0].id, ifContentHash: rows[0].contentHash)
+        try index.setRecognizedText(.text("Total"), recognizedBy: "test", id: rows[0].id, ifContentHash: rows[0].contentHash, ifPath: rows[0].path)
         let searched = await waitUntil { self.controller.model.searchesRun > before }
         XCTAssertTrue(searched)
         try await Task.sleep(for: .milliseconds(400))
@@ -286,7 +417,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         await controller.model.waitForPendingSearch()
         let before = controller.model.searchesRun
         let feed = index.changes()  // a subscriber of our own, to know the change was published
-        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash)
+        try index.setRecognizedText(.text("Order #A-20417"), recognizedBy: "test", id: row.id, ifContentHash: row.contentHash, ifPath: row.path)
         let change = await firstChange(of: feed)
         XCTAssertEqual(change?.id, row.id, "the change was published")
         try await Task.sleep(for: .milliseconds(200))
@@ -313,7 +444,7 @@ final class SearchCopyTextAppTests: XCTestCase {
         XCTAssertFalse(controller.model.state.items.contains { $0.id == other.id }, "the other row is not listed")
         let before = controller.model.searchesRun
         let feed = index.changes()
-        try index.setRecognizedText(.text("Total"), recognizedBy: "test", id: other.id, ifContentHash: other.contentHash)
+        try index.setRecognizedText(.text("Total"), recognizedBy: "test", id: other.id, ifContentHash: other.contentHash, ifPath: other.path)
         let change = await firstChange(of: feed)
         XCTAssertEqual(change?.id, other.id, "the change was published")
         try await Task.sleep(for: .milliseconds(200))

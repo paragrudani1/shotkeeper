@@ -45,9 +45,14 @@ extension Fixtures {
 
     private static func shot(_ title: String, folder: String = "/Users/parag/Desktop", source: String?, type: ContentType,
                              minutes: Double, tags: [String], description: String) -> IndexedScreenshot {
-        ScreenshotRow.make(title, folder: folder, originalFilename: "Screenshot.png",
-                           capturedAt: now.addingTimeInterval(minutes * 60), processedAt: now.addingTimeInterval(minutes * 60 + 4),
-                           titleConfidence: 0.9, source: source, type: type, description: description, tags: tags)
+        var row = ScreenshotRow.make(title, folder: folder, originalFilename: "Screenshot.png",
+                                     capturedAt: now.addingTimeInterval(minutes * 60),
+                                     processedAt: now.addingTimeInterval(minutes * 60 + 4),
+                                     titleConfidence: 0.9, source: source, type: type, description: description, tags: tags)
+        // No text, so no Copy Text badge: since ticket 07 a never-read row shows one, and the screens other than the
+        // `search-text-*` states stay as they were (those set their own status).
+        row.textStatus = .noText
+        return row
     }
 
     static let searchRows: [IndexedScreenshot] = [

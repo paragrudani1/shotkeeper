@@ -253,3 +253,16 @@ not created twice.
   the reader, and `testCancellingTheIteratingTaskUnsubscribes` waits for a signal from the iterating task. Timeouts are
   backstops only (60 s). 622 tests green; 20 parallel `--filter ProcessingQueueTests` runs and 5 full-suite runs with
   16 workers: 0 failures, 0 hangs.
+- 2026-11-28 (merged `t3/wave1-search` with PR #37 into `t3/wave2`): migration 3 now has wave 1's
+  `text_status_before_run` (amended before release); migration 4 (`title_source`) follows it unchanged, and
+  `ScreenshotIndex.columns` and `shippedColumns` list 3's columns before 4's. The rename paths' title write is one
+  statement: `ScreenshotIndex.recordTitle(path:title:source:note:)` (wave 1's `recordManualRename` widened) sets
+  `title`, `title_source` and appends the note (`CASE WHEN ? IS NULL THEN note …`) in one UPDATE, replacing wave 2's
+  `lookup` + `save`, which could write back text columns a read or a Stop changed meanwhile. Edit name passes
+  `(stem, .user, "renamed by the user")`, Use This Name `(proposedName, .model, nil)`; the `"; renamed by the user"`
+  form stays, since migration 4's backfill GLOB depends on it. Analyze Again clears `textStatusBeforeRun` when the
+  hash changes (the row's new content is no longer a "Read Text in Existing" run's, so Stop leaves it queued);
+  unchanged content stays in the run. Tests: `testManualRenameWritesOnlyTitleAndNote` checks `.user`,
+  `testSuggestedTitleWriteMarksModelAndKeepsNote`, and the two reanalyze/read-existing tests in `ReanalyzeTests`.
+  Still a read-modify-`save`: reanalyze's final `save` of the row read after `analyze` (wave 2 behaviour); a Stop
+  landing between that read and the save re-queues the row, and a read finishing then is read again.

@@ -138,6 +138,9 @@ extension ScreenshotProcessor {
         if hash != row.contentHash {
             entry.contentHash = hash
             entry.textStatus = .pending
+            // New content to read, asked for by this analysis, not by a "Read Text in Existing Screenshots…" run:
+            // Stop must leave it queued, like a fresh entry from `process`.
+            entry.textStatusBeforeRun = nil
         }
         var notes: [String] = []
 

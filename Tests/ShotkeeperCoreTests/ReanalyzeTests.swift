@@ -482,6 +482,49 @@ final class ReanalyzeTests: XCTestCase {
         XCTAssertNotEqual(changed.contentHash, row.contentHash)
     }
 
+    /// A row "Read Text in Existing Screenshots…" queued, then analysed again: new content leaves the run (Stop keeps
+    /// it queued for the new content), unchanged content stays in it (Stop puts it back).
+    func testARowAnalysedAgainDuringAReadExistingRunStaysQueuedOnStopOnlyWhenItsContentChanged() async throws {
+        var changedRow = try await indexedScreenshot()
+        changedRow.textStatus = nil  // never requested, as a row from before text recognition
+        try index.save(changedRow)
+        try index.save(.testRow("/same.png"))
+        let reading = ReadExistingText(index: index)
+        let queued = try await reading.start()
+        XCTAssertEqual(queued, 2)
+        XCTAssertEqual(try index.lookup(id: changedRow.id)?.textStatusBeforeRun, .notRequested)
+
+        try Data("edited png bytes".utf8).write(to: URL(fileURLWithPath: changedRow.path))
+        _ = try await processor(StubAnalyzer(newAnalysis()), now: later).reanalyze(rowID: changedRow.id)
+        let analysed = try XCTUnwrap(index.lookup(id: changedRow.id))
+        XCTAssertEqual(analysed.textStatus, .pending)
+        XCTAssertNil(analysed.textStatusBeforeRun, "no longer the run's to put back")
+
+        let putBack = try await reading.stop()
+
+        XCTAssertFalse(putBack.contains(changedRow.id))
+        let after = try XCTUnwrap(index.lookup(id: changedRow.id))
+        XCTAssertEqual(after.textStatus, .pending)
+        XCTAssertNil(after.textStatusBeforeRun)
+        XCTAssertNil(try index.lookup(byPath: "/same.png")?.textStatus, "the other row is put back")
+    }
+
+    func testAnAnalysisOfUnchangedContentKeepsARowInTheReadExistingRun() async throws {
+        var row = try await indexedScreenshot()
+        row.textStatus = nil  // never requested, as a row from before text recognition
+        try index.save(row)
+        let reading = ReadExistingText(index: index)
+        let queued = try await reading.start()
+        XCTAssertEqual(queued, 1)
+
+        _ = try await processor(StubAnalyzer(newAnalysis()), now: later).reanalyze(rowID: row.id)
+        XCTAssertEqual(try index.lookup(id: row.id)?.textStatusBeforeRun, .notRequested)
+
+        let putBack = try await reading.stop()
+        XCTAssertEqual(putBack, [row.id])
+        XCTAssertNil(try index.lookup(id: row.id)?.textStatus, "put back to never requested")
+    }
+
     /// Unlike `process`, a content change keeps a typed name the user's: they asked to analyze this file again, so
     /// its name is not replaced unasked; the model's title is the suggestion (wiki, review of PR #27).
     func testAUserNamedFileWhoseContentChangedKeepsTheUsersName() async throws {
