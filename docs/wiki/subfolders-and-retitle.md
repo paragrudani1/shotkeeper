@@ -530,6 +530,9 @@ not created twice.
 - 2026-11-28 (PR #47 review): **keys while an input method composes.** `SearchPanel` skips its key handlers while
   the field has marked text; with the card open it no longer does (`takesKeysWhileComposing`), so ↩ is Allow, Esc is
   Cancel and typing goes nowhere even if a composition was open when ✦ was clicked.
+- 2026-11-28 (re-check of PR #47, superseding "↩ is Allow" above while composing): ↩ while the field has marked text is
+  ignored, not Allow, because it is meant to commit the composition (CODING_STANDARDS #2). Esc still cancels the card,
+  and a click or Space on Allow still grants (`consentCardKey(isComposing:)`, `testReturnWhileComposingIsNotAllow`).
 - 2026-11-28 (PR #47 review): **app tests run the real Allow path.** `SearchConsentAppTests` call
   `FileActions.analyzeAgain` (processor and queue checks, readiness, the request, `analyzeAgainEnqueued`, the tracker,
   `analyzeAgainJobsChanged`) through a `RecordingHost` that forwards everything to the coordinator except the queue,
@@ -580,8 +583,8 @@ not created twice.
   field has the focus again after the card closes.
 - ⌘Q and ⌘W are swallowed while the card is open (the app doesn't quit, the panel doesn't close); so is every other ⌘
   key. (added 2026-11-28, PR #47 review)
-- With a Japanese or Chinese input method composing in the field, click ✦: ↩ is Allow and Esc is Cancel, and the
-  composition doesn't reach the query. (added 2026-11-28, PR #47 review)
+- With a Japanese or Chinese input method composing in the field, click ✦: ↩ does nothing (no grant), Esc is Cancel,
+  and the composition doesn't reach the query. (↩ changed 2026-11-28, re-check of PR #47) (added 2026-11-28, PR #47 review)
 - The controls behind the card look as before apart from ✎ (dimmed, under the dimmed preview); ✦ still looks pressed.
 - Allow, then a live analysis on a fresh Cloudflare grant; Settings › Model then shows Cloudflare allowed.
 - Switching the backend in Settings while the card is open, then Allow: "The destination changed. Analyze again." and

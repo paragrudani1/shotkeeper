@@ -368,4 +368,16 @@ final class SearchConsentCardTests: XCTestCase {
             XCTAssertEqual(key(ignored, 0), .ignored, "\(ignored)")
         }
     }
+
+    /// ↩ while an input method is composing commits the marked text; it must never grant (re-check of PR #47).
+    func testReturnWhileComposingIsNotAllow() {
+        func key(_ key: SearchKey?, _ code: Int) -> ConsentCardKey {
+            SearchWindowState.consentCardKey(key, keyCode: code, fieldHasFocus: true, isComposing: true)
+        }
+        XCTAssertEqual(key(.open, KeyCode.returnKey), .ignored)
+        XCTAssertEqual(key(.open, KeyCode.keypadEnter), .ignored)
+        XCTAssertEqual(key(.close, KeyCode.escape), .cancel, "Esc still cancels the card")
+        XCTAssertEqual(key(nil, KeyCode.a), .ignored)
+        XCTAssertEqual(key(nil, KeyCode.tab), .passThrough)
+    }
 }

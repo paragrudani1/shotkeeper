@@ -396,7 +396,8 @@ final class SearchPanelController {
     /// The controls behind the card are disabled while it is open (`SearchView`), so Full Keyboard Access never
     /// focuses them and Space can't press one; core ignores them too (review of PR #47).
     private func handleInConsentCard(_ key: SearchKey?, keyCode: Int) -> Bool {
-        switch SearchWindowState.consentCardKey(key, keyCode: keyCode, fieldHasFocus: panel.fieldHasFocus) {
+        switch SearchWindowState.consentCardKey(key, keyCode: keyCode, fieldHasFocus: panel.fieldHasFocus,
+                                                isComposing: panel.isComposingText) {
         case .allow: resultActions.allowConsent()
         case .cancel: resultActions.cancelConsent()
         case .passThrough: return false

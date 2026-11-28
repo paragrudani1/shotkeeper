@@ -592,10 +592,13 @@ extension SearchWindowState {
     /// A key while the consent card is open (design §9): ↩ = Allow, Esc = Cancel, Tab and Shift-Tab move Full Keyboard
     /// Access focus (Cancel → Allow), Space presses a focused card button, and everything else, typing and every ⌘ key
     /// included, is ignored. `key` is the panel key (`SearchKeyMap`), nil for any other key; `keyCode` the virtual key
-    /// code; `fieldHasFocus` whether the search field holds the keyboard.
-    public static func consentCardKey(_ key: SearchKey?, keyCode: Int, fieldHasFocus: Bool) -> ConsentCardKey {
+    /// code; `fieldHasFocus` whether the search field holds the keyboard; `isComposing` whether an input method holds
+    /// marked text there. While composing, ↩ is meant to commit the text, so it is ignored rather than taken as Allow
+    /// (CODING_STANDARDS #2; re-check of PR #47). A click or Space on Allow still grants.
+    public static func consentCardKey(_ key: SearchKey?, keyCode: Int, fieldHasFocus: Bool,
+                                      isComposing: Bool = false) -> ConsentCardKey {
         switch key {
-        case .open?: return .allow
+        case .open?: return isComposing ? .ignored : .allow
         case .close?: return .cancel
         case .space?: return fieldHasFocus ? .ignored : .passThrough
         default: return keyCode == KeyCode.tab ? .passThrough : .ignored
