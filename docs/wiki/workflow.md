@@ -489,3 +489,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   on the real-Mac list (1/32 is relative to image height). **New finding:** `ProcessingQueueTests` failed once and hung
   once in 6 parallel runs of the full suite (16 workers): `testOfflineHoldsWithoutUsingAttempts`,
   `testProcessingStatusReportsRemaining`. A diagnosis agent was started.
+- 2026-11-28: **PR #33 merged into `t3/wave3`** (`5187852`; wave 3 02, `FindScreenshotsRequest`). The review found
+  no should-fix items: results match the search window, the +20 lookahead edge is tested, and the request maps cleanly
+  onto the frozen identifiers. Wave 3 ticket 03 (the Find Screenshots action) started.
