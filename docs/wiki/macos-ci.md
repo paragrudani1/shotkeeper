@@ -60,6 +60,7 @@ No agent has a Mac, so CI renders SwiftUI views to PNGs and uploads them as the 
   `FileManager.default` per use. Region errors are SIL diagnostics: they appear only after type errors are fixed.
 - 2026-11-21: the core test `testConcurrencyRunsJobsInParallel` was timing-based (`settle(50)` yields) and failed on the
   2-core Linux runner (run 44904349330); it now uses a rendezvous with a 5 s fallback (commit `64a0c85`).
+  Superseded 2026-11-28: the fallback timer is gone (a starved second worker could miss it); `awaitOrFail` fails it.
 - 2026-11-21: a full green `macos-app` run takes ~1.5–3 min (SwiftPM cache hit); app tests run hosted with a temp
   support folder and `InMemoryCredentialStore` (`AppDelegate.init` checks `RuntimeEnvironment.isRunningUnitTests`).
   The Keychain tests ran (not skipped) on `macos-latest`.
@@ -84,6 +85,16 @@ No agent has a Mac, so CI renders SwiftUI views to PNGs and uploads them as the 
   2–3 s and started ~3m20 after (server had exited, a fresh one started in the step's cwd). The server lifetime is
   inferred from these logs, not documented by Apple. Fix: the step passes absolute paths, as Xcode does. Rule: give
   `xcrun actool` absolute paths only.
+- 2026-11-28 (branch `t3/fix-queue-test-flake`): in 6 parallel full-suite runs (16 workers each), `ProcessingQueueTests`
+  failed once (`testOfflineHoldsWithoutUsingAttempts`) and hung once (`testProcessingStatusReportsRemaining`, 40 min).
+  The flake was already on `main`; wave 2 did not add it. Reproduced on `main` with the same load. The bug was in the
+  tests, not the queue: they waited a fixed number of `Task.yield()`s and then carried on as if the condition had
+  happened. Under CPU load the yields can run out first. The hang: the test "released" a handler that had not
+  arrived yet, so nothing released the real one and `waitUntilIdle` waited forever. The failure: the test cancelled
+  its status-stream reader too early, and a cancelled `AsyncStream` loop drops what it has not read yet. Fix: wait
+  for the event itself (a status stream, `CallGate` for handler calls), plus `awaitOrFail`, a 60 s backstop that
+  fails a lost wakeup with a message. Rule: use `settle()` only to check that something did *not* happen, and give
+  queue tests no wall-clock deadline that decides pass or fail.
 
 ## Outages
 - 2026-11-21 ~20:07 UTC: from run 44944596470 on, every job of every run failed in about 2 s with no runner and
