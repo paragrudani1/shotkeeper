@@ -539,3 +539,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: PR #36 fix pushed (`921c980`): `cancelWaitingTextCopy(id:)`, called when a request throws or returns
   false; mutation-checked. The ticket 08 Stop design is recorded in the feature wiki. It merges once `macos-app` is
   green.
+- 2026-11-28: **PR #37** (wave 1 08, Read Text in Existing Screenshots) opened. It did not use #36's reviewer's
+  design: Stop uses a marker in `text_error` plus `read-existing-text.json`, with no runner change and no migration.
+  The review judges it on its own and trial-merges it with #36 (07/08 interaction, marker parsing, waiting copy), and
+  decides which merges first.
