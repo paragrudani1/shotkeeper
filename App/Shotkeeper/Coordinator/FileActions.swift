@@ -39,7 +39,8 @@ final class FileActions {
     static let indexNotOpen = UserFacingProblem(message: "the index is not open")
 
     /// The menu's Undo (⌘Z): the most recent rename or move ("Undo: <title>", "Undo Move: <title>"), or the whole
-    /// last sort ("Undo Sort: 180 screenshots"). Shows the "restored" or "Moved back" toast. Does nothing while a sort
+    /// last batch in one action: a sort ("Undo Sort: 180 screenshots") or a clean-up Move to Trash ("Undo Move to
+    /// Trash: 12 screenshots"; its toast wording is clean-up ticket 07's). Shows the "restored" or "Moved back" toast. Does nothing while a sort
     /// runs (the menu disables the row then): it would undo part of the run while the run goes on.
     func undoLast() {
         guard let processor, sorting.progress == nil else { return }
