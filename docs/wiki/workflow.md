@@ -625,3 +625,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-28: PR #29 now carries auto-update 07 and 08 (`7a18c2d`). `SUPublicEDKey` is in, CI requires it, and a key
   that isn't 32 bytes fails the build (per Sparkle 2.10.1 `SUSignatures.m:147-172`). The secret names match the spec;
   ticket 09's release workflow imports the .p12 itself. #29 had never been reviewed, so a review started.
+- 2026-11-28: **PR #29 review: merge once `macos-app` is green**, no blockers. Manual-only was verified against
+  Sparkle 2.10.1 source: no scheduled check and no prompt (`SPUUpdater.m:405-409, 508`); automatic downloads off. An
+  EdDSA signature is required. The key is exact, and signing is inside-out with hardened runtime on for the Sparkle
+  items. Follow-ups for ticket 09: `check-app-plist.sh` should also assert `SUAllowsAutomaticUpdates=false`,
+  `SUVerifyUpdateBeforeExtraction=true` and an https `SUFeedURL`; two out-of-date "until ticket 08" comments; the
+  wiki CI evidence.
