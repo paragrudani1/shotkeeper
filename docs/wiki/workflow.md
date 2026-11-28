@@ -941,3 +941,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-29: PR 55's macos-app hit the artifact flake again: `t3/cleanup` doesn't have PR 57 yet. I re-ran it, and
   started an agent to merge main into `t3/cleanup`. That brings in wave 3, the docs, PR 56 and PR 57, and closes wave 3
   story 19 with a test that trashed rows never reach Find Screenshots.
+- 2026-11-29: **0.3.0 released.** Release run 46203216336 succeeded. The release at
+  https://github.com/paragrudani1/shotkeeper/releases/tag/v0.3.0 is published with `Shotkeeper-0.3.0.zip`
+  (5,040,879 bytes) and `appcast.xml`. The live appcast has version 300 and short version 0.3.0, with an
+  `edSignature`. It's the first update an installed 0.2.0 can find through Check for Updates…, which makes it real-Mac
+  check P5 (0.2.0 → 0.3.0) when Parag updates. Waves 2 and 3 are in; Parag reports problems as feedback.
