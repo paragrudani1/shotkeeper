@@ -980,3 +980,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 
   Checked sound: only `FileOrganizer.trash` calls `trashItem`, the record is written right after the move, Undo is one
   `renameNoReplace`, and logging is code-only. A fix agent started.
+- 2026-11-29: The clean-up 06 agent opened PR 62, the Never opened section (head `1a86af2`, 979 Linux tests). It adds a
+  core `LastUsedDates` port, read through `NSMetadataItem` only. A 1-month pool is cut by the chosen age (default 3
+  months), so changing the age reads no files. `cleanUpAge` decodes safely. Owed by whichever of 06 and 07 merges
+  second: the window test for ticked never-opened rows in a run, and removing trashed files from `neverOpenedPool`. A
+  high-effort review started.
