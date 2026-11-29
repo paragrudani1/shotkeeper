@@ -1047,3 +1047,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   which returns false on EPERM, so a TCC-blocked Trash looked emptied. Its decisions to review: a hand put-back also
   gets a `gone` line, Finder's "keep both" name is assumed to be "Invoice 2.png" (undocumented; real-Mac check 1), and
   it wrote its own wording for cases design §8 doesn't cover. A high-effort review started.
+- 2026-11-29: The clean-up 08 agent opened PR 64 (head `33454dd`, 1055 Linux tests). The window follows the change
+  feed, subscribing before the check. A real change to a listed row unticks and locks it (and its whole duplicate
+  group), and a banner offers Check Again. Departure: it locks on a real difference from the stored row, not on every
+  `.updated`, because the text reader publishes `.updated` for every row (spec story 43). Gaps: a Finder put-back
+  while the window is open isn't flagged (09 could call `noteOtherChange()`), and the unwatched organized folder
+  publishes no rename events, though the run still catches those. A high-effort review started.
