@@ -350,6 +350,13 @@ a non-FDA app may `lstat` and `rename` a known path inside `~/.Trash`: **needs a
    external disk with Spotlight indexing off (`mdutil -i off`) and in Spotlight's Privacy list.
 9. Do system screenshots ever carry `com.apple.quarantine` (`xattr -l`)?
 
+2026-11-29 (clean-up ticket 10): none of 1–9 has run. Parag chose to release 0.4.0 without manual QA, so they come
+after it ([../wiki/clean-up.md](../wiki/clean-up.md), "Ticket 10"). Test 4 is no longer a ship gate, because Move to
+Trash now leaves every file whose volume isn't local in place (`URLResourceKey.volumeIsLocalKey`, "whether the volume
+is stored on a local device",
+https://developer.apple.com/documentation/foundation/urlresourcekey/volumeislocalkey). Test 4 also needs to record
+`volumeIsLocal` for an SMB share.
+
 ## What this changes in the spec
 
 - **Recommendation 11 stands, with two changes:** `FileManager.trashItem` in core `FileOrganizer`, because `recycle`

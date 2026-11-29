@@ -560,6 +560,114 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
 
   `macos-app` CI: see PR 63.
 
+## Ticket 10: integrate and verify (2026-11-29)
+- 2026-11-29 (`98fca52`): **main merged into `t3/cleanup`** (merge commit, no rebase): only PR 59, whose `ci.yml`
+  trigger `t3/cleanup` the branch already had, so nothing conflicted. Migrations run 1–6 with no gap (6 is ticket
+  09's index-only migration; `shippedColumns` `(6, [])`); main has no migration of its own.
+- 2026-11-29: **greps.** `git grep -n "trashItem\|recycle("` over `Sources App scripts` finds only
+  `FileOrganizer.swift` (the primitive and `trashItemStatus`, its own Undo helper) and `scripts/lint.sh` (the rule and
+  its self-test cases), plus a prefix match on `organizer.trashItemStatus(atPath:)` in
+  `ScreenshotProcessor+CleanUpPutBack.swift`, an `lstat` and not the Trash call (the lint rule matches whole names). `lint-allow:
+  trash` appears only in the spec, the tickets and the lint self-test's failing case. AGENTS.md and CODING_STANDARDS
+  #1 carry only the new wording. Spelling: the only British spellings in clean-up's lines were two "behaviour"s in
+  comments (`FileOrganizer.swift`, `+CleanUpPutBack.swift`), now "behavior". Older lines on main still say
+  "behaviour"/"colour" in comments and one test class name. They're not clean-up's, so they're left as they are.
+- 2026-11-29: **design §14 departures, all implemented**: against the polish spec 1–7 (menu item, "Undo Move to
+  Trash: N screenshots", the status line with Stop Moving to Trash, toasts with rename toasts off, Undo All only with a
+  2-line subline, Reveal in Finder in the error toast, key hints in tooltips and the context menu); against the
+  clean-up spec 1–11 (one thumbnail and size per group, one "no record" note, the count beside the button, the menu
+  wording, Undo All in the footer and ⌘Z, locked rows, Show Only Ticked, still-being-named copies disabled, ⌘⌫ with the
+  0.5 s and key-repeat guard, the two extra undo messages, Reveal in Finder not counting as an open); against wave 2,
+  Cancel as the default; against appkit-gotchas, no `.defaultAction` in the window.
+- 2026-11-29: **"research wins" (tickets README), each implemented:** `trashItem` in core `FileOrganizer` and the
+  lint names only that file (02); the default behind `#if canImport(Darwin)` (02); no Put Back promise in the
+  confirmation, toasts, docs or CHANGELOG (07, 02, 10); Undo is one `renameNoReplace` from the stored Trash URL (07,
+  09); "folder no longer exists" and "can't reach the Trash", source `ENOENT` first (09); only `ENOENT` means gone,
+  `EPERM` never (09, and unmounted disks since the PR 63 review); one "no record" case and one note per section, read
+  with `NSMetadataItem` (06); `.trashedWithoutLocation` kept as a defensive check (02, 07, 09); the iCloud 30-day line
+  (07); the walk never touches `~/.Trash` or `.Trashes`, reconcile only `lstat`s (05, 09); no `NSFileCoordinator`
+  (02). Network volumes: see the deviation below.
+- 2026-11-29: **the spec's stories, against the code.** Met: 1–7, 9–14, 16–18, 20–28, 30–37, 39–42 and 45. Each was
+  checked against the ticket that built it (above) and its tests. Met with a recorded deviation:
+  - 8 (each copy's size): one size per group (design departure 1).
+  - 15 (what counts as an open): as the spec lists it. Moving the selection while Quick Look shows is not an open
+    (ticket 04).
+  - 19 (a duplicate not listed again in Never opened): met. A file in a listed group, kept copy or extra, is never in
+    Never opened (ticket 06).
+  - 29 (no Trash): met, and **files on network disks are now left too**, with their reason (below).
+  - 38 (Finder's Put Back as well as Undo): the research wins. Nothing promises Put Back. A file put back by Finder or
+    dragged back gets its row back through `process` (watched folder, any name in the original folder) or reconcile
+    (at launch and at every Clean Up check). Whether Finder offers Put Back for a batch is Apple's bug r. 23153124.
+  - 43 (out of date): ticket 08 locks changed rows. Renames in Finder inside the organized folder publish nothing (that
+    folder isn't watched), so the run's checks catch them as `missing`. A put-back while the window is open now says
+    "Files changed" (below).
+  - 44 (VoiceOver): the announcements are built (design §11), but no one has heard them on a Mac (real-Mac list).
+- 2026-11-29: **snapshots.** Every name listed in the tickets README for 03 and 05–09 is in the artifact of CI run
+  46219723614 (`40e9bf3`, PR 63 merged), light and dark. So are ticket 06's `cleanup-checking-opens` and
+  `cleanup-finished-never-opened`, and 03's proposed `menu-undo-sort-batch`. I looked at them. **The four alert
+  snapshots** (`cleanup-confirm`, `-surprises`, `-one`, `cleanup-nothing-can-move`) were 112 × 112 px, the padding
+  only: `alert.layout()` alone left the alert's window unsized, so the hosted content view was 0 × 0. Now
+  `AlertSnapshotView.laidOutSize(of:)` attaches the alert as a sheet to an offscreen window, as `ask` does, and takes
+  the size AppKit gives it. `testTheAlertSnapshotsHaveTheAlertsSize` fails below 200 × 100 pt.
+- 2026-11-29 (**deviation, ship gate: research check 4 not run; network volumes excluded instead**). Check 4 was
+  "SMB share: `trashItem` throws, the file stays", and it was a ship gate. Parag chose to release 0.4.0 without manual
+  QA (2026-11-28), and Apple documents nothing about `trashItem` on network volumes (research §1, "Silent"), so the
+  check can't pass before shipping. The rule is now safe by construction. Move to Trash never tries the Trash for a
+  file whose volume isn't local: `ScreenshotProcessor.isOnLocalVolume` reads `URLResourceKey.volumeIsLocalKey`, and
+  an unreadable value counts as not local. The run leaves such a file as `TrashLeftReason.networkVolume`, "on a network
+  disk". This happens after the list's checks, so a file that also changed says so, in both the dry run (the
+  confirmation counts it: "1 is on a network disk and will be left in place.") and the run (checked again per file).
+  It is not a skip, so the row stays tickable. The decision is made in core through the injected `isOnLocalVolume:`
+  seam (`MoveToTrashNetworkTests`, Linux). Local external disks (check 3) still go to their `.Trashes`. To lift this,
+  run check 4 on a Mac, and if `trashItem` throws and the file stays, drop the guard with a dated line here.
+  `volumeIsLocal` for an SMB share, and for a disk image on a share, is part of that check.
+- 2026-11-29: **the put-back hook (ticket 08's gap).** When `process`'s put-back rule brings a trashed row back,
+  `ProcessingReport.putBackFromTrash` is true. `AppCoordinator.handle` then calls `CleanUpCheck.fileCameBackFromTrash()`,
+  which, with the window open, sets "Files changed since this list was made" (`noteOtherChange()`; nothing unticked)
+  and VoiceOver says it. Reconcile's put-backs need no hook: they run at launch and at the start of every check. Tests:
+  `TrashPutBackTests.testTheReportSaysWhenProcessPutARowBack`,
+  `CleanUpOutOfDateAppTests.testAFilePutBackFromTheTrashSaysFilesChanged`.
+- 2026-11-29 (**deviation: the real-Mac pass not run; covered by user feedback after 0.4.0**, Parag's choice,
+  2026-11-28). This is every real-Mac check from tickets 03–09 and research checks 1–9, in one list. Each goes into
+  the per-release Mac checklist (workflow, 2026-11-28). Results go here, and Apple facts also go into
+  `docs/research/trash-and-last-used.md`.
+  - Research 1: Put Back after 1 file and a batch of 20, Finder's Trash window closed then open (07). Then search
+    shows the rows again, in the watched folder (watcher) and outside it (reconcile at the next check or launch). With
+    the name taken, record Finder's "Keep Both" name (09). A differently named Keep Both file in the watched folder
+    comes back without analysis.
+  - Research 2: `resultingItemURL` non-nil on every success.
+  - Research 3: external APFS, HFS+, exFAT and FAT32 disks: first trash with no `.Trashes`, Undo back, log the error
+    code (`log show --last 10m --predicate 'subsystem == "dev.shotkeeper.Shotkeeper"'`). If "no Trash" isn't Cocoa
+    3328, change `trashFailure(for:)`.
+  - Research 4 (no longer a gate, see above): an SMB share: `volumeIsLocal` is false and Clean Up says "on a network
+    disk". To lift the guard: `trashItem` throws, the file stays, and the code is logged.
+  - Research 5: iCloud Desktop, a downloaded and an evicted file. Is `isUbiquitousItem` true there? Undo after
+    re-sync. Empty the Trash, then Undo, for the "no longer in the Trash" toast (09).
+  - Research 6: two files with the same name both kept in the Trash.
+  - Research 7: without Full Disk Access: trash, `lstat`, rename back; if TCC blocks it, the `EPERM` toast (09).
+  - Research 8: `kMDItemLastUsedDate` after nothing, Quick Look in Finder, a double-click in Finder, `open`,
+    Shotkeeper's Open, Preview's File > Open, Shotkeeper's Quick Look; an external disk with indexing off and one in
+    Spotlight's Privacy list (06). `last_opened_at` after Shotkeeper's Open and Quick Look (04). How long
+    `NSMetadataItem(url:)` takes over a few thousand candidates.
+  - Research 9: `xattr -l` on system screenshots for `com.apple.quarantine` (06).
+  - Ticket 09 check 9: an external disk's file trashed then ejected. After a relaunch the row stays out of search and
+    Undo says "Can't reach the Trash…". After remounting, Undo works. After emptying the Trash, `.Trashes/501` still
+    exists.
+  - Ticket 05 and design §13: Space ticks without Quick Look or scrolling; ⌘Y Quick Look from this window doesn't set
+    `last_opened_at`; pinned headers with the inline age picker; scrolling 1,000 rows; both Keyboard navigation
+    settings; VoiceOver's announcements (§11); **listing time on a few thousand files** (spec "Further Notes").
+  - Key routing: with the app active, ⌘A and ⇧⌘A, ⌘R and ⇧⌘R over several openings; ⌘W closes only Clean Up; ⌘A
+    never reaches Edit > Select All.
+  - Ticket 07 and design §13: Cancel is the default with ↩ and Esc; the ⌘⌫ guard (held key, double tap); the stack
+    as the alert icon; toasts with the window in front; ⌘Z in the window against the menu's Undo; Reveal in Finder
+    selects the file in the Trash (09).
+  - Ticket 08: with the window open, rename a listed screenshot in Finder in the watched folder and Edit name another
+    in search. Both groups lock and the banner shows. Then: VoiceOver reads the banner, Space on a locked row beeps,
+    the banner's Check Again works, and Read Existing Text running alongside locks nothing. New in 10: Finder's Put
+    Back into the watched folder with the window open shows "Files changed".
+  - Ticket 04: whether search results flicker on Quick Look's `.updated`.
+  - Ticket 10's migration on a real index: rows kept, `last_opened_at` and `trashed_from` NULL.
+
 ## Verification
 - 2026-11-28 (ticket 01): `SCRATCH=.build/linux-cu-01 scripts/test-linux.sh` green, 857 tests; `scripts/lint.sh` ok.
   `macos-app` CI: see the PR.

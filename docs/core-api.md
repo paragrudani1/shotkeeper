@@ -263,8 +263,11 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       (`done` rows only, keeps the later date), and writes nothing for an action whose `countsAsOpen` is false.
       `recordOpened(at: URL, after:)` finds the row by its file (the toast's Edit name). Index errors are not reported.
       `process`, `rename` and `undo` record nothing themselves.
-    - `processWithReport(_:) -> ProcessingReport` (`originalURL`, `outcome`, `undoRecordID`, `sortedInto`): what the
-      toast needs. `sortedInto` is the subfolder used (`["Chats", "Slack"]`), empty when none (also on the fallback).
+    - `processWithReport(_:) -> ProcessingReport` (`originalURL`, `outcome`, `undoRecordID`, `sortedInto`,
+      `putBackFromTrash`): what the toast needs. `sortedInto` is the subfolder used (`["Chats", "Slack"]`), empty when
+      none (also on the fallback). `putBackFromTrash` is true when the put-back rule brought a trashed row back (outcome
+      `.skipped(.alreadyIndexed)`); the app then tells an open Clean Up window its list is out of date (clean-up
+      ticket 10).
     - Destination (`ScreenshotProcessor+Subfolders.swift`, internal, for `process` and Analyze Again):
       `destination(for:settings:)` = organized folder + `SubfolderRule` folders (new source folders named from
       `SourceFacet.displayName`, else the screenshot's own spelling); `place(_:stem:into:notes:)` makes the subfolder
@@ -364,8 +367,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       the row, open and age checks; one whose size changed since the walk is left out); a cancelled task throws `CancellationError` between files. Index read
       errors are thrown.
     - Move to Trash (`ScreenshotProcessor+MoveToTrash.swift`, clean-up ticket 07):
-      `moveToTrashDryRun(_ selection: TrashSelection, scope:isInICloud:) async -> TrashReport` (checks only, writes
-      nothing) and `moveToTrash(_ run: ConfirmedTrashRun, scope:isInICloud:progress:) async -> TrashReport`, which
+      `moveToTrashDryRun(_ selection: TrashSelection, scope:isInICloud:isOnLocalVolume:) async -> TrashReport` (checks
+      only, writes nothing) and `moveToTrash(_ run: ConfirmedTrashRun, scope:isInICloud:isOnLocalVolume:progress:)
+      async -> TrashReport`, which
       tries only `run.dryRun.moved` and reports the dry run's `left` files with their reasons, never trying them
       (design §7). A `ConfirmedTrashRun` (`selection`, `dryRun`, `total`) comes only from
       `CleanUpReviewState.startMoving(_:confirmed:)`, which drops the files the list locked or unticked since the dry
@@ -374,17 +378,21 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       Stop checked between files: still at its path, in `scope()` (read per file; `lstat`, so a symbolic link is
       refused), fingerprint as listed, listed row still there, `done`, not restored, for a duplicate the Keep copy
       present, a regular file in scope, not in the selection, not the same file (`isSameFile`: resolved path or volume
-      and file number) and byte-identical, for a never-opened file (no kept copy) a listed row; then `organizer.trash`,
+      and file number) and byte-identical, for a never-opened file (no kept copy) a listed row; then, after the checks,
+      a file whose disk isn't local (`isOnLocalVolume`, false) is left as `networkVolume` (ticket 10, dry run and run);
+      then `organizer.trash`,
       `appendTrash` (one `batch`; on failure `putBackFromTrash`), `markTrashed`, or `updatePath` to the Keep copy when
       it has no row. `dryRun` checks only and writes nothing. `TrashReport`: `moved` (`from`, `trashPath`, `size`,
       `title`, `undoRecordID`, `inICloud`), `left` (`path`, `TrashLeftReason`, `errorCode`, `trashPath`), `stopped`,
       `notTried`, `batch`, `indexErrors` (domain and code of a failed `markTrashed`/`updatePath`), `undoRecordIDs`,
       `bytesMoved`, `iCloudCount`, `leftCounts`, `total` (moved + left + not tried). `TrashLeftReason`: the skips
       `changedSinceListed`, `missing`, `outsideFolders`, `keptCopyMissing`, `keptCopyDiffers`, `stillProcessing`,
-      `restoredByUndo` (`isSkip`), and `noTrashOnVolume`, `permission`, `undoNotRecorded`,
+      `restoredByUndo` (`isSkip`), and `noTrashOnVolume`, `networkVolume` (not tried: "on a network disk"),
+      `permission`, `undoNotRecorded`,
       `undoNotRecordedStillInTrash`, `trashedWithoutLocation` (`isInTrash`; ticket 09: its row is marked trashed in
       place, for reconcile), `other(String)`. `TrashProgress`
-      (`total`, `done`, `left`). `isInICloudDrive(_:)`: `isUbiquitousItem` on Darwin, false on Linux. Never analyzes.
+      (`total`, `done`, `left`). `isInICloudDrive(_:)`: `isUbiquitousItem` on Darwin, false on Linux.
+      `isOnLocalVolume(_:)`: `volumeIsLocal` on Darwin (false when unreadable), true on Linux. Never analyzes.
     - Never opened (ticket 06): walked files with a `done` row, not `restoredByUndo`, no `lastOpenedAt`, taken
       (`captured_at`, else file creation, then modification date) before `CleanUpAge.shortest`'s cutoff from `now()`,
       not in a listed group, and `lastUsed.lastUsed(url) == .noRecord`; each fingerprinted (a failure counts in
