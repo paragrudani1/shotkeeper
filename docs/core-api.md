@@ -80,8 +80,15 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `#if canImport(Darwin)` (Linux: throws `.noTrashOnVolume`); tests inject `init(trashPrimitive:)`. Lint rule
     `trash` allows `trashItem`/`recycle` only in `FileOrganizer.swift`. Finder's Put Back is not promised.
     `putBackFromTrash(_:to:)` (ticket 07): one `renameNoReplace` from the Trash URL to the original path, the undo of
-    a `.trash` record; no folder created, no copy; throws `.sourceMissing`, `.destinationExists` (`EEXIST`) or
-    `.io(operation: "rename", …, errno:)` (`ENOENT` folder gone, `EXDEV`, `EPERM`), the file staying in the Trash.
+    a `.trash` record; no folder created, no copy; the file stays in the Trash on every error. Ticket 09 sorts
+    `ENOENT` in research §3's order with `lstat` only: source `ENOENT` while the Trash folder (its parent) `lstat`s
+    fine → `.sourceMissing` (the only "gone"); source `ENOENT` with that folder missing too (an unmounted disk) →
+    `.io(operation: "lstat", path: the folder, …)`; source `EPERM` or other → `.io(operation: "lstat", …)`; folder `ENOENT`/`ENOTDIR` → `.io(operation: "rename", …,
+    errno: ENOENT)`; something at the original path or `EEXIST` → `.destinationExists`; else `.io(operation:
+    "rename", …)` (`EXDEV`, `EPERM`). The `lstat` is a seam (`init(renameNoReplace:trashPrimitive:lstat:)`, default
+    `lstatErrno`); `itemStatus(atPath:)` and `trashItemStatus(atPath:) -> TrashItemStatus` (`.there`, `.gone`: `ENOENT`
+    in a Trash folder that is there, `.unreachable(path:errno:)`: `EPERM`, or the Trash folder missing too) are the
+    only ways reconcile reads the Trash (never a listing).
   - `FilenameStyle(casing:datePrefix:)` (`AppSettings.filenameStyle`): `stem(from:capturedAt:timeZone:)` = `FilenameSanitizer`
     then Sentence case (first letter only; default) / Title Case / kebab-case, plus the optional "2026-11-21 " date prefix.
     The pipeline and `ScreenshotProcessor.rename(_:to:)` (toast "Edit name") both use it.
@@ -93,15 +100,21 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
   - `UndoLog`: `append(from:to:at:batch:)`, `appendTrash(from:to:at:batch:)` (a move to the Trash; `to` is the
     file's URL in the Trash), `records()` (neither undone nor gone, oldest first), `undo(id:)`, `undo(ids:at:)`
     (several, reading the log once; keeps going, returns `BatchUndo` with restored, failed and a best-effort
-    `logError`; throws only before anything moved), `undoLast()`, `markGone(id:at:)` (a `gone` line: the file is gone
-    for good, so the record leaves `records()` like an undone one and its undo throws `fileNotAtDestination`; no-op
-    when already undone or gone, `notFound` for an unknown id; moves nothing). `UndoRecord.kind`: `.move` (renames
+    `logError`; throws only before anything moved), `undoLast()`, `markGone(id:reason:at:)` (a `gone` line: the file
+    is no longer where the record put it, `UndoGoneReason` `.leftTrash` (emptied or moved elsewhere) or `.putBack` (put
+    back by hand, written `"back":true`), so the record leaves `records()` like an undone one and its undo throws
+    `fileNotAtDestination`, or `alreadyBack(from)` for `.putBack` while something is at `from`; no-op when already
+    undone or gone, `notFound` for an unknown id; moves nothing), `markGone(at:_:) -> [UUID]` (the same for every
+    record the closure gives a reason, one read and one flush: reconcile's pass). `UndoRecord.kind`: `.move` (renames
     and moves; the decode default for lines without a kind), undone by the no-replace `FileOrganizer.move`, or
-    `.trash`, undone by `FileOrganizer.putBackFromTrash` (ticket 07); its rename errors other than `EEXIST` throw
-    `UndoError.cannotMoveBack(path, errno:)` and the record stays undoable.
+    `.trash`, undone by `FileOrganizer.putBackFromTrash` (ticket 07, with no `fileExists` checks first: they answer
+    false for `EPERM`); a missing folder throws `UndoError.folderGone(path)` (ticket 09), a Trash folder that can't be
+    found (unmounted disk) `UndoError.trashUnreachable(trashPath, errno:)`, other errors than `EEXIST`
+    `UndoError.cannotMoveBack(path, errno:)`, and the record stays undoable. `BatchUndo.failures`: each failed id with
+    its record (a gone one too) and error.
     `UndoRecord.batch`: shared by one run (a sort, a clean-up Move to Trash; optional in the JSONL, old lines have
     none). JSONL lines: `move` and `trash` records (`id`, `timestamp`, `from`, `to`, optional `batch`), `undo` and
-    `gone` (`id`, `timestamp`); 0.3.0's lines read unchanged. Errors: `UndoError`
+    `gone` (`id`, `timestamp`, optional `back`); 0.3.0's lines read unchanged. Errors: `UndoError`
     (`.originalPathOccupied`, `.fileNotAtDestination`, …). Prefer `ScreenshotProcessor.undoLast()`, which also fixes the index.
   - `FinderMetadata`: attribute names, `tagsPayload`, `commentPayload`, `decode*`, `mergedTags`, `apply(tags:comment:to:using:)`.
     Note: Finder's Get Info shows comments from `.DS_Store`, so an xattr-only comment may not appear there; Spotlight indexes it.
@@ -113,13 +126,16 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     recognized-text columns and `text_status_before_run`, rebuilds FTS with `recognized_text`, and adds the filter and
     pending-text indexes; 4 adds `title_source` and sets it to `user` where `note` is "renamed by the user" or ends
     with "; renamed by the user", other rows NULL; 5 adds `last_opened_at REAL` and `trashed_from TEXT`, NULL for
-    existing rows). `lookup(byHash:)` skips trashed rows.
+    existing rows; 6 adds the partial index on `trashed_from` for trashed rows, no columns). `lookup(byHash:)` skips
+    trashed rows.
   - Clean-up (wave 4 ticket 01): `recordOpened(id:at:) -> Bool` sets `last_opened_at` to the later of the stored value
     and `at`, `done` rows only. `markTrashed(id:trashPath:) -> Bool`: a `done` row gets `trashed_from` = its path,
     `path` = `trashPath`, `status` = `.trashed` in one statement. `markPutBack(trashPath:originalPath:) -> Bool`: the
     trashed row at `trashPath` goes back to `done` at `originalPath`, `trashed_from` cleared (call after the file is
     back). Both replace a stale row at their target path, as `updatePath` does. `remove(id:) -> Bool` deletes the row
-    (index data only, never a file). Each publishes `.updated` (`remove`: `.removed`; a replaced stale row: `.removed`
+    (index data only, never a file); `remove(id:ifTrashedAt:) -> Bool` only while it is still `trashed` at that path
+    (ticket 09's reconcile). `trashedRows(inFolder:)`: trashed rows whose `trashed_from` is directly in that folder,
+    newest first, on migration 6's partial index `screenshots_trashed_from` (`WHERE status = 'trashed'`). Each publishes `.updated` (`remove`: `.removed`; a replaced stale row: `.removed`
     first) only when it wrote. The upsert keeps the later of the stored and the saved `last_opened_at`, unless the
     content hash changed (then the saved value, nil for `process`'s fresh entry). Rule for every entry point that acts
     on a row: require `status == done` (trashed rows are out of search, counts, Recent, `lookup(byHash:)`,
@@ -129,7 +145,7 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     cancelling its iteration; finishes when the index is freed). `IndexChange`: `kind` (`.inserted` / `.updated`
     / `.removed`), `id` (stable across path changes) and `path` (after the change; for `.removed`, the path it had).
     `save` → inserted or updated (also for an identical row); `updatePath` → updated, plus removed for a stale row it replaced; `markRestoredByUndo`
-    → updated; `recordOpened`, `markTrashed`, `markPutBack` → updated; `remove(id:)` → removed; `setRecognizedText` → updated, only when it applied; `requestText(id:)` → updated, only when it set
+    → updated; `recordOpened`, `markTrashed`, `markPutBack` → updated; `remove(id:)`, `remove(id:ifTrashedAt:)` → removed; `setRecognizedText` → updated, only when it applied; `requestText(id:)` → updated, only when it set
     `pending`. For Spotlight, search refresh and clean-up.
   - Recognized text (wave 1): `setRecognizedText(_ result: TextRecognitionResult, recognizedBy:id:ifContentHash:ifPath:)
     -> Bool` is the conditional write: it applies only while the row's `content_hash` equals `ifContentHash`, its
@@ -294,7 +310,23 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     - `undo(ids:) -> UndoBatchResult` (Undo / Undo All; newest first, keeps going, one log read; every restored file
       gets its index update, a log write problem is `logProblem`), `lastUndoable()`. The index update branches on
       the record's kind: `.move` flags `restoredByUndo`; `.trash` calls `markPutBack` (no flag, no row added for a
-      rowless copy) and counts rows that came back in `UndoBatchResult.backInSearch`.
+      rowless copy) and counts rows that came back in `UndoBatchResult.backInSearch`. `UndoBatchResult.failures`:
+      `UndoFailure(record:reason:)` per failed record, `reason` a `MoveBackFailure` for a `.trash` record (ticket 09).
+      `undo(id:)`, `undoLast()` and `undo(ids:)`: a `.trash` record no longer in the Trash (`fileNotAtDestination`)
+      gets a `gone` line and only its row is settled by reconcile's rules (not a whole pass: the app's Undo runs on the
+      main actor); one found back where it was is `.alreadyBack` (`undo(id:)`/`undoLast()` throw
+      `UndoError.alreadyBack(from)`).
+    - Clean-up ticket 09 (`ScreenshotProcessor+CleanUpPutBack.swift`): `reconcileTrash() -> TrashReconcileReport`
+      (`putBack`, `removed`, `kept`, `inTrash` row ids). Per `trashed` row, by `lstat` of stored paths only: still in
+      the Trash → nothing; gone and the row's fingerprint at `trashed_from` (or a Finder "keep both" name, "Invoice
+      2.png"…"Invoice 9.png", when another file has the name) → `markPutBack`; `ENOENT` at both (or only other files
+      there) → `remove(id:ifTrashedAt:)`; the Trash folder missing too (unmounted disk), `EPERM` or any other error →
+      kept. Put back or removed rows' records get `gone` lines (`.putBack` / `.leftTrash`), one log read per pass. A
+      row whose Trash path is its `trashed_from` (a `.trashedWithoutLocation` move) is checked at that path only.
+      `process` runs the put-back rule first, before the exclusion, consent and hash checks: a file in the folder of a
+      trashed row's `trashed_from`, under any name (the row from that exact path first; another name only when the
+      path has no row), with the row's fingerprint, no longer at the Trash path, puts the row back and returns
+      `.alreadyIndexed` without analyzing.
       `lastUndoAction() -> UndoAction?` and `undoLastAction()` (`ScreenshotProcessor+Sort.swift`): the menu's Undo, the
       newest record or, when it has a `batch`, every undoable record of that run (a sort, or a clean-up Move to Trash),
       undone newest first in one action. `UndoAction.isBatch`, `.kind` (the newest record's). `undoKinds(of:)`: the
@@ -350,7 +382,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       `bytesMoved`, `iCloudCount`, `leftCounts`, `total` (moved + left + not tried). `TrashLeftReason`: the skips
       `changedSinceListed`, `missing`, `outsideFolders`, `keptCopyMissing`, `keptCopyDiffers`, `stillProcessing`,
       `restoredByUndo` (`isSkip`), and `noTrashOnVolume`, `permission`, `undoNotRecorded`,
-      `undoNotRecordedStillInTrash`, `trashedWithoutLocation` (`isInTrash`), `other(String)`. `TrashProgress`
+      `undoNotRecordedStillInTrash`, `trashedWithoutLocation` (`isInTrash`; ticket 09: its row is marked trashed in
+      place, for reconcile), `other(String)`. `TrashProgress`
       (`total`, `done`, `left`). `isInICloudDrive(_:)`: `isUbiquitousItem` on Darwin, false on Linux. Never analyzes.
     - Never opened (ticket 06): walked files with a `done` row, not `restoredByUndo`, no `lastOpenedAt`, taken
       (`captured_at`, else file creation, then modification date) before `CleanUpAge.shortest`'s cutoff from `now()`,
@@ -427,7 +460,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     ⇧⌘A (`.selectNone`), ⇧⌘R (`.checkAgain`); typed ASCII character, else the physical key. The app matches them in
     `CommandKeyWindow.performKeyEquivalent` (`WindowPresenter.show(commandKeys:)`) and runs `CleanUpCheck.perform(_:close:)`.
   - App: `CleanUpCheck` (`coordinator.fileActions.cleanUp`, `App/Shotkeeper/Coordinator/FileActions+CleanUp.swift`)
-    runs `cleanUpPlan` off the main actor with `check()` / `stop()` and applies the user's actions; the scope comes
+    runs `reconcileTrash()` then `cleanUpPlan` off the main actor with `check()` / `stop()` (ticket 09; the
+    coordinator also reconciles in `startServices()`, at launch) and applies the user's actions; the scope comes
     from `AppCoordinator` (`FolderCapture.cleanUpWatchedFolder` and the settings), the age from
     `AppSettings.cleanUpAge` (`ageSetting`; `setAge(_:)` re-lists Never opened and saves it through `saveAge`),
     macOS dates from `lastUsed` (`MetadataLastUsedDates`). Views: `UI/CleanUpView.swift`,
@@ -451,6 +485,14 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     with its label/title/subline/button text; `announcement` (VoiceOver: "Moved back", a finished sort's title).
     `RestoredToast(restored:failedCount:)` says "Moved back" for records of one sort batch (`fromSort`) or when no undone record changed a name.
     `RestoredToast.nothingUndone(fromTrash:)`: the reason when every record of an Undo failed, by kind.
+    `RestoredToast(restored:failedCount:backInSearch:failures:)`: with `failures`, a Trash batch's subline names each
+    reason ("2 couldn't be moved back: one is no longer in the Trash, one's name is taken.").
+    Clean-up ticket 09, `MoveBackText`: `errorToast(_ failures:) -> ErrorToast` (`.moveBack`: the title is the whole
+    message, design §8's "Can't move back" sentences; `revealPaths`/`revealTitle` "Reveal in Finder" for files still in
+    the Trash; `titleLineLimit`) and `partialSubline(_:)`. `MoveBackFailure`: `.noLongerInTrash`, `.nameTaken`,
+    `.folderGone`, `.cantReachTrash` (`EPERM`/`EACCES`, or the Trash folder missing: unmounted disk), `.otherDisk`
+    (`EXDEV`), `.other(errno:)`, `.alreadyBack` (put back by hand; not "couldn't" in the subline); `init?(_ error:)`
+    from an `UndoError`; `canReveal`.
     `ToastContent.showsWhenRenameToastsAreOff`: errors, a sort's toasts and Analyze Again's show even with rename toasts off.
     `ToastContent.analyzedAgain(rowID:_:time:now:)` (ticket 08, design §7): `RenamedToast.analyzedAgain`
     (`AnalyzedAgainToast`: `movedInto`, `kept`, `suggestedTitle`, `notSaved` ("Analysis not saved" with Undo);

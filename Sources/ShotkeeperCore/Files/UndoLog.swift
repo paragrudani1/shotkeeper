@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// What an `UndoRecord` did to its file, which decides how it is undone: a `.move` by the no-replace
 /// `FileOrganizer.move` from `to` back to `from`; a `.trash` by `FileOrganizer.putBackFromTrash`, one
@@ -56,17 +61,38 @@ public enum UndoError: Error, Equatable, Sendable {
     case fileNotAtDestination(String)
     /// Something now exists at the original path; we will not replace it.
     case originalPathOccupied(String)
-    /// Only for a `.trash` record: the rename back from the Trash failed with `errno` (`EXDEV`: another volume;
-    /// `ENOENT`: the original folder is gone; `EPERM`: the Trash can't be reached). The file is still in the Trash and
-    /// the record stays undoable. Ticket 09 gives each errno its own message.
+    /// Only for a `.trash` record: the folder the file came from (the path's parent) no longer exists. Undo never
+    /// recreates it (research §3); the file is still in the Trash and the record stays undoable (clean-up ticket 09).
+    case folderGone(String)
+    /// Only for a `.trash` record: the file couldn't be checked in or renamed back from the Trash, with `errno`
+    /// (`EPERM`/`EACCES`: the Trash can't be reached, never taken as emptied; `EXDEV`: another volume). The file is
+    /// still in the Trash and the record stays undoable.
     case cannotMoveBack(String, errno: Int32)
+    /// Only for a `.trash` record: the file isn't at its Trash path and the Trash folder holding it is missing too
+    /// (`errno` from its `lstat`): its disk is unmounted or out of reach, so the Trash may well still have it. Never
+    /// taken as emptied: the record stays undoable, with no `gone` line (clean-up ticket 09, review of PR 63).
+    case trashUnreachable(String, errno: Int32)
+    /// Only for a `.trash` record marked gone because the file was put back by hand (Finder's Put Back or a drag,
+    /// seen by `process` or reconcile: `markGone(putBack: true)`), and something is at its original path again. The
+    /// file is already back; nothing was moved.
+    case alreadyBack(String)
+}
+
+/// Why a record got a `gone` line (`UndoLog.markGone`).
+public enum UndoGoneReason: Equatable, Sendable {
+    /// The file left the Trash and wasn't found where it was (the Trash was emptied, or it was moved elsewhere).
+    case leftTrash
+    /// The file was put back by hand where it was (Finder's Put Back or a drag): the line says so (`"back":true`), so
+    /// a later Undo answers `alreadyBack` instead of "no longer in the Trash".
+    case putBack
 }
 
 /// Append-only JSONL log of renames/moves. One line per event:
 ///   - a record: `{"kind":"move","id":…,"timestamp":…,"from":…,"to":…}` or, for a move to the Trash,
 ///     `{"kind":"trash",…}` with the same fields; either has `"batch":…` when one run wrote it;
 ///   - after an undo, `{"kind":"undo","id":…,"timestamp":…}`;
-///   - when the file is gone for good (the Trash was emptied), `{"kind":"gone","id":…,"timestamp":…}` (`markGone`).
+///   - when the file is no longer where the record put it (the Trash was emptied, or the file was put back by hand),
+///     `{"kind":"gone","id":…,"timestamp":…}` (`markGone`), with `"back":true` when it was put back by hand.
 /// A line without a kind is a move. Lines written by 0.3.0 and earlier (`move`, with `batch` for a sort run, and
 /// `undo`) read as before;
 /// 0.3.0 skips `trash` and `gone` lines as unreadable, so it never offers a trash record.
@@ -80,15 +106,20 @@ public final class UndoLog: @unchecked Sendable {
     /// Writes the log to disk (`FileHandle.synchronize`). A seam only so tests can make the batch undo's final
     /// flush fail.
     let synchronize: @Sendable (FileHandle) throws -> Void
+    /// Reads the whole log (`FileManager.contents(atPath:)`). A seam only so tests can count reads (ticket 09: one per
+    /// reconcile pass).
+    let read: @Sendable (URL) -> Data?
 
     public convenience init(fileURL: URL, organizer: FileOrganizer = FileOrganizer()) {
         self.init(fileURL: fileURL, organizer: organizer, synchronize: { try $0.synchronize() })
     }
 
-    init(fileURL: URL, organizer: FileOrganizer, synchronize: @escaping @Sendable (FileHandle) throws -> Void) {
+    init(fileURL: URL, organizer: FileOrganizer, synchronize: @escaping @Sendable (FileHandle) throws -> Void,
+         read: @escaping @Sendable (URL) -> Data? = { FileManager.default.contents(atPath: $0.path) }) {
         self.fileURL = fileURL
         self.organizer = organizer
         self.synchronize = synchronize
+        self.read = read
     }
 
     /// Logs a rename or move (`.move`).
@@ -110,15 +141,16 @@ public final class UndoLog: @unchecked Sendable {
     }
 
     /// Puts the file back at `from`. Only when it is still at `to` and nothing exists at `from`.
-    /// Returns the record so the caller can update the index (`to` → `from`). A record marked gone throws
-    /// `fileNotAtDestination` without touching anything.
+    /// Returns the record so the caller can update the index (`to` → `from`). A record marked gone throws without
+    /// touching anything: `alreadyBack` when it was put back by hand and something is at `from`, else
+    /// `fileNotAtDestination`.
     @discardableResult
     public func undo(id: UUID, at timestamp: Date = Date()) throws -> UndoRecord {
         try lock.withLock {
             let state = try state()
             if state.undone.contains(id) { throw UndoError.alreadyUndone(id) }
             if let gone = state.moves.first(where: { $0.id == id }), state.gone.contains(id) {
-                throw UndoError.fileNotAtDestination(gone.to)
+                throw goneError(gone, state)
             }
             guard let record = state.active.first(where: { $0.id == id }) else { throw UndoError.notFound(id) }
             try revert(record, moves: state.moves, at: timestamp)
@@ -126,15 +158,36 @@ public final class UndoLog: @unchecked Sendable {
         }
     }
 
-    /// Appends a `gone` line: the record's file is gone for good (the Trash was emptied: clean-up ticket 09), so
-    /// `records()` leaves it out like an undone one and the menu's Undo moves on to the record before it. Nothing on
-    /// disk changes. Does nothing for a record already undone or gone; throws `notFound` for an id the log doesn't have.
-    public func markGone(id: UUID, at timestamp: Date = Date()) throws {
+    /// Appends a `gone` line: the record's file is no longer where the record put it, so Undo of it can only fail
+    /// (clean-up ticket 09). Either the file left the Trash and wasn't found where it was (the Trash was emptied, or
+    /// it was moved elsewhere: `.leftTrash`), or it was put back by hand (Finder's Put Back or a drag, seen by
+    /// `process` or reconcile: `.putBack`, written as `"back":true`). `records()` leaves it out like an undone one and
+    /// the menu's Undo moves on to the record before it. Nothing on disk changes. Does nothing for a record already
+    /// undone or gone; throws `notFound` for an id the log doesn't have.
+    public func markGone(id: UUID, reason: UndoGoneReason = .leftTrash, at timestamp: Date = Date()) throws {
         try lock.withLock {
             let state = try state()
             guard state.moves.contains(where: { $0.id == id }) else { throw UndoError.notFound(id) }
             guard !state.undone.contains(id), !state.gone.contains(id) else { return }
-            try write(Line(kind: .gone, id: id, timestamp: timestamp, from: nil, to: nil, batch: nil))
+            try write(gone(id, reason, at: timestamp))
+        }
+    }
+
+    /// `markGone` for every record (undone and gone ones left out) for which `reason` answers non-nil, reading the
+    /// log once and flushing once: reconcile settles all its rows in one pass this way (ticket 09: one read per row
+    /// made a pass cost rows × log). Returns the ids it marked, in log order.
+    @discardableResult
+    public func markGone(at timestamp: Date = Date(), _ reason: (UndoRecord) -> UndoGoneReason?) throws -> [UUID] {
+        try lock.withLock {
+            let state = try state()
+            var marked: [UUID] = []
+            for record in state.active {
+                guard let why = reason(record) else { continue }
+                try write(gone(record.id, why, at: timestamp), flush: false)
+                marked.append(record.id)
+            }
+            if !marked.isEmpty { try flush() }
+            return marked
         }
     }
 
@@ -144,9 +197,19 @@ public final class UndoLog: @unchecked Sendable {
     public struct BatchUndo {
         public var restored: [UndoRecord]
         public var failed: [UUID]
+        /// Why each id in `failed` failed, in the same order, with its record when the log has one (a gone record
+        /// included: its error is `fileNotAtDestination` or `alreadyBack`, as `undo(id:)` throws). Clean-up ticket
+        /// 09: Undo All reports per file.
+        public var failures: [Failure]
         /// The first error writing or flushing undo lines; the files in `restored` are back either way. Such a record
         /// may still look undoable after a crash, and undoing it then fails without touching anything.
         public var logError: (any Error)?
+
+        public struct Failure {
+            public var id: UUID
+            public var record: UndoRecord?
+            public var error: any Error
+        }
     }
 
     /// Undoes `ids` in the given order with the same no-replace revert as `undo(id:)`, reading the log once (Undo
@@ -162,16 +225,23 @@ public final class UndoLog: @unchecked Sendable {
             let state = try state()
             let active = Dictionary(state.active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var done = state.undone
-            var result = BatchUndo(restored: [], failed: [], logError: nil)
+            var result = BatchUndo(restored: [], failed: [], failures: [], logError: nil)
+            func fail(_ id: UUID, _ record: UndoRecord?, _ error: any Error) {
+                result.failed.append(id)
+                result.failures.append(.init(id: id, record: record, error: error))
+            }
             for id in ids {
                 guard !done.contains(id), let record = active[id] else {  // undone, gone or unknown
-                    result.failed.append(id)
+                    if done.contains(id) { fail(id, nil, UndoError.alreadyUndone(id)) }
+                    else if let gone = state.moves.first(where: { $0.id == id }), state.gone.contains(id) {
+                        fail(id, gone, goneError(gone, state))
+                    } else { fail(id, nil, UndoError.notFound(id)) }
                     continue
                 }
                 do {
                     try moveBack(record, moves: state.moves)
                 } catch {
-                    result.failed.append(id)
+                    fail(id, record, error)
                     continue
                 }
                 done.insert(id)
@@ -205,6 +275,21 @@ public final class UndoLog: @unchecked Sendable {
         var from: String?
         var to: String?
         var batch: UUID?  // absent in lines written before ticket 05, and in single moves
+        var back: Bool?  // only on a `gone` line for a file put back by hand (ticket 09)
+    }
+
+    private func gone(_ id: UUID, _ reason: UndoGoneReason, at timestamp: Date) -> Line {
+        Line(kind: .gone, id: id, timestamp: timestamp, from: nil, to: nil, batch: nil,
+             back: reason == .putBack ? true : nil)
+    }
+
+    /// The error for undoing a record marked gone: `alreadyBack` when it was put back by hand and something is at its
+    /// original path (`lstat`), else `fileNotAtDestination`.
+    private func goneError(_ record: UndoRecord, _ state: State) -> UndoError {
+        if state.back.contains(record.id), organizer.itemStatus(atPath: record.from) == 0 {
+            return .alreadyBack(record.from)
+        }
+        return .fileNotAtDestination(record.to)
     }
 
     private func append(_ kind: UndoKind, from: URL, to: URL, at timestamp: Date, batch: UUID?) throws -> UndoRecord {
@@ -216,7 +301,7 @@ public final class UndoLog: @unchecked Sendable {
         }
         try lock.withLock {
             try write(Line(kind: lineKind, id: record.id, timestamp: timestamp, from: record.from, to: record.to,
-                           batch: batch))
+                           batch: batch, back: nil))
         }
         return record
     }
@@ -235,36 +320,50 @@ public final class UndoLog: @unchecked Sendable {
            moves[(position + 1)...].contains(where: { $0.to == record.to }) {
             throw UndoError.fileNotAtDestination(record.to)
         }
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: record.to) else { throw UndoError.fileNotAtDestination(record.to) }
-        guard !fm.fileExists(atPath: record.from) else { throw UndoError.originalPathOccupied(record.from) }
         let to = URL(fileURLWithPath: record.to), from = URL(fileURLWithPath: record.from)
         do {
             switch record.kind {
-            case .move: try organizer.move(to, to: from)
-            case .trash: try organizer.putBackFromTrash(to, to: from)
+            case .move:
+                let fm = FileManager.default
+                guard fm.fileExists(atPath: record.to) else { throw UndoError.fileNotAtDestination(record.to) }
+                guard !fm.fileExists(atPath: record.from) else { throw UndoError.originalPathOccupied(record.from) }
+                try organizer.move(to, to: from)
+            case .trash:
+                // No `fileExists` checks first: it answers false for `EPERM` too, and only `ENOENT` may mean "gone".
+                // `putBackFromTrash` checks in the research's order (source, folder, name taken, the rest).
+                try organizer.putBackFromTrash(to, to: from)
             }
         } catch FileOrganizerError.destinationExists {
             throw UndoError.originalPathOccupied(record.from)  // appeared between the check and the rename
         } catch FileOrganizerError.sourceMissing {
             throw UndoError.fileNotAtDestination(record.to)
+        } catch FileOrganizerError.io("lstat", _, let errno) where record.kind == .trash && errno != EPERM && errno != EACCES {
+            // The Trash folder (or the file's Trash path) can't be read: an unmounted disk, never "emptied".
+            throw UndoError.trashUnreachable(record.to, errno: errno)
+        } catch FileOrganizerError.io(_, _, let errno) where record.kind == .trash && (errno == ENOENT || errno == ENOTDIR) {
+            throw UndoError.folderGone(record.from)
         } catch FileOrganizerError.io(_, _, let errno) where record.kind == .trash {
             throw UndoError.cannotMoveBack(record.from, errno: errno)
         }
     }
 
     private func markUndone(_ record: UndoRecord, at timestamp: Date, flush: Bool) throws {
-        try write(Line(kind: .undo, id: record.id, timestamp: timestamp, from: nil, to: nil, batch: nil), flush: flush)
+        try write(Line(kind: .undo, id: record.id, timestamp: timestamp, from: nil, to: nil, batch: nil, back: nil),
+                  flush: flush)
     }
 
     /// `moves`: every record in log order, of either kind (undone and gone ones included); `active`: those neither
-    /// undone nor gone.
-    private func state() throws -> (active: [UndoRecord], undone: Set<UUID>, gone: Set<UUID>, moves: [UndoRecord]) {
-        guard let data = FileManager.default.contents(atPath: fileURL.path) else { return ([], [], [], []) }
+    /// undone nor gone; `back`: gone ones put back by hand.
+    private typealias State = (active: [UndoRecord], undone: Set<UUID>, gone: Set<UUID>, back: Set<UUID>,
+                               moves: [UndoRecord])
+
+    private func state() throws -> State {
+        guard let data = read(fileURL) else { return ([], [], [], [], []) }
         let decoder = Self.decoder
         var moves: [UndoRecord] = []
         var undone = Set<UUID>()
         var gone = Set<UUID>()
+        var back = Set<UUID>()
         for line in data.split(separator: UInt8(ascii: "\n")) {
             guard let entry = try? decoder.decode(Line.self, from: Data(line)) else { continue }
             let kind: UndoKind
@@ -272,14 +371,17 @@ public final class UndoLog: @unchecked Sendable {
             case .move: kind = .move
             case .trash: kind = .trash
             case .undo: undone.insert(entry.id); continue
-            case .gone: gone.insert(entry.id); continue
+            case .gone:
+                gone.insert(entry.id)
+                if entry.back == true { back.insert(entry.id) }
+                continue
             }
             if let from = entry.from, let to = entry.to {
                 moves.append(UndoRecord(id: entry.id, kind: kind, timestamp: entry.timestamp, from: from, to: to,
                                         batch: entry.batch))
             }
         }
-        return (moves.filter { !undone.contains($0.id) && !gone.contains($0.id) }, undone, gone, moves)
+        return (moves.filter { !undone.contains($0.id) && !gone.contains($0.id) }, undone, gone, back, moves)
     }
 
     private func write(_ line: Line, flush: Bool = true) throws {

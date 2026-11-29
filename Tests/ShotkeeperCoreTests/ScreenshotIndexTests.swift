@@ -413,6 +413,7 @@ final class ScreenshotIndexTests: XCTestCase {
         (3, ["recognized_text", "text_status", "text_recognized_by", "text_error", "text_status_before_run"]),
         (4, ["title_source"]),
         (5, ["last_opened_at", "trashed_from"]),
+        (6, []),  // clean-up ticket 09: the partial index on `trashed_from`, no columns
     ]
 
     /// The migrated table has exactly the declared columns, in order: a column without its migration (or the other

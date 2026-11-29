@@ -182,6 +182,9 @@ public struct RestoredToast: Equatable, Sendable {
     /// `fromTrash`: how many came back with their search entry (`UndoBatchResult.backInSearch`); the batch subline
     /// says "in search again" only when over 0.
     public var backInSearch: Int
+    /// `fromTrash`: why each file that didn't come back failed (`UndoBatchResult.failures`), for the subline's
+    /// reasons (clean-up ticket 09). Empty: the general line.
+    public var failures: [UndoFailure]
 
     public init(restoredPaths: [String], failedCount: Int = 0) {
         self.restoredPaths = restoredPaths
@@ -190,13 +193,15 @@ public struct RestoredToast: Equatable, Sendable {
         fromSort = false
         fromTrash = false
         backInSearch = 0
+        failures = []
     }
 
     /// From the undone records: "Moved back" for a sort run, a clean-up run, or when no name changed.
-    public init(restored: [UndoRecord], failedCount: Int = 0, backInSearch: Int = 0) {
+    public init(restored: [UndoRecord], failedCount: Int = 0, backInSearch: Int = 0, failures: [UndoFailure] = []) {
         self.init(restoredPaths: restored.map(\.from), failedCount: failedCount)
         fromTrash = !restored.isEmpty && restored.allSatisfy { $0.kind == .trash }
         self.backInSearch = backInSearch
+        self.failures = failures
         // Decided by where the records came from, not by each one's names: a sort's "Name 2" clash renamed that
         // file, yet Undo All of the sort is still "Moved back" (review of PR #41). Only a sort writes a batch of
         // `.move` records; the wording for `.trash` records is clean-up ticket 07's.
@@ -228,8 +233,9 @@ public struct RestoredToast: Equatable, Sendable {
     public var subline: String {
         if fromTrash {
             if failedCount > 0 {
-                // Ticket 09 gives each reason its own words (emptied, name taken, folder gone, can't reach the Trash).
-                // Neutral until then: after `cannotMoveBack` the file is still in the Trash.
+                // Each reason in its own words (ticket 09, design §8); the general line when a reason is unknown
+                // (e.g. a record undone meanwhile), neutral because a file may still be in the Trash.
+                if failures.count == failedCount, let reasons = MoveBackText.partialSubline(failures) { return reasons }
                 return "\(failedCount) couldn't be moved back; any still in the Trash stay there."
             }
             if isSingle {
@@ -253,7 +259,8 @@ public struct RestoredToast: Equatable, Sendable {
 
 extension RestoredToast {
     /// Every record of an Undo failed, so nothing came back: why, by the records' kind. A Trash record's file may still
-    /// be in the Trash (`UndoError.cannotMoveBack`), so it isn't "moved or renamed since"; ticket 09 splits the reasons.
+    /// be in the Trash (`UndoError.cannotMoveBack`), so it isn't "moved or renamed since". For `.trash` records with
+    /// known reasons the app shows `MoveBackText.errorToast` instead (ticket 09); this is its fallback.
     public static func nothingUndone(fromTrash: Bool) -> String {
         fromTrash ? "none could be moved back; any still in the Trash stay there" : "the files were moved or renamed since"
     }
@@ -360,14 +367,20 @@ public struct ErrorToast: Equatable, Sendable {
         case analyzeAgainDropped
         /// Analyze Again's result was not saved and the file was not moved: "Not saved: …".
         case notSaved
+        /// Undo couldn't put files back from the Trash (clean-up ticket 09, design §8 "Can't move back"): the
+        /// problem's message is the whole title, already in sentences (`MoveBackText.errorToast`).
+        case moveBack
     }
 
     public var action: Action
     public var problem: UserFacingProblem
+    /// Files in the Trash that "Reveal in Finder" selects (design §8: name taken, folder gone); empty for no button.
+    public var revealPaths: [String]
 
-    public init(_ action: Action, _ problem: UserFacingProblem) {
+    public init(_ action: Action, _ problem: UserFacingProblem, revealPaths: [String] = []) {
         self.action = action
         self.problem = problem
+        self.revealPaths = revealPaths
     }
 
     /// "Could not rename: Cloudflare API token is not set"
@@ -381,10 +394,15 @@ public struct ErrorToast: Equatable, Sendable {
         case .notAnalyzed: return "Not analyzed: \(problem.message)."
         case .analyzeAgainDropped: return "The destination changed. Analyze again."
         case .notSaved: return "Not saved: \(problem.message). Analyze again to try once more."
+        case .moveBack: return problem.message
         }
     }
     /// "Fix Settings…" when the fix is in Settings, else nil.
     public var fixTitle: String? { problem.needsSettings ? "Fix Settings…" : nil }
+    /// "Reveal in Finder" when there are files to show in the Trash (design §8: the error toast's button slot).
+    public var revealTitle: String? { revealPaths.isEmpty || fixTitle != nil ? nil : "Reveal in Finder" }
+    /// The title's line limit: "Can't move back" titles are up to three sentences (design §8).
+    public var titleLineLimit: Int { action == .moveBack ? 6 : 3 }
 }
 
 /// What the pipeline reports to the toast.

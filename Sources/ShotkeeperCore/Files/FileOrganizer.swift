@@ -50,23 +50,38 @@ public struct FileOrganizer: Sendable {
     /// Moves one item to the Trash and returns where it went (nil if the call didn't say). Throws and leaves the
     /// item in place on failure. Default: `systemTrash`. Injected in tests, which never use the system Trash.
     let trashPrimitive: @Sendable (URL) throws -> URL?
+    /// `lstat(2)` of a path: 0 when something is there (a symbolic link included), else the errno (`ENOENT`: nothing
+    /// there; `EPERM`/`EACCES`: blocked, e.g. by TCC inside `~/.Trash`). Default: `lstatErrno`. Injected in tests,
+    /// which can't make `EPERM` as root in Docker (clean-up ticket 09).
+    let lstat: @Sendable (String) -> Int32
 
     public init() {
         self.renameNoReplace = NoReplaceRename.rename
         self.trashPrimitive = Self.systemTrash
+        self.lstat = Self.lstatErrno
     }
     init(renameNoReplace: @escaping @Sendable (String, String) -> Int32) {
         self.renameNoReplace = renameNoReplace
         self.trashPrimitive = Self.systemTrash
+        self.lstat = Self.lstatErrno
     }
     init(trashPrimitive: @escaping @Sendable (URL) throws -> URL?) {
         self.renameNoReplace = NoReplaceRename.rename
         self.trashPrimitive = trashPrimitive
+        self.lstat = Self.lstatErrno
     }
     init(renameNoReplace: @escaping @Sendable (String, String) -> Int32,
          trashPrimitive: @escaping @Sendable (URL) throws -> URL?) {
         self.renameNoReplace = renameNoReplace
         self.trashPrimitive = trashPrimitive
+        self.lstat = Self.lstatErrno
+    }
+    init(renameNoReplace: @escaping @Sendable (String, String) -> Int32 = NoReplaceRename.rename,
+         trashPrimitive: @escaping @Sendable (URL) throws -> URL?,
+         lstat: @escaping @Sendable (String) -> Int32) {
+        self.renameNoReplace = renameNoReplace
+        self.trashPrimitive = trashPrimitive
+        self.lstat = lstat
     }
 
     /// Renames and/or moves `source`. `stem == nil` keeps the current name; `folder == nil` keeps the current folder.
@@ -169,19 +184,83 @@ public struct FileOrganizer: Sendable {
     /// Puts a file Clean Up moved to the Trash back at `original` (Undo of a `.trash` record, or a run whose undo
     /// record could not be written). One `renameNoReplace` from the stored Trash URL straight to the original path:
     /// atomic, fails rather than replaces, never creates a folder the user deleted and never copies across volumes
-    /// (research §3 "The move back": not `moveItem`, not `move(_:to:)`). Throws `.sourceMissing` when nothing is at
-    /// `trashURL`, `.destinationExists` when the name is taken (`EEXIST`), and `.io(operation: "rename", …)` with the
-    /// errno for anything else: `ENOENT` (the folder is gone), `EXDEV` (another volume: reported, the file stays in
-    /// the Trash), `EPERM`. The file stays in the Trash on every error.
+    /// (research §3 "The move back": not `moveItem`, not `move(_:to:)`). The file stays in the Trash on every error.
+    ///
+    /// `ENOENT` is ambiguous (a missing source or a missing destination folder), so the cause is chosen in this order
+    /// (research §3, clean-up ticket 09), only with `lstat` of the stored paths (never a listing of the Trash, §4):
+    /// 1. `lstat` of `trashURL`: `ENOENT` → `.sourceMissing` (the only answer that means the file is gone), but only
+    ///    when the Trash folder holding it (`trashURL`'s parent) `lstat`s fine. When that folder is missing too, its
+    ///    disk is unmounted or unreachable (`/Volumes/X/.Trashes/501`), not emptied: `.io(operation: "lstat", path:
+    ///    the folder, errno:)`. Any other error on `trashURL` → `.io(operation: "lstat", path: trashURL, errno:)`
+    ///    (`EPERM`: the Trash can't be reached). Neither is ever "gone" (clean-up ticket 09, review of PR 63).
+    /// 2. `lstat` of the original folder: `ENOENT`/`ENOTDIR` → `.io(operation: "rename", path: original, errno:)`
+    ///    with that errno (the folder is gone).
+    /// 3. Something at `original` (`lstat`, a dangling link too), or `EEXIST` from the rename → `.destinationExists`.
+    /// 4. Any other rename errno → `.io(operation: "rename", …)`: `EPERM`, `EXDEV` (another volume: reported). A rename
+    ///    `ENOENT` is sorted again by steps 1 and 2 (the file or the folder went in between).
     public func putBackFromTrash(_ trashURL: URL, to original: URL) throws {
         let source = trashURL.standardizedFileURL, destination = original.standardizedFileURL
-        guard Self.exists(source) else { throw FileOrganizerError.sourceMissing(source.path) }
+        func sourceOrFolder() throws {
+            switch trashItemStatus(atPath: source.path) {
+            case .there: break
+            case .gone: throw FileOrganizerError.sourceMissing(source.path)
+            case .unreachable(let path, let error):
+                throw FileOrganizerError.io(operation: "lstat", path: path, errno: error)
+            }
+            let folder = lstat(destination.deletingLastPathComponent().path)
+            if folder == ENOENT || folder == ENOTDIR {
+                throw FileOrganizerError.io(operation: "rename", path: destination.path, errno: folder)
+            }
+        }
+        try sourceOrFolder()
+        if lstat(destination.path) == 0 { throw FileOrganizerError.destinationExists(destination.path) }
         let result = renameNoReplace(source.path, destination.path)
         switch result {
         case 0: return
         case EEXIST, ENOTEMPTY: throw FileOrganizerError.destinationExists(destination.path)
+        case ENOENT, ENOTDIR:
+            try sourceOrFolder()
+            throw FileOrganizerError.io(operation: "rename", path: destination.path, errno: result)
         default: throw FileOrganizerError.io(operation: "rename", path: destination.path, errno: result)
         }
+    }
+
+    /// `lstat(2)` of `path`, through the injected seam: 0 when something is there (a symbolic link included), else
+    /// the errno. Reconcile and the put-back rule read the Trash only this way (research §4: never list it).
+    func itemStatus(atPath path: String) -> Int32 { lstat(path) }
+
+    /// Where a file Clean Up put in the Trash stands, from `lstat` only (research §4: never a listing of the Trash).
+    public enum TrashItemStatus: Equatable, Sendable {
+        /// Something is at the Trash path.
+        case there
+        /// `ENOENT` at the Trash path while the Trash folder holding it is there: emptied, or taken out of the Trash.
+        case gone
+        /// Can't tell, with the path and errno that failed: `EPERM` (TCC) on the file, or the Trash folder itself
+        /// missing or unreadable (its disk is unmounted, a network volume is away). Never taken as gone.
+        case unreachable(path: String, errno: Int32)
+    }
+
+    /// `lstat` of a stored Trash path, then of its folder when the file is missing: a source `ENOENT` counts as gone
+    /// only when the Trash folder (the path's parent) `lstat`s fine (clean-up ticket 09, review of PR 63).
+    public func trashItemStatus(atPath path: String) -> TrashItemStatus {
+        switch lstat(path) {
+        case 0: return .there
+        case ENOENT:
+            let folder = URL(fileURLWithPath: path).deletingLastPathComponent().path
+            let status = lstat(folder)
+            return status == 0 ? .gone : .unreachable(path: folder, errno: status)
+        case let error: return .unreachable(path: path, errno: error)
+        }
+    }
+
+    /// The default `lstat` seam.
+    static func lstatErrno(_ path: String) -> Int32 {
+        var info = stat()
+        #if canImport(Darwin)
+        return Darwin.lstat(path, &info) == 0 ? 0 : errno
+        #else
+        return Glibc.lstat(path, &info) == 0 ? 0 : errno
+        #endif
     }
 
     /// Something is at `url`, a symbolic link included (`lstat`, unlike `fileExists`).

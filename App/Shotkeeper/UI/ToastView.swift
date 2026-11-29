@@ -32,9 +32,11 @@ struct ToastActions {
     var cancelEdit: () -> Void
     var viewInSearch: () -> Void
     var fixSettings: () -> Void
+    /// "Reveal in Finder" on a "Can't move back" error toast: selects the files in the Trash (clean-up design §8).
+    var reveal: () -> Void
 
     @MainActor static let none = ToastActions(close: {}, undo: {}, beginEdit: {}, useSuggestedName: {}, saveEdit: {},
-                                              cancelEdit: {}, viewInSearch: {}, fixSettings: {})
+                                              cancelEdit: {}, viewInSearch: {}, fixSettings: {}, reveal: {})
 }
 
 /// The rename toast (spec PR 1a): 308 pt wide; thumbnail, indigo label, name, "was:" line, close, buttons,
@@ -209,7 +211,7 @@ struct ToastView: View {
                         .accessibilityLabel("Warning")
                     Text(toast.title)
                         .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(3)
+                        .lineLimit(toast.titleLineLimit)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.trailing, 18)
                         .padding(.top, 4)
@@ -219,6 +221,12 @@ struct ToastView: View {
                     HStack {
                         Spacer(minLength: 0)
                         Button(fix, action: actions.fixSettings).buttonStyle(BrandPrimaryButtonStyle())
+                    }
+                } else if let reveal = toast.revealTitle {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button(reveal, action: actions.reveal).buttonStyle(BrandPrimaryButtonStyle())
+                            .help("Show it in the Trash")
                     }
                 }
             }

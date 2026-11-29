@@ -113,13 +113,16 @@ final class CleanUpCheck {
         let digest = self.digest
         let (age, lastUsed, calendar) = (state.age, self.lastUsed, state.format.calendar)
         let work = Task.detached { () -> Result<CleanUpPlan, any Error> in
-            Result {
+            // Rows of files that left the Trash some other way first (ticket 09, design §4 "On open").
+            processor.reconcileTrash()
+            return Result {
                 try processor.cleanUpPlan(scope: scope, age: age, lastUsed: lastUsed, calendar: calendar,
                                           digest: digest, progress: progress)
             }
         }
         self.work = work
         let result = await work.value
+        host?.refreshHistory()  // reconcile may have marked undo records gone
         guard generation == current else { return }  // stopped, or a newer check started
         self.work = nil
         switch result {

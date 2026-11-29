@@ -72,12 +72,17 @@ public struct UndoBatchResult: Equatable, Sendable {
     /// Restored `.trash` records whose index row came back (`markPutBack`): the "Moved back" toast says "in search
     /// again" only when this is over 0. A rowless duplicate comes back without a row, as before.
     public var backInSearch: Int
+    /// Why each failed record failed, for the records the log has (an unknown id is only in `failed`), in undo order.
+    /// A `.trash` record's reason is a `MoveBackFailure` (clean-up ticket 09: Undo All reports per file).
+    public var failures: [UndoFailure]
 
-    public init(restored: [UndoRecord], failed: [UUID], logProblem: String? = nil, backInSearch: Int = 0) {
+    public init(restored: [UndoRecord], failed: [UUID], logProblem: String? = nil, backInSearch: Int = 0,
+                failures: [UndoFailure] = []) {
         self.restored = restored
         self.failed = failed
         self.logProblem = logProblem
         self.backInSearch = backInSearch
+        self.failures = failures
     }
 }
 
@@ -166,6 +171,10 @@ public final class ScreenshotProcessor: Sendable {
         let early = self.snapshot().settings
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) else { return .skipped(.missing) }
+        // Finder's Put Back (or a drag back, or Undo racing the watcher) of a file Clean Up moved to the Trash: its
+        // row comes back and nothing is analyzed. Before the hash lookup, which skips trashed rows, and before the
+        // exclusion and consent checks, which are about analyzing (clean-up ticket 09, `+CleanUpPutBack.swift`).
+        if putBackIfReturnedFromTrash(url) { return .skipped(.alreadyIndexed) }
 
         let attributes = try? fm.attributesOfItem(atPath: url.path)
         // For the index, the toast and Pause: a best guess, now() when nothing can be read.
@@ -306,22 +315,44 @@ public final class ScreenshotProcessor: Sendable {
 
     /// Undo the most recent rename/move, point the index back at the original path, and flag the file so it is
     /// never processed again. A `.trash` record puts the row back instead, unflagged (`recordUndone`).
+    /// A `.trash` record whose file is no longer in the Trash (`fileNotAtDestination`) gets a `gone` line and its row
+    /// is settled (clean-up ticket 09); when the file turns out to be back where it was (put back by hand), it throws
+    /// `alreadyBack` instead.
     @discardableResult
     public func undoLast() throws -> UndoRecord {
-        let record = try undoLog.undoLast(at: now())
-        recordUndone(record)
-        return record
+        let target = lastUndoable()
+        do {
+            let record = try undoLog.undoLast(at: now())
+            recordUndone(record)
+            return record
+        } catch UndoError.fileNotAtDestination(let path) {
+            guard let target, target.kind == .trash else { throw UndoError.fileNotAtDestination(path) }
+            if let back = settleNoLongerInTrash([(target.id, path)])[target.id] { throw UndoError.alreadyBack(back) }
+            throw UndoError.fileNotAtDestination(path)
+        }
     }
 
+    /// Throws the record's `UndoError`; for a `.trash` record, in the order of research §3 (`MoveBackFailure`). One
+    /// no longer in the Trash gets a `gone` line, so the menu's Undo moves to the record before it, and its row is
+    /// settled; when the file turns out to be back where it was, it throws `alreadyBack`. The other errors keep the
+    /// record undoable and the file in the Trash.
     @discardableResult
     public func undo(id: UUID) throws -> UndoRecord {
-        let record = try undoLog.undo(id: id, at: now())
-        recordUndone(record)
-        return record
+        do {
+            let record = try undoLog.undo(id: id, at: now())
+            recordUndone(record)
+            return record
+        } catch UndoError.fileNotAtDestination(let path) {
+            if let back = settleNoLongerInTrash([(id, path)])[id] { throw UndoError.alreadyBack(back) }
+            throw UndoError.fileNotAtDestination(path)
+        }
     }
 
     /// Undoes `ids` newest first (the reverse of the given order), so a rename made on top of an earlier one is
-    /// undone before it. Keeps going after a failure; the failed ids are returned.
+    /// undone before it. Keeps going after a failure; the failed ids are returned, each with its reason
+    /// (`failures`). `.trash` records no longer in the Trash get `gone` lines and their rows are settled, as in
+    /// `undo(id:)` (only those rows, not a whole `reconcileTrash()`: the app calls this on the main actor); one found
+    /// back where it was is reported `.alreadyBack`.
     /// The log is read once for the whole list (`UndoLog.undo(ids:at:)`). Every file that is back gets its index
     /// update (`recordUndone`), even when the log could not be written or flushed afterwards (`logProblem`).
     public func undo(ids: [UUID]) -> UndoBatchResult {
@@ -332,8 +363,17 @@ public final class ScreenshotProcessor: Sendable {
             return UndoBatchResult(restored: [], failed: ids.reversed())  // the log could not be read: nothing moved
         }
         let backInSearch = batch.restored.filter { recordUndone($0) }.count
+        var failures = batch.failures.compactMap { failure in
+            failure.record.map { UndoFailure(record: $0, reason: $0.kind == .trash ? MoveBackFailure(failure.error) : nil) }
+        }
+        let gone = failures.filter { $0.reason == .noLongerInTrash }.map { ($0.record.id, $0.record.to) }
+        if !gone.isEmpty {
+            let back = settleNoLongerInTrash(gone)
+            for i in failures.indices where back[failures[i].record.id] != nil { failures[i].reason = .alreadyBack }
+        }
         return UndoBatchResult(restored: batch.restored, failed: batch.failed,
-                               logProblem: batch.logError.map { String(describing: $0) }, backInSearch: backInSearch)
+                               logProblem: batch.logError.map { String(describing: $0) }, backInSearch: backInSearch,
+                               failures: failures)
     }
 
     // MARK: Opens (clean-up ticket 04)
@@ -436,7 +476,9 @@ public final class ScreenshotProcessor: Sendable {
             recordRestored(record)
             return false
         case .trash:
-            return (try? index.markPutBack(trashPath: record.to, originalPath: record.from)) == true
+            if (try? index.markPutBack(trashPath: record.to, originalPath: record.from)) == true { return true }
+            // The watcher saw the file come back first and `process`'s put-back rule already restored the row.
+            return (try? index.lookup(byPath: record.from))?.status == .done
         }
     }
 

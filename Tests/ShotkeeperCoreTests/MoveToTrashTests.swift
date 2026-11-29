@@ -855,7 +855,7 @@ final class MoveToTrashTests: XCTestCase {
         XCTAssertEqual(read(copy), "someone else's", "nothing is replaced")
         try FileManager.default.removeItem(at: chatCopy.deletingLastPathComponent())
         XCTAssertThrowsError(try p.undo(id: chatRecord)) {
-            XCTAssertEqual($0 as? UndoError, .cannotMoveBack(chatCopy.path, errno: ENOENT))
+            XCTAssertEqual($0 as? UndoError, .folderGone(chatCopy.path))
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: chatCopy.deletingLastPathComponent().path),
                        "Undo never recreates a folder the user deleted")

@@ -277,6 +277,37 @@ final class FileOrganizerTests: XCTestCase {
         }
     }
 
+    /// Research §3's order with the `lstat` seam (clean-up ticket 09): `ENOENT` on the source means gone; `EPERM`
+    /// there is "can't check", never gone; a missing folder comes before the name and the rename.
+    func testPutBackFromTrashChecksInTheResearchOrder() throws {
+        let trashed = try dir.file("a.png", contents: "img", in: "Trash")
+        let renames = Locked(0)
+        func organizer(blocking prefix: String) -> FileOrganizer {
+            FileOrganizer(renameNoReplace: { from, to in
+                renames.mutate { $0 += 1 }
+                return NoReplaceRename.rename(from, to)
+            }, trashPrimitive: { _ in nil }, lstat: { path in
+                path.hasPrefix(prefix) ? EPERM : FileOrganizer.lstatErrno(path)
+            })
+        }
+        let original = dir.url.appendingPathComponent("Desktop/a.png")
+        XCTAssertThrowsError(try organizer(blocking: trashed.deletingLastPathComponent().path)
+            .putBackFromTrash(trashed, to: original)) {
+            XCTAssertEqual($0 as? FileOrganizerError, .io(operation: "lstat", path: trashed.path, errno: EPERM))
+        }
+        let missing = dir.url.appendingPathComponent("Trash/gone.png")
+        XCTAssertThrowsError(try organizer(blocking: "/nowhere").putBackFromTrash(missing, to: original)) {
+            XCTAssertEqual($0 as? FileOrganizerError, .sourceMissing(missing.path), "source first, though the folder is gone too")
+        }
+        XCTAssertThrowsError(try organizer(blocking: "/nowhere").putBackFromTrash(trashed, to: original)) {
+            XCTAssertEqual($0 as? FileOrganizerError, .io(operation: "rename", path: original.path, errno: ENOENT))
+        }
+        XCTAssertEqual(renames.get, 0, "decided by lstat alone, nothing renamed")
+        XCTAssertEqual(read(trashed), "img")
+        XCTAssertEqual(FileOrganizer.lstatErrno(trashed.path), 0)
+        XCTAssertEqual(FileOrganizer.lstatErrno(missing.path), ENOENT)
+    }
+
     #if !canImport(Darwin)
     /// Linux only: the default primitive has no Trash to use, so it throws and touches nothing. On macOS the default
     /// is the real Trash call and no test calls it.

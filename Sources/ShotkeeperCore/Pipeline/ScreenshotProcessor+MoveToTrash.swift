@@ -68,6 +68,8 @@ public enum TrashLeftReason: Error, Hashable, Sendable {
     /// record, and its row follows it there (`markTrashed`).
     case undoNotRecordedStillInTrash
     /// The Trash call reported success without a location: the file is probably in the Trash and Undo can't find it.
+    /// Its row is marked trashed where it was (`markTrashed` with its own path as the Trash path), so search stops
+    /// offering a file that isn't there, and `reconcileTrash()` removes the row or puts it back (ticket 09).
     case trashedWithoutLocation
     /// Any other error, as a short readable phrase (`UserFacingError`); the file stays.
     case other(String)
@@ -327,6 +329,10 @@ extension ScreenshotProcessor {
             report.left.append(.init(path: url.path, reason: reason, errorCode: code))
             return
         } catch FileOrganizerError.trashedWithoutLocation {
+            // No Trash path to give the row: it is marked trashed in place (path = trashed_from), out of search, for
+            // `reconcileTrash()` and the put-back rule in `process` to settle (ticket 09; it used to stay `done` at a
+            // path where nothing is).
+            if let row { updateIndex(&report) { _ = try index.markTrashed(id: row.id, trashPath: url.path) } }
             report.left.append(.init(path: url.path, reason: .trashedWithoutLocation))
             return
         } catch FileOrganizerError.sourceMissing {
