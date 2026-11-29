@@ -190,6 +190,23 @@ public enum CleanUpText {
             + "Sharing & Permissions), or choose another folder."
     }
 
+    // MARK: Out of date (ticket 08, design §6)
+
+    /// The note on a row that changed while the list was open (warning text).
+    public static let changedSinceListed = "Changed since the list was made"
+
+    /// "3 screenshots changed since this list was made. They're unticked and can't be ticked until you check again."
+    /// The design gives only the plural; the singular follows it.
+    public static func changedBanner(_ count: Int) -> String {
+        count == 1
+            ? "1 screenshot changed since this list was made. It's unticked and can't be ticked until you check again."
+            : "\(CleanUpFormat.count(count)) screenshots changed since this list was made. They're unticked and "
+                + "can't be ticked until you check again."
+    }
+
+    /// Changes that touch no listed row: nothing is unticked.
+    public static let otherChangesBanner = "Files changed since this list was made. Check again to include them."
+
     // MARK: Lists
 
     /// Duplicates header line 2: "9 extra copies in 4 groups, 21.4 MB. One copy in each group is kept."
@@ -276,6 +293,8 @@ public enum CleanUpText {
     public static let spaceOnKeep = "This copy is kept. Keep another copy to tick this one."
     public static let spaceOnStillBeingNamed = "Shotkeeper is still naming this copy, so it can't be ticked."
     public static let spaceOnRestored = "You restored this copy with Undo, so Shotkeeper leaves it alone."
+    /// Space or Keep on a locked row (design §11: "VoiceOver says why").
+    public static let spaceOnChanged = "This screenshot changed since the list was made. Check again to tick it."
 
     /// "Keeping the copy in Desktop. The copy in Screenshots, Receipts is ticked."
     public static func keepAnnouncement(kept: String, previous: String, previousTicked: Bool) -> String {

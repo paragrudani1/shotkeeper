@@ -29,9 +29,13 @@ public struct CleanUpCandidate: Hashable, Sendable {
     public var rowState: RowState
     /// The row's title, nil for a rowless copy or a row without one.
     public var title: String?
+    /// The row as it was read for the list; nil for a rowless copy. Ticket 08 compares it with the row after a
+    /// change-feed event (`CleanUpReviewState.noteIndexChange(_:)`).
+    public var indexRow: CleanUpRowSnapshot?
 
     public init(url: URL, rowID: Int64? = nil, size: Int64, capturedAt: Date, fingerprint: String,
-                location: CleanUpScope.Location, rowState: RowState, title: String? = nil) {
+                location: CleanUpScope.Location, rowState: RowState, title: String? = nil,
+                indexRow: CleanUpRowSnapshot? = nil) {
         self.url = url
         self.rowID = rowID
         self.size = size
@@ -40,6 +44,7 @@ public struct CleanUpCandidate: Hashable, Sendable {
         self.location = location
         self.rowState = rowState
         self.title = title
+        self.indexRow = indexRow
     }
 
     public var path: String { url.path }
@@ -389,7 +394,8 @@ struct CleanUpRows {
         }
         return CleanUpCandidate(url: file.url, rowID: row?.id, size: file.size,
                                 capturedAt: row?.capturedAt ?? file.created, fingerprint: fingerprint,
-                                location: file.location, rowState: state, title: row?.title)
+                                location: file.location, rowState: state, title: row?.title,
+                                indexRow: row.map(CleanUpRowSnapshot.init))
     }
 }
 

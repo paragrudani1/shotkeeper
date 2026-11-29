@@ -279,7 +279,9 @@ final class CleanUpAppTests: TempDirectoryTestCase {
         XCTAssertTrue(confirmation.what.hasPrefix("1 extra copy and 1 screenshot you never opened, "), confirmation.what)
         XCTAssertEqual(confirmation.surprises, ["1 will be left in place: changed since the list was made."])
         XCTAssertEqual(check.state.trashRun, .none)
-        XCTAssertEqual(check.state.tickedCount, 3, "Cancel keeps the ticks")
+        // Cancel keeps the ticks, except on the file the dry run found changed: unticked and locked (ticket 08).
+        XCTAssertEqual(check.state.tickedCount, 2)
+        XCTAssertTrue(check.state.isLocked(hotel.standardizedFileURL.path))
         for url in [copy, boarding, hotel] {
             XCTAssertTrue(FileManager.default.fileExists(atPath: url.path), "Cancel moves nothing")
         }

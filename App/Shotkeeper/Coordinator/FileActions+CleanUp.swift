@@ -41,6 +41,11 @@ final class CleanUpCheck {
     var quickLookURL: URL?
 
     @ObservationIgnored var processor: ScreenshotProcessor?
+    /// The index whose change feed marks the list out of date while the window is open (ticket 08,
+    /// `FileActions+CleanUpOutOfDate.swift`); set by the coordinator with the processor.
+    @ObservationIgnored var index: ScreenshotIndex?
+    /// Follows the feed while the window is open. Internal for `FileActions+CleanUpOutOfDate.swift` only.
+    @ObservationIgnored var changesTask: Task<Void, Never>?
     /// The scope from the settings snapshot and the watched folder; set by the coordinator.
     @ObservationIgnored var scope: @MainActor () -> CleanUpScope? = { nil }
     /// The scope the last check used: the header's tooltip reads it instead of building the scope on every render.
@@ -138,10 +143,14 @@ final class CleanUpCheck {
     /// finishes. A Move to Trash run goes on (design §6 "Moving"): its toast reports.
     func windowClosed() {
         isOpen = false
+        stopWatchingIndexChanges()
         stopCheck()
     }
 
-    func windowOpened() { isOpen = true }
+    func windowOpened() {
+        isOpen = true
+        watchIndexChanges()
+    }
 
     private func stopCheck() {
         guard state.isChecking else { return }
@@ -174,7 +183,7 @@ final class CleanUpCheck {
     /// Keep This Copy (⌘K, the row's button, the context menu).
     func keep(_ path: String) {
         let outcome = state.keep(path)
-        guard case .kept = outcome else { return beep() }
+        if case .kept = outcome {} else { beep() }
         if let text = state.announcement(for: outcome, kept: path) { announce(text) }
     }
 
@@ -249,6 +258,8 @@ final class CleanUpCheck {
         }.value
         line.cancel()
         showsCheckingLine = false
+        // Ticked files the dry run found changed are unticked and locked now (ticket 08), whatever the answer.
+        state.noteChanged(by: dryRun)
         let question: TrashQuestion = state.confirmation(for: dryRun).map { .confirm($0) }
             ?? .nothingToMove(state.nothingToMove(for: dryRun))
         let answer = await ask(question)

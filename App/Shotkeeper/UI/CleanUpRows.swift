@@ -178,6 +178,7 @@ struct CleanUpCopyRow: View {
             if !copy.isKeep, hovering || copy.isSelected {
                 Button(CleanUpText.keepThisCopy) { model.keep(copy.path) }
                     .buttonStyle(SmallSecondaryButtonStyle())
+                    .disabled(!copy.canKeep)  // a changed group is locked until Check Again (ticket 08)
                     .help(CleanUpText.keepThisCopyHelp)
                     .frame(width: 96, alignment: .trailing)
             } else {
@@ -203,6 +204,7 @@ struct CleanUpCopyRow: View {
                     .disabled(!copy.canTick)
                 Button(CleanUpText.keepThisCopy) { model.keep(copy.path) }
                     .keyboardShortcut("k", modifiers: .command)
+                    .disabled(!copy.canKeep)
                 Divider()
             }
             Button(CleanUpText.quickLook) { model.quickLook(copy.path) }
