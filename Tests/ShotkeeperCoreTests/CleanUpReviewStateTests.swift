@@ -366,6 +366,9 @@ final class CleanUpReviewStateTests: XCTestCase {
         XCTAssertEqual(CleanUpText.filesSoFar(1_240), "1,240 files so far")
         XCTAssertEqual(CleanUpText.comparing(total: 86), "Comparing 86 possible copies…")
         XCTAssertEqual(CleanUpText.comparingProgress(done: 31, total: 86), "31 of 86")
+        XCTAssertEqual(CleanUpText.checkingOpens(total: 412), "Checking 412 screenshots for opens…")
+        XCTAssertEqual(CleanUpText.checkingOpens(total: 1), "Checking 1 screenshot for opens…")
+        XCTAssertEqual(CleanUpText.checkingOpens(total: 1_204), "Checking 1,204 screenshots for opens…")
         XCTAssertEqual(CleanUpText.duplicatesSummary(extraCopies: 1, groups: 1, bytes: 2_400_000),
                        "1 extra copy in 1 group, 2.4 MB. One copy in each group is kept.")
         XCTAssertEqual(CleanUpText.keepHelp(.inOrganizedFolder), "Kept: it's in the organized folder")

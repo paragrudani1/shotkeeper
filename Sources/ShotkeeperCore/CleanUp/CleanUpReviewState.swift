@@ -1,8 +1,10 @@
 import Foundation
 
-/// A section of the Clean Up list. Ticket 06 adds Never opened.
+/// A section of the Clean Up list.
 public enum CleanUpSection: Hashable, Sendable, CaseIterable {
     case duplicates
+    /// Old screenshots never opened (ticket 06): nothing pre-ticked.
+    case neverOpened
 }
 
 /// The Clean Up window's state (clean-up spec "App side", design §2–§6, §11): the check's phase, the plan, the Keep
@@ -11,6 +13,8 @@ public enum CleanUpSection: Hashable, Sendable, CaseIterable {
 ///
 /// Rules:
 /// - Duplicate extras that may be ticked are pre-ticked; the Keep copy never is. Exactly one Keep per group.
+/// - Nothing in Never opened is pre-ticked. Changing the age re-lists that section only (from the plan's pool, no new
+///   check) and keeps ticks on files still listed.
 /// - Keeping another copy swaps the two copies' states (design §2): the new Keep loses its tick and the old Keep takes
 ///   the tick the new one had (when it may be ticked at all), so the footer count doesn't jump.
 /// - Check Again keeps ticks and Keep choices on files still listed and unchanged (same path and fingerprint).
@@ -80,6 +84,24 @@ public struct CleanUpReviewState: Equatable, Sendable {
         public var accessibilityLabel: String
     }
 
+    /// A row in Never opened (design §5.3): thumbnail, title, folder, date taken, size.
+    public struct NeverOpenedRow: Hashable, Sendable, Identifiable {
+        public var id: String { path }
+        public var path: String
+        public var title: String
+        /// "Screenshots › Travel".
+        public var folder: String
+        /// The folder's full path (tooltip).
+        public var folderHelp: String
+        /// The date taken: "Jul 2, 2026".
+        public var date: String
+        /// "1.1 MB".
+        public var size: String
+        public var isTicked: Bool
+        public var isSelected: Bool
+        public var accessibilityLabel: String
+    }
+
     /// A duplicate group's title row and its copies (Keep first).
     public struct GroupRow: Hashable, Sendable, Identifiable {
         public var id: String
@@ -116,6 +138,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
     /// The watched folder is the organized folder: one name in the header.
     public var sameFolder: Bool
     public var format: CleanUpFormat
+    /// Never opened lists screenshots taken more than this long ago (`AppSettings.cleanUpAge`).
+    public private(set) var age: CleanUpAge
 
     private var keepByGroup: [String: String] = [:]
     private var chosenKeeps: Set<String> = []
@@ -125,16 +149,19 @@ public struct CleanUpReviewState: Equatable, Sendable {
     /// Unticked while Show Only Ticked is on: still shown until `dropLingering()` (design §5.4: after 0.5 s).
     private var lingering: Set<String> = []
     private var candidates: [String: (group: String, candidate: CleanUpCandidate)] = [:]
+    /// The Never opened rows listed at the current age.
+    private var neverOpenedByPath: [String: CleanUpCandidate] = [:]
     /// Ticks and Keep choices from the last list, for Check Again: keyed by path and fingerprint.
     private var rememberedTicks: [String: Bool] = [:]
     private var rememberedKeeps: Set<String> = []
 
     public init(watchedName: String?, organizedName: String?, sameFolder: Bool = false,
-                format: CleanUpFormat = CleanUpFormat()) {
+                format: CleanUpFormat = CleanUpFormat(), age: CleanUpAge = .default) {
         self.watchedName = watchedName
         self.organizedName = organizedName
         self.sameFolder = sameFolder
         self.format = format
+        self.age = age
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
@@ -142,7 +169,7 @@ public struct CleanUpReviewState: Equatable, Sendable {
             && lhs.watchedName == rhs.watchedName && lhs.organizedName == rhs.organizedName
             && lhs.sameFolder == rhs.sameFolder && lhs.format == rhs.format && lhs.keepByGroup == rhs.keepByGroup
             && lhs.chosenKeeps == rhs.chosenKeeps && lhs.ticked == rhs.ticked && lhs.tickOrder == rhs.tickOrder
-            && lhs.lingering == rhs.lingering
+            && lhs.lingering == rhs.lingering && lhs.age == rhs.age
     }
 
     public var plan: CleanUpPlan? {
@@ -171,6 +198,9 @@ public struct CleanUpReviewState: Equatable, Sendable {
                     }
                 }
             }
+            for candidate in plan.neverOpened {
+                rememberedTicks[Self.memoryKey(candidate)] = ticked.contains(candidate.path)
+            }
         }
         phase = .checking(nil)
         showOnlyTicked = false
@@ -198,6 +228,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
     public mutating func finishCheck(_ plan: CleanUpPlan) {
         let previousSelection = selection
         clearList()
+        var plan = plan
+        if plan.age != age { plan.setAge(age, calendar: format.calendar) }
         phase = .listed(plan)
         for group in plan.duplicateGroups {
             var keep = group.defaultKeep.path
@@ -213,13 +245,35 @@ public struct CleanUpReviewState: Equatable, Sendable {
                 }
             }
         }
-        if let previousSelection, candidates[previousSelection] != nil { selection = previousSelection }
+        for candidate in plan.neverOpened {
+            neverOpenedByPath[candidate.path] = candidate
+            if rememberedTicks[Self.memoryKey(candidate)] == true { tick(candidate.path) }
+        }
+        if let previousSelection, candidate(previousSelection) != nil { selection = previousSelection }
+    }
+
+    /// The age picker (design §5.3): re-lists Never opened from the listed plan's pool, at once and without reading
+    /// any file, and keeps ticks on files still listed. Duplicates are untouched. Before a list it only sets the age
+    /// the next list uses.
+    public mutating func setAge(_ age: CleanUpAge) {
+        self.age = age
+        guard var plan, plan.age != age else { return }
+        plan.setAge(age, calendar: format.calendar)
+        phase = .listed(plan)
+        let listed = Set(plan.neverOpened.map(\.path))
+        for path in neverOpenedByPath.keys where !listed.contains(path) {
+            untick(path)
+            lingering.remove(path)
+        }
+        neverOpenedByPath = Dictionary(uniqueKeysWithValues: plan.neverOpened.map { ($0.path, $0) })
+        if let selection, !visibleRowPaths.contains(selection) { self.selection = nil }
     }
 
     /// The VoiceOver announcement when a check finishes.
     public var checkFinishedAnnouncement: String? {
         guard let plan else { return nil }
-        return CleanUpText.checkFinished(duplicateCopies: plan.duplicateGroups.reduce(0) { $0 + $1.copies.count - 1 })
+        return CleanUpText.checkFinished(duplicateCopies: plan.duplicateGroups.reduce(0) { $0 + $1.copies.count - 1 },
+                                         neverOpened: plan.neverOpened.count)
     }
 
     // MARK: What the window shows
@@ -316,11 +370,43 @@ public struct CleanUpReviewState: Equatable, Sendable {
         }
     }
 
+    /// Never opened header line 2 after the age picker: "ago and never opened. 38 screenshots, 52.1 MB." (the counts
+    /// only when something is listed).
+    public var neverOpenedSummary: String {
+        let listed = plan?.neverOpened ?? []
+        return CleanUpText.neverOpenedTail(count: listed.count, bytes: listed.reduce(Int64(0)) { $0 + $1.size })
+    }
+
+    /// Select All and Select None show only while Never opened lists something (design §6, as for Duplicates).
+    public var showsNeverOpenedSelectButtons: Bool { !(plan?.neverOpened.isEmpty ?? true) }
+
+    /// The section's note (design §5.3): since when Shotkeeper counts opens, and that macOS doesn't record every
+    /// open. Said once here, not per row (design departure 2).
+    public var neverOpenedNote: String {
+        guard let since = plan?.opensRecordedSince else { return CleanUpText.opensNote(since: nil, today: false) }
+        let today = plan.map { format.calendar.isDate(since, inSameDayAs: $0.checkedAt) } ?? false
+        return CleanUpText.opensNote(since: format.date(since), today: today)
+    }
+
+    /// Under the header when nothing is listed: "Every screenshot taken more than 3 months ago has been opened at
+    /// least once." (or, with Show Only Ticked, "No ticked screenshots."); nil when rows show.
+    public var neverOpenedEmptyText: String? {
+        guard neverOpenedRows.isEmpty else { return nil }
+        return showOnlyTicked ? CleanUpText.noTickedScreenshots : CleanUpText.noNeverOpened(age)
+    }
+
+    /// The Never opened rows to show, oldest first, with Show Only Ticked applied.
+    public var neverOpenedRows: [NeverOpenedRow] {
+        guard let plan else { return [] }
+        return plan.neverOpened.filter { !showOnlyTicked || ticked.contains($0.path) || lingering.contains($0.path) }
+            .map(neverOpenedRow)
+    }
+
     /// File rows in display order (↑/↓ walk these; headers and group titles are skipped).
-    public var visibleRowPaths: [String] { groups.flatMap { $0.copies.map(\.path) } }
+    public var visibleRowPaths: [String] { groups.flatMap { $0.copies.map(\.path) } + neverOpenedRows.map(\.path) }
 
     public var tickedCount: Int { ticked.count }
-    public var tickedBytes: Int64 { ticked.reduce(Int64(0)) { $0 + (candidates[$1]?.candidate.size ?? 0) } }
+    public var tickedBytes: Int64 { ticked.reduce(Int64(0)) { $0 + (candidate($1)?.size ?? 0) } }
 
     /// Footer: "12 ticked, 34.2 MB" / "Nothing ticked".
     public var footerText: String { CleanUpText.ticked(tickedCount, bytes: tickedBytes) }
@@ -346,24 +432,33 @@ public struct CleanUpReviewState: Equatable, Sendable {
     }
 
     /// The section of the selected row (⌘A, ⇧⌘A); nil when nothing is selected.
-    public var selectedSection: CleanUpSection? { selection.flatMap { candidates[$0] != nil ? .duplicates : nil } }
+    public var selectedSection: CleanUpSection? { selection.flatMap(section) }
+
+    /// The section listing `path`, nil when it isn't listed.
+    public func section(_ path: String) -> CleanUpSection? {
+        if candidates[path] != nil { return .duplicates }
+        return neverOpenedByPath[path] != nil ? .neverOpened : nil
+    }
 
     public func isTicked(_ path: String) -> Bool { ticked.contains(path) }
 
-    /// The copy listed at `path`, nil when it isn't listed.
-    public func candidate(_ path: String) -> CleanUpCandidate? { candidates[path]?.candidate }
+    /// The file listed at `path` in either section, nil when it isn't listed.
+    public func candidate(_ path: String) -> CleanUpCandidate? { candidates[path]?.candidate ?? neverOpenedByPath[path] }
 
     // MARK: Actions
 
     /// Space, or a click on the checkbox.
     @discardableResult
     public mutating func toggleTick(_ path: String) -> TickOutcome {
-        guard let (group, copy) = candidates[path].map({ ($0.group, $0.candidate) }) else { return .notListed }
-        if keepByGroup[group] == path { return .isKeep }
-        switch copy.rowState {
-        case .stillBeingNamed: return .stillBeingNamed
-        case .restoredByUndo: return .restoredByUndo
-        case .rowless, .indexed: break
+        if let (group, copy) = candidates[path].map({ ($0.group, $0.candidate) }) {
+            if keepByGroup[group] == path { return .isKeep }
+            switch copy.rowState {
+            case .stillBeingNamed: return .stillBeingNamed
+            case .restoredByUndo: return .restoredByUndo
+            case .rowless, .indexed: break
+            }
+        } else if neverOpenedByPath[path] == nil {
+            return .notListed
         }
         if ticked.contains(path) {
             untick(path)
@@ -409,13 +504,14 @@ public struct CleanUpReviewState: Equatable, Sendable {
                                             previousTicked: previousTicked)
     }
 
-    /// Select All: ticks every extra copy in `section` that may be ticked. Keep is untouched.
+    /// Select All: ticks every file in `section` that may be ticked (in Duplicates, every extra copy; Keep is
+    /// untouched).
     public mutating func selectAll(_ section: CleanUpSection) {
         for path in tickable(in: section) where !ticked.contains(path) { tick(path) }
         lingering = []
     }
 
-    /// Select None: unticks every copy in `section`.
+    /// Select None: unticks every file in `section`.
     public mutating func selectNone(_ section: CleanUpSection) {
         for path in tickable(in: section) where ticked.contains(path) {
             untick(path)
@@ -460,6 +556,7 @@ public struct CleanUpReviewState: Equatable, Sendable {
         tickOrder = []
         lingering = []
         candidates = [:]
+        neverOpenedByPath = [:]
         selection = nil
     }
 
@@ -480,6 +577,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
             return plan.duplicateGroups.flatMap { group in
                 group.copies.filter { $0.canBeTicked && $0.path != keepByGroup[group.id] }.map(\.path)
             }
+        case .neverOpened:
+            return plan.neverOpened.map(\.path)
         }
     }
 
@@ -509,6 +608,18 @@ public struct CleanUpReviewState: Equatable, Sendable {
                        keepHelp: isKeep ? CleanUpText.keepHelp(keepReason) : nil, isTicked: isTicked,
                        canTick: !isKeep && copy.canBeTicked, note: note, isSelected: selection == copy.path,
                        accessibilityLabel: label.joined(separator: ", "))
+    }
+
+    private func neverOpenedRow(_ candidate: CleanUpCandidate) -> NeverOpenedRow {
+        let title = candidate.title ?? candidate.url.deletingPathExtension().lastPathComponent
+        let date = format.date(candidate.capturedAt)
+        let size = CleanUpFormat.size(candidate.size)
+        let isTicked = ticked.contains(candidate.path)
+        let label = [title, "taken \(date)", spokenFolder(candidate), size, isTicked ? "ticked" : "not ticked"]
+        return NeverOpenedRow(path: candidate.path, title: title, folder: folder(candidate),
+                              folderHelp: candidate.url.deletingLastPathComponent().path, date: date, size: size,
+                              isTicked: isTicked, isSelected: selection == candidate.path,
+                              accessibilityLabel: label.joined(separator: ", "))
     }
 
     private func folderComponents(_ copy: CleanUpCandidate) -> [String] {

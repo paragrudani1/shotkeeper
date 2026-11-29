@@ -1,7 +1,8 @@
 import ShotkeeperCore
 import SwiftUI
 
-/// The check running (design §6 "Checking"): a spinner while walking, a bar while comparing, Stop (Esc, ⌘.).
+/// The check running (design §6 "Checking"): a spinner while walking, a bar while comparing and while checking
+/// opens, Stop (Esc, ⌘.).
 struct CleanUpCheckingView: View {
     let title: String
     let progress: CleanUpProgress?
@@ -12,6 +13,13 @@ struct CleanUpCheckingView: View {
             switch progress {
             case .comparing(let done, let total):
                 Text(CleanUpText.comparing(total: total)).font(.system(size: 13, weight: .semibold))
+                ProgressView(value: Double(done), total: Double(max(total, 1)))
+                    .progressViewStyle(.linear)
+                    .frame(width: 220)
+                Text(CleanUpText.comparingProgress(done: done, total: total))
+                    .font(.system(size: 12)).foregroundStyle(Brand.secondaryText).monospacedDigit()
+            case .checkingOpens(let done, let total):
+                Text(CleanUpText.checkingOpens(total: total)).font(.system(size: 13, weight: .semibold))
                 ProgressView(value: Double(done), total: Double(max(total, 1)))
                     .progressViewStyle(.linear)
                     .frame(width: 220)
