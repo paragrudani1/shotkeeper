@@ -1037,3 +1037,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   but keeps it as `defaultButtonCell`, which is what ↩ clicks. The test now asserts `defaultButtonCell === cancel.cell`.
   The ⌘⌫ guard rules moved into a testable `CleanUpTrashAlert.keyAnswer` with new tests. Found along the way: the two
   alert snapshots are 112×112 px, so they likely show nothing. That goes to ticket 10 (or a follow-up) to fix.
+- 2026-11-29: PR 61 (clean-up 07, Move to Trash) merged into `t3/cleanup` as `49b5211` via merge-if-green at
+  `4bd8cdc`. Clean-up 08 (out of date) and 09 (put back, reconcile) started in parallel from `49b5211`. 09 carries the
+  six owed items: error order, put-back before hash lookup, `markPutBack` caller check, split "Moved back" wording,
+  `.trashedWithoutLocation` rows, and no listing of the Trash. Next: ticket 10 integration, the final review, and the
+  release as 0.4.0.
