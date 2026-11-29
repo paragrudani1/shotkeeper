@@ -1053,3 +1053,12 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   `.updated`, because the text reader publishes `.updated` for every row (spec story 43). Gaps: a Finder put-back
   while the window is open isn't flagged (09 could call `noteOtherChange()`), and the unwatched organized folder
   publishes no rename events, though the run still catches those. A high-effort review started.
+- 2026-11-29: PR 63 review (high): fix first. Blocker: an unmounted disk looks like an emptied Trash (source and
+  `trashed_from` both ENOENT), so reconcile drops the row and writes `gone`, and Undo says "emptied". The fix: ENOENT
+  counts as gone only if the Trash folder itself is reachable. Should-fixes:
+  - reconcile after a failed Undo runs on main at O(rows × log);
+  - the wording after a manual put-back is wrong;
+  - recognize put-backs by fingerprint and folder rather than guessing Finder's "Invoice 2" naming.
+
+  Checked sound: no deletes, overwrites or uploads; the EPERM fix is complete; reconcile never lists the Trash. A fix
+  agent started.
