@@ -964,3 +964,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   `a087551` at `5b17426`. Its PR run includes main's wave 3, and `testCommandAIsTheWindowsSelectAllNotTheMenus`
   passed there, which points to order or timing rather than a regression; the ⌘A agent decides. Clean-up 06 (Never
   opened) started from `a087551`, using the new own-heading wiki rule.
+- 2026-11-29: The clean-up 07 agent opened PR 61, Move to Trash (head `cba398b`, 993 Linux tests, 16 snapshots). All
+  six owed items are done. Undo is a single `renameNoReplace` from the Trash URL; on `EXDEV` or a missing folder the
+  file stays in the Trash. The run lives in `ScreenshotProcessor+MoveToTrash.swift`. No app test does a real Trash run
+  on CI; core tests cover it with a fake Trash. The first macos-app run failed to compile (a non-exhaustive switch),
+  fixed in `cba398b`. A high-effort review started.
