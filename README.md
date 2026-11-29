@@ -9,8 +9,8 @@ account. You can also use **Inkling 2 Mini** on your Mac (Shotkeeper installs an
 Inkling 2 Mini in the cloud **through OpenRouter** with your own OpenRouter key, or any OpenAI-compatible server you
 run yourself.
 
-Status: version 0.2.0, early. Read [Known limits](#known-limits) before relying on it. To install it, see
-[Install](#install).
+Status: early; the newest version is on the [latest release](https://github.com/paragrudani1/shotkeeper/releases/latest).
+Read [Known limits](#known-limits) before relying on it. To install it, see [Install](#install).
 
 ## What it does
 
@@ -63,6 +63,14 @@ Status: version 0.2.0, early. Read [Known limits](#known-limits) before relying 
 
 App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, `index.sqlite`, `undo.jsonl` and
 `read-existing-text.json` (the progress of a "Read Text in Existing Screenshots…" run).
+
+## Spotlight
+
+⌘Space finds your screenshots through macOS's own Spotlight index; Shotkeeper adds nothing to it beyond what is on
+the files. Spotlight finds a screenshot by the file name Shotkeeper gives it, and by its Finder tags and the
+description in its Finder comment, which "Write Finder tags and comment" controls (off means no tags or comment are
+written). Shotkeeper puts nothing else into the system index. To search the text inside your screenshots, use
+Shotkeeper's own search (⌥⌘S) or the Find Screenshots action in Shortcuts.
 
 ## Shortcuts
 

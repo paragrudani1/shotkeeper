@@ -429,3 +429,19 @@ On `t3/wave3` at `635ac44` (merge of main with docs PR 51 first, then one fix co
   a row moved by `markTrashed` and a row saved as `trashed` are left out of every request (blank, text, newest one,
   today) while `fileExists` says yes for every file, the Trash ones too. No code change: the only filter is still
   `s.status = 'done'` in `ScreenshotIndex.searchSQL`. The list item 19 above stays as written then.
+
+## Ticket 05: README Spotlight wording (2026-11-29)
+
+- 2026-11-29: **overnight result** (workflow 2026-11-29 13:30 IST): `mdfind` found neither image word,
+  `kMDItemTextContent` was `(null)`, the `grep -rl` guard was empty, but `_kMDItemIsInIndex` was also `(null)`, so
+  the test folder was probably never indexed. Ticket 05's "Not found, or unclear" case.
+- 2026-11-29: **wording chosen:** the README's new "Spotlight" section says ⌘Space finds screenshots by the file name
+  Shotkeeper gives them and by Finder tags and the Finder comment ("Write Finder tags and comment"), that Shotkeeper
+  adds nothing else to the system index, and points to ⌥⌘S and the Find Screenshots action for text inside
+  screenshots. Nothing about image text in Spotlight; no Core Spotlight wording.
+- 2026-11-29: **deviation, story 31** (⌘Space finds screenshots by the words in the image): not met. Under D2 = A
+  Shotkeeper relies on macOS Spotlight, and the overnight check did not show that Spotlight reads text in images. No
+  workaround (the spec allows no copying of text into the Finder comment); the words in images are found through
+  ⌥⌘S and Find Screenshots. Result to Parag with this PR.
+- 2026-11-29: ticket 05's real-Mac check: not run; covered by user feedback (Parag 2026-11-28: release, then react
+  to feedback). No CI (docs only, paths-ignore) in place of `macos-app` green.
