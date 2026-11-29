@@ -9,8 +9,8 @@ account. You can also use **Inkling 2 Mini** on your Mac (Shotkeeper installs an
 Inkling 2 Mini in the cloud **through OpenRouter** with your own OpenRouter key, or any OpenAI-compatible server you
 run yourself.
 
-Status: version 0.2.0, early. Read [Known limits](#known-limits) before relying on it. To install it, see
-[Install](#install).
+Status: early; the newest version is on the [latest release](https://github.com/paragrudani1/shotkeeper/releases/latest).
+Read [Known limits](#known-limits) before relying on it. To install it, see [Install](#install).
 
 ## What it does
 
