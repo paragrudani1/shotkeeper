@@ -162,6 +162,7 @@ final class SettingsTests: XCTestCase {
         s.searchShortcut = HotKeyShortcut(keyCode: KeyCode.k, modifiers: [.control, .option])
         s.subfolderRule = .byTypeThenSource
         s.opensRecordedSince = Date(timeIntervalSince1970: 1_800_000_000)
+        s.cleanUpAge = .oneYear
         let everyPropertySet = s
 
         let properties = Mirror(reflecting: everyPropertySet).children.compactMap(\.label)
@@ -196,6 +197,24 @@ final class SettingsTests: XCTestCase {
         var later = reloaded
         XCTAssertFalse(later.startCountingOpens(at: first.addingTimeInterval(86_400)), "never moved later")
         XCTAssertEqual(later, reloaded)
+    }
+
+    /// Clean-up ticket 06: a settings file from before `cleanUpAge` decodes with 3 months (and keeps the rest); a
+    /// value this build doesn't know falls back to 3 months; every choice survives a save and a load.
+    func testCleanUpAgeDecodesFromOldFilesAndRoundTrips() throws {
+        let old = AppSettings.decode(Data(#"{"renameEnabled":false,"opensRecordedSince":"2026-11-28T09:00:00Z"}"#.utf8))
+        XCTAssertEqual(old.cleanUpAge, .threeMonths)
+        XCTAssertEqual(AppSettings().cleanUpAge, .threeMonths)
+        XCTAssertFalse(old.renameEnabled)
+        XCTAssertNotNil(old.opensRecordedSince)
+        XCTAssertEqual(AppSettings.decode(Data(#"{"cleanUpAge":"twoWeeks"}"#.utf8)).cleanUpAge, .threeMonths)
+        XCTAssertEqual(AppSettings.decode(Data(#"{"cleanUpAge":7}"#.utf8)).cleanUpAge, .threeMonths)
+
+        for age in CleanUpAge.allCases {
+            var s = old
+            s.cleanUpAge = age
+            XCTAssertEqual(AppSettings.decode(try s.encoded()), s)
+        }
     }
 
     func testRoundTrip() throws {

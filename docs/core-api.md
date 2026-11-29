@@ -311,8 +311,10 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       that can't be written moves the file back and fails it; cancelling the task stops between files. Never analyzes.
     - Undo flags the file in the index (`restoredByUndo`); `process` then returns `.skipped(.restoredByUndo)` for it forever,
       also after a restart and after the file changed.
-    - Clean Up, duplicates (`ScreenshotProcessor+CleanUp.swift`, clean-up ticket 05; ticket 06 adds the Never opened
-      half, the spec's `age:lastUsed:`): `cleanUpPlan(scope:digest:progress:) throws -> CleanUpPlan`. Read-only (no
+    - Clean Up (`ScreenshotProcessor+CleanUp.swift`, clean-up tickets 05 and 06):
+      `cleanUpPlan(scope:age:lastUsed:calendar:digest:progress:) throws -> CleanUpPlan` (`age` defaults to
+      `CleanUpAge.default`, `calendar` to `.current`; `lastUsed` is required: the app passes `MetadataLastUsedDates`, Linux
+      and tests `NoLastUsedDates()`). Read-only (no
       file, row, undo line or setting written; no analyzer). Walks the `CleanUpScope` (no folder with a "." name or,
       on macOS, Finder's hidden flag; hard links to one file kept once), groups by size, fingerprints then digests
       only sizes seen twice with a `done` copy (`digest` defaults to `ContentDigest.compute`; tests inject one; a
@@ -325,7 +327,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       (`CleanUpScope.Location`), `rowState` (`.rowless`, `.indexed`, `.restoredByUndo`, `.stillBeingNamed`), `title`,
       `canBeTicked`, `isDone`. Default Keep: restored by Undo, `done` row, inside the organized folder, oldest, shortest
       path then alphabetical. `progress` gets `CleanUpProgress.listing(files:)` every 100 files and
-      `.comparing(done:total:)` per digest; a cancelled task throws `CancellationError` between files. Index read
+      `.comparing(done:total:)` per digest, then `.checkingOpens(done:total:)` per never-opened candidate (those past
+      the row, open and age checks; one whose size changed since the walk is left out); a cancelled task throws `CancellationError` between files. Index read
       errors are thrown.
     - Move to Trash (`ScreenshotProcessor+MoveToTrash.swift`, clean-up ticket 07):
       `moveToTrashDryRun(_ selection: TrashSelection, scope:isInICloud:) async -> TrashReport` (checks only, writes
@@ -345,6 +348,14 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       `restoredByUndo` (`isSkip`), and `noTrashOnVolume`, `permission`, `undoNotRecorded`,
       `undoNotRecordedStillInTrash`, `trashedWithoutLocation` (`isInTrash`), `other(String)`. `TrashProgress`
       (`total`, `done`, `left`). `isInICloudDrive(_:)`: `isUbiquitousItem` on Darwin, false on Linux. Never analyzes.
+    - Never opened (ticket 06): walked files with a `done` row, not `restoredByUndo`, no `lastOpenedAt`, taken
+      (`captured_at`, else file creation, then modification date) before `CleanUpAge.shortest`'s cutoff from `now()`,
+      not in a listed group, and `lastUsed.lastUsed(url) == .noRecord`; each fingerprinted (a failure counts in
+      `skipped.unreadable`). Rowless files are never listed. `CleanUpPlan.neverOpenedPool` holds them oldest first;
+      `neverOpened` is the part taken before `age.cutoff(before: checkedAt, calendar:)` (strictly before: a screenshot
+      at the cutoff is not old). `age`, `setAge(_:calendar:)` (re-cuts from the pool, reads nothing),
+      `neverOpened(olderThan:calendar:)`, `opensRecordedSince` (from the processor's settings snapshot). The init takes
+      `neverOpenedPool:age:opensRecordedSince:calendar:` (all defaulted).
 - **CleanUp/** (clean-up wave 4; the app renders `CleanUpReviewState`)
   - `CleanUpScope(settings:watchedFolder:detector:)` / `(watchedFolder:organizedFolder:detector:)`: where Clean Up
     looks. `location(of:hasRow:) -> Location?` (`.watched`, `.organized(subfolder:)`, nil = out of scope): a regular
@@ -352,7 +363,13 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     symlink-resolved folder compared by path components; in the watched folder only with a row or a screenshot name.
     The walk never enters hidden folders, so `~/.Trash` and `.Trashes` are never listed. Ticket 07 calls
     `location(of:hasRow:)` again right before each move.
-  - `CleanUpReviewState(watchedName:organizedName:sameFolder:format:)`: the window's state. `startCheck()`,
+  - `LastUsedDates` (port: `lastUsed(_ url:) -> LastUsedRecord`, `.date(Date)` / `.noRecord`; the API can't tell
+    "never opened" from "not tracked", research §2), `NoLastUsedDates`. App: `MetadataLastUsedDates`
+    (`NSMetadataItem(url:)` + `NSMetadataItemLastUsedDateKey`; never `com.apple.lastuseddate#PS`, never the access
+    time). Read only while listing, never stored.
+  - `CleanUpAge` (`.oneMonth`, `.threeMonths` = `.default`, `.sixMonths`, `.oneYear`; `.shortest`): `months`, `title`
+    ("3 months"), `cutoff(before:calendar:)` (calendar months back).
+  - `CleanUpReviewState(watchedName:organizedName:sameFolder:format:age:)`: the window's state. `startCheck()`,
     `report(_:)`, `stopCheck()`, `failCheck()`, `finishCheck(_:)` (keeps ticks and Keep choices on files with the
     same path and fingerprint); `body` (`.checking`, `.checkStopped`, `.noFolders`, `.foldersUnavailable`,
     `.indexEmpty`, `.indexError`, `.list`), `headerLine`, `headerDetail`, `banners`, `checkingTitle`,
@@ -362,7 +379,14 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `canSelectAll/None(_:)`, `selectedSection`; actions `toggleTick(_:) -> TickOutcome`, `keep(_:) -> KeepOutcome`
     (swaps the two copies' states), `selectAll/None(_:)`, `toggleShowOnlyTicked()`, `dropLingering()`, `select(_:)`,
     `moveSelection(by:)`; `announcement(for:)` for VoiceOver, `checkFinishedAnnouncement`. `CleanUpSection`:
-    `.duplicates` (06 adds Never opened). Move to Trash (ticket 07): `trashSelection`, `trashRun` (`TrashRun`:
+    `.duplicates`, `.neverOpened`. Never opened (ticket 06): nothing pre-ticked; `age`, `setAge(_:)` (re-cuts the
+    listed plan's pool, keeps ticks on files still listed, Duplicates untouched; before a list it sets the age the next
+    list uses); `neverOpenedRows` (`NeverOpenedRow`: title, folder, date taken, size, tick, selection, VoiceOver
+    label; Show Only Ticked applied), `neverOpenedSummary` (after the inline picker), `neverOpenedNote` (since when
+    opens are counted, the "today" and unset variants; the one "no record" note), `neverOpenedEmptyText`,
+    `showsNeverOpenedSelectButtons`, `section(_:)`, `candidate(_:)` (either section). Totals, Select All/None, ↑/↓,
+    ⌘A, Show Only Ticked and Check Again's remembered ticks cover both sections.
+    Move to Trash (ticket 07): `trashSelection`, `trashRun` (`TrashRun`:
     `.none`, `.checking(count:)`, `.moving(TrashProgress)`, `.finished(TrashReport)`, `.movedBack(count:)`),
     `beginTrashCheck()`, `endTrashCheck()`, `confirmation(for:) -> TrashConfirmation?`, `nothingToMove(for:)`,
     `startMoving(total:)`, `report(_: TrashProgress)`, `finishMoving(_:)` (moved rows and groups left with one copy
@@ -377,10 +401,12 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     grouping, `date(_:)`, `time(_:)` with an injected calendar and locale).
   - App: `CleanUpCheck` (`coordinator.fileActions.cleanUp`, `App/Shotkeeper/Coordinator/FileActions+CleanUp.swift`)
     runs `cleanUpPlan` off the main actor with `check()` / `stop()` and applies the user's actions; the scope comes
-    from `AppCoordinator` (`FolderCapture.cleanUpWatchedFolder` and the settings). Views: `UI/CleanUpView.swift`,
-    `CleanUpRows.swift`, `CleanUpStateViews.swift`; window id `clean-up` (`AppDelegate.showCleanUp()` →
-    `WindowPresenter.showCleanUp`, which stops the check whenever the window closes; a Move to Trash run goes on).
-    Quick Look and Reveal in this window never count as opened. Ticket 07: `moveToTrash()` / `confirmAndMove()`
+    from `AppCoordinator` (`FolderCapture.cleanUpWatchedFolder` and the settings), the age from
+    `AppSettings.cleanUpAge` (`ageSetting`; `setAge(_:)` re-lists Never opened and saves it through `saveAge`),
+    macOS dates from `lastUsed` (`MetadataLastUsedDates`). Views: `UI/CleanUpView.swift`,
+    `CleanUpRows.swift`, `CleanUpNeverOpened.swift`, `CleanUpStateViews.swift`; window id `clean-up` (`AppDelegate.showCleanUp()` →
+    `WindowPresenter.showCleanUp`, which stops the check whenever the window closes; a Move to Trash run goes on). Quick Look and Reveal in this
+    window never count as opened. Ticket 07: `moveToTrash()` / `confirmAndMove()`
     (dry run, `ask` → `CleanUpTrashAlert` sheet, run), `stopMoving()`, `undoAll()`, `movedBack(count:)`; failed
     Trash calls' `errorCode` go to the unified log (subsystem `dev.shotkeeper.Shotkeeper`, category `clean-up`).
     `FileActions.isRunGoing` turns the menu's Undo off during a sort or a Move to Trash.
@@ -564,6 +590,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     shortcut that `HotKeyRules` refuses decodes as the default).
   - `opensRecordedSince: Date?` (clean-up ticket 04): when Shotkeeper started recording opens. It is nil in older
     files. `startCountingOpens(at:) -> Bool` sets it only when it is nil; the app calls it once the index opens at launch.
+  - `cleanUpAge: CleanUpAge` (clean-up ticket 06, default 3 months): Clean Up's Never opened age, chosen in the
+    window. Missing or unknown values decode as the default.
   - `HotKeyShortcut(keyCode:modifiers:)` (`kVK_*` key code + `Modifiers`): `displayString` ("⌥⌘S"), `spokenName`.
     `HotKeyRules.problem(with:)` → `HotKeyProblem?` (needs ⌘ or ⌃, plain ⌘ is left to apps, known macOS shortcuts);
     `registrationProblem(status:)` for a `RegisterEventHotKey` failure; `HotKeyProblem.message(for:)`.

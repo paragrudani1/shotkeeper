@@ -148,6 +148,53 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
 - 2026-11-28 (ticket 03): **Open for 09 / 02.** `FileOrganizer.move` creates missing parent folders and copies across volumes on `EXDEV`; research §3 rules out both for putting a file back from the Trash. The trash undo still uses it, as the ticket says.
   *Resolved 2026-11-29 (ticket 07):* see "Ticket 07" below.
 
+## Ticket 06: Never opened
+- 2026-11-29: **`LastUsedDates` has one "no record" case** (`LastUsedRecord.date(Date)` / `.noRecord`), not the spec's
+  `.never`/`.unknown`: the research shows the API returns nothing for both (README "Where the research wins"). The app
+  reads it with `NSMetadataItem(url:)` + `NSMetadataItemLastUsedDateKey` (`Platform/MetadataLastUsedDates.swift`), never
+  `com.apple.lastuseddate#PS` and never the access time. "macOS may have no record" is said once, in the section note
+  (design departure 2); no per-row note until real-Mac check 8 splits it by disk (design §5.5).
+- 2026-11-29: **the plan lists a pool, and the age cuts it.** `cleanUpPlan(scope:age:lastUsed:calendar:…)` lists every
+  never-opened screenshot older than the shortest age (1 month) as `CleanUpPlan.neverOpenedPool`, oldest first, and
+  `neverOpened` is the part older than `age`. Changing the age (`CleanUpReviewState.setAge`) re-cuts the pool at once
+  and reads no file, so design §5.3's re-listing spinner isn't needed. Cost: macOS's date and the fingerprint are read
+  for every candidate older than 1 month, whatever age is chosen. The cut uses the dates read at the check (spec: read
+  at listing time). The age is calendar months back from `checkedAt`; a screenshot exactly at the cutoff is not old.
+  **For ticket 07:** a run that moves never-opened files must take them out of `neverOpenedPool` as well as
+  `neverOpened`, or the next age change lists them again.
+- 2026-11-29: **rules the spec left open:** a file in a listed duplicate group, kept copy or extra, is never in Never
+  opened (story 19). A candidate that can't be fingerprinted counts in `skipped.unreadable`. The cheap checks (row,
+  open, age) run before macOS's date, so `lastUsed` is asked only for real candidates. `opensRecordedSince` comes from
+  the processor's settings snapshot. With it unset, the note says "Shotkeeper relies on macOS, which records opens
+  from Finder but not from every app." (the design has no wording for that case). Show Only Ticked with nothing ticked
+  here says "No ticked screenshots." (like ticket 05's departure 6). The check's announcement is "Found 9 duplicate
+  copies and 38 screenshots never opened." (design §11), with either half left out at 0.
+- 2026-11-29: **`AppSettings.cleanUpAge`** (default 3 months; a missing or unknown value decodes as the default; round
+  trip and old-file tests in `SettingsTests`). `CleanUpCheck` reads it before each check (`ageSetting`) and saves the
+  picker's choice through `AppCoordinator.updateSettings` (`saveAge`).
+- 2026-11-29: **views in their own file** (`UI/CleanUpNeverOpened.swift`: header with the inline menu `Picker`, rows,
+  empty line); `CleanUpRows.swift` only adds the second `Section`. Snapshots: `cleanup-list` now shows both sections
+  with two duplicate groups (four didn't leave room for the second section), `cleanup-empty-never-opened`,
+  `cleanup-empty-both`.
+- 2026-11-29: **not done here:** the window-level test for ticked never-opened rows in a run (whichever of 06 and 07
+  merges second adds it, README), and 07's `trashSelection` items with `.neverOpened`. **Real-Mac checks 8 and 9 not
+  run** (no Mac here; they go to ticket 10's list): `kMDItemLastUsedDate` after nothing, Quick Look in Finder,
+  double-click in Finder, `open`, Shotkeeper's Open, Preview's File > Open, Shotkeeper's Quick Look, then an external
+  disk with indexing off and one in Spotlight's Privacy list; and `xattr -l` on system screenshots for
+  `com.apple.quarantine`. Their results decide whether the per-row note (design §5.5) comes back. Also for a Mac: the
+  inline picker inside the pinned header, and how long `NSMetadataItem(url:)` takes over a few thousand candidates.
+- 2026-11-29 (verification): `SCRATCH=.build/linux-cu-06 scripts/test-linux.sh` green, 979 tests (2 skipped: the
+  unreadable-file tests can't run as root in Docker); `scripts/lint.sh` ok. `macos-app` CI: see the PR.
+- 2026-11-29 (PR 62 review fixes): **the Never opened pass reports progress** as a third phase,
+  `CleanUpProgress.checkingOpens(done:total:)`: "Checking 412 screenshots for opens…", a bar, "31 of 412" (design §6
+  has two phases; this copies the second's wording; snapshot `cleanup-checking-opens`). `total` is the candidates
+  past the row, open and age checks, reported after each (macOS date, then fingerprint). The pass now uses
+  `ContentFingerprint.computeWithSize` like the duplicates pass: a candidate whose size changed since the walk is left
+  out, not counted unreadable. `cleanUpPlan`'s `lastUsed:` has no default any more (a forgotten one listed every old
+  screenshot as never opened); duplicates tests pass `NoLastUsedDates()`. `CleanUpAge.cutoff` force-unwraps the
+  calendar result (no reachable fallback). `SCRATCH=.build/linux-cu-06-fix scripts/test-linux.sh` green, 981 tests
+  (2 skipped, as above); `scripts/lint.sh` ok. `macos-app` CI: see the PR.
+
 ## Ticket 07: Move to Trash
 - 2026-11-29: **the run** is `ScreenshotProcessor.moveToTrash(_:dryRun:scope:isInICloud:progress:)` in its own file
   `ScreenshotProcessor+MoveToTrash.swift` (the README puts it in `+CleanUp.swift`; a sibling file keeps ticket 06's

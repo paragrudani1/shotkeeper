@@ -1,7 +1,8 @@
 import ShotkeeperCore
 import SwiftUI
 
-/// The Clean Up list (design §5.2–§5.4): pinned section headers, duplicate groups, ↑/↓ and Space from the keyboard.
+/// The Clean Up list (design §5.2–§5.4): pinned section headers, duplicate groups, then Never opened
+/// (`CleanUpNeverOpened.swift`), ↑/↓ and Space from the keyboard.
 struct CleanUpList: View {
     let model: CleanUpCheck
     @FocusState private var focused: Bool
@@ -33,6 +34,11 @@ struct CleanUpList: View {
                             }
                         } header: {
                             CleanUpSectionHeader(model: model)
+                        }
+                        Section {
+                            CleanUpNeverOpenedRows(model: model)
+                        } header: {
+                            CleanUpNeverOpenedHeader(model: model)
                         }
                     }
                 }

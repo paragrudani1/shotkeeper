@@ -23,7 +23,8 @@ enum TrashAnswer: Equatable {
 /// main actor with progress and Stop, and applies the user's ticks, Keep choices and selection to core's
 /// `CleanUpReviewState`, which the view renders. Read-only: nothing here moves, renames, deletes or uploads a file.
 /// Quick Look and Reveal in Finder here never count as opening a screenshot (spec story 22; ticket 04's
-/// `recordOpened` is not called from this window). Tickets 06–09 extend this file (Never opened, Move to Trash).
+/// `recordOpened` is not called from this window). Ticket 06 adds Never opened (macOS's last-used dates and the
+/// remembered age); tickets 07–09 extend this file (Move to Trash).
 ///
 /// Move to Trash (ticket 07, design §5.6, §7, §8, §10): the dry run (`moveToTrashDryRun`), the native sheet
 /// alert, then the run off the main actor with progress and Stop. Core does every check and the only Trash call goes
@@ -44,6 +45,11 @@ final class CleanUpCheck {
     @ObservationIgnored var scope: @MainActor () -> CleanUpScope? = { nil }
     /// The scope the last check used: the header's tooltip reads it instead of building the scope on every render.
     private(set) var checkedScope: CleanUpScope?
+    /// macOS's last-used dates for Never opened (`MetadataLastUsedDates`); tests inject a fake.
+    @ObservationIgnored var lastUsed: any LastUsedDates = MetadataLastUsedDates()
+    /// The remembered age (`AppSettings.cleanUpAge`) and where a new choice is saved; set by the coordinator.
+    @ObservationIgnored var ageSetting: @MainActor () -> CleanUpAge = { .default }
+    @ObservationIgnored var saveAge: @MainActor (CleanUpAge) -> Void = { _ in }
     /// The whole-content digest (`ContentDigest`); tests inject a slow one to close the window mid-check.
     @ObservationIgnored var digest: @Sendable (URL) throws -> UInt64 = { try ContentDigest.compute(for: $0) }
     /// VoiceOver announcements (design §11). Replaced in tests.
@@ -91,6 +97,7 @@ final class CleanUpCheck {
         state.watchedName = scope.watchedFolder.map(Self.displayName)
         state.organizedName = scope.organizedFolder.map(Self.displayName)
         state.sameFolder = scope.watchedFolder != nil && scope.watchedFolder == scope.organizedFolder
+        state.setAge(ageSetting())
         state.startCheck()
         let progress: @Sendable (CleanUpProgress) -> Void = { progress in
             Task { @MainActor [weak self] in
@@ -99,8 +106,12 @@ final class CleanUpCheck {
             }
         }
         let digest = self.digest
+        let (age, lastUsed, calendar) = (state.age, self.lastUsed, state.format.calendar)
         let work = Task.detached { () -> Result<CleanUpPlan, any Error> in
-            Result { try processor.cleanUpPlan(scope: scope, digest: digest, progress: progress) }
+            Result {
+                try processor.cleanUpPlan(scope: scope, age: age, lastUsed: lastUsed, calendar: calendar,
+                                          digest: digest, progress: progress)
+            }
         }
         self.work = work
         let result = await work.value
@@ -174,6 +185,14 @@ final class CleanUpCheck {
     }
 
     func selectAll(_ section: CleanUpSection) { state.selectAll(section) }
+
+    /// The Never opened age picker: re-lists that section from the listed plan (no new check) and remembers the
+    /// choice in Settings.
+    func setAge(_ age: CleanUpAge) {
+        guard age != state.age else { return }
+        state.setAge(age)
+        saveAge(age)
+    }
 
     func selectNone(_ section: CleanUpSection) {
         state.selectNone(section)

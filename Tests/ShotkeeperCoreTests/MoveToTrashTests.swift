@@ -117,7 +117,7 @@ final class MoveToTrashTests: XCTestCase {
         let chatCopy = try indexed("Screenshot 2026-11-22 at 09.00.00.png", "chat", in: desktop)
         let old = try indexed("Old.png", "old screenshot")
         let p = processor()
-        let plan = try p.cleanUpPlan(scope: scope)
+        let plan = try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())
         var selection = allExtras(plan)
         let oldCandidate = CleanUpCandidate(url: old, rowID: try row(at: old)?.id, size: 14, capturedAt: now,
                                             fingerprint: try ContentFingerprint.compute(for: old), location: .organized(subfolder: []),
@@ -151,7 +151,7 @@ final class MoveToTrashTests: XCTestCase {
         let kept = try indexed("Invoice.png", "invoice")
         let copy = try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)
         let p = processor()
-        let selection = allExtras(try p.cleanUpPlan(scope: scope))
+        let selection = allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates()))
         try FileManager.default.removeItem(at: kept)
         let dry = await run(p, selection, dryRun: true)
         let real = await run(p, selection)
@@ -167,7 +167,7 @@ final class MoveToTrashTests: XCTestCase {
         let rowless = try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)
         let indexedCopy = try indexed("Receipts/Invoice 2.png", "invoice")
         let p = processor()
-        let plan = try p.cleanUpPlan(scope: scope)
+        let plan = try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())
         let g = try group(plan, containing: kept)
         XCTAssertEqual(g.defaultKeep.path, kept.path, "both have rows; the shorter path is kept")
         let selection = allExtras(plan)
@@ -207,7 +207,7 @@ final class MoveToTrashTests: XCTestCase {
         func listed(_ name: String) throws -> (keep: URL, copy: URL, item: TrashSelection.Item) {
             let keep = try indexed("\(name).png", "\(name) bytes")
             let copy = try indexed("Copies/\(name) 2.png", "\(name) bytes")
-            let g = try group(try p.cleanUpPlan(scope: scope), containing: keep)
+            let g = try group(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates()), containing: keep)
             return (keep, copy, .init(candidate: try self.copy(g, copy), reason: .duplicate(keep: try self.copy(g, keep))))
         }
         let changed = try listed("Changed")
@@ -243,7 +243,7 @@ final class MoveToTrashTests: XCTestCase {
         let keep = try indexed("Invoice.png", "AAAA")
         let other = try file("Screenshot 2026-11-21 at 15.10.02.png", "BBBB", in: desktop)
         let p = processor()
-        let plan = try p.cleanUpPlan(scope: scope, digest: { _ in 42 })
+        let plan = try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates(), digest: { _ in 42 })
         let g = try group(plan, containing: keep)
         XCTAssertEqual(g.copies.count, 2, "listed together: the digest only groups")
 
@@ -258,7 +258,7 @@ final class MoveToTrashTests: XCTestCase {
         let keep = try indexed("Invoice.png", "AAAA")
         let copy = try file("Screenshot 2026-11-21 at 15.10.02.png", "AAAA", in: desktop)
         let p = processor()
-        let selection = allExtras(try p.cleanUpPlan(scope: scope))
+        let selection = allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates()))
         try Data("AAAB".utf8).write(to: keep)
 
         let report = await run(p, selection)
@@ -271,7 +271,7 @@ final class MoveToTrashTests: XCTestCase {
         let keep = try indexed("Invoice.png", "invoice")
         let copy = try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)
         let p = processor()
-        let selection = allExtras(try p.cleanUpPlan(scope: scope))
+        let selection = allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates()))
         XCTAssertEqual(selection.items.map(\.candidate.path), [copy.path])
 
         let otherWatched = CleanUpScope(watchedFolder: dir.url.appendingPathComponent("Elsewhere"), organizedFolder: organized)
@@ -292,7 +292,7 @@ final class MoveToTrashTests: XCTestCase {
         let keep = try indexed("Invoice.png", "invoice")
         let copy = try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)
         let p = processor()
-        let selection = allExtras(try p.cleanUpPlan(scope: scope))
+        let selection = allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates()))
         let elsewhere = try file("Elsewhere/Invoice.png", "invoice", in: dir.url)
 
         try FileManager.default.removeItem(at: copy)
@@ -317,7 +317,7 @@ final class MoveToTrashTests: XCTestCase {
         let a = try indexed("Invoice.png", "invoice")
         let b = try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)
         let p = processor()
-        let g = try group(try p.cleanUpPlan(scope: scope), containing: a)
+        let g = try group(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates()), containing: a)
         let both = TrashSelection(items: [.init(candidate: try copy(g, b), reason: .duplicate(keep: try copy(g, a))),
                                           .init(candidate: try copy(g, a), reason: .duplicate(keep: try copy(g, b)))])
         let report = await run(p, both)
@@ -336,7 +336,7 @@ final class MoveToTrashTests: XCTestCase {
             let keep = try indexed("Invoice.png", "invoice")
             let copy = try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)
             let p = processor(organizer: FileOrganizer(trashPrimitive: fakeTrash { _ in throw error }))
-            let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope)))
+            let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())))
             XCTAssertEqual(report.left, [.init(path: copy.path, reason: reason, errorCode: code)], "\(error)")
             XCTAssertEqual(read(copy), "invoice", "still at its path")
             XCTAssertEqual(read(keep), "invoice")
@@ -354,7 +354,7 @@ final class MoveToTrashTests: XCTestCase {
             _ = NoReplaceRename.rename(url.path, hidden.path)
             return nil
         }))
-        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope)))
+        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())))
         XCTAssertEqual(report.left, [.init(path: copy.path, reason: .trashedWithoutLocation)])
         XCTAssertTrue(report.left[0].reason.isInTrash)
         XCTAssertEqual(read(hidden), "invoice", "moved, not deleted")
@@ -369,7 +369,7 @@ final class MoveToTrashTests: XCTestCase {
         let organizer = FileOrganizer(trashPrimitive: fakeTrash())
         let p = processor(organizer: organizer, undoLog: UndoLog(fileURL: blocked, organizer: organizer))
 
-        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope)))
+        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())))
 
         XCTAssertEqual(report.left, [.init(path: copy.path, reason: .undoNotRecorded)])
         XCTAssertEqual(read(copy), "invoice", "put back from the Trash with the no-replace rename")
@@ -394,7 +394,7 @@ final class MoveToTrashTests: XCTestCase {
         let p = processor(organizer: organizer, undoLog: UndoLog(fileURL: blocked, organizer: organizer))
         let rowID = try XCTUnwrap(try row(at: copy)?.id)
 
-        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope)))
+        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())))
 
         let inTrash = trash.appendingPathComponent("Invoice 2.png").path
         XCTAssertEqual(report.moved, [])
@@ -422,7 +422,7 @@ final class MoveToTrashTests: XCTestCase {
         func listed(_ name: String) throws -> (keep: URL, copy: URL, item: TrashSelection.Item) {
             let keep = try indexed("\(name).png", "\(name) bytes")
             let copy = try indexed("Copies/\(name) 2.png", "\(name) bytes")
-            let g = try group(try p.cleanUpPlan(scope: scope), containing: keep)
+            let g = try group(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates()), containing: keep)
             return (keep, copy, .init(candidate: try self.copy(g, copy), reason: .duplicate(keep: try self.copy(g, keep))))
         }
         let naming = try listed("Naming")
@@ -472,7 +472,7 @@ final class MoveToTrashTests: XCTestCase {
         try indexed("C.png", "cccccc")
         try file("Screenshot 2026-11-21 at 15.10.03.png", "cccccc", in: desktop)
         let p = processor()
-        let selection = allExtras(try p.cleanUpPlan(scope: scope))
+        let selection = allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates()))
         XCTAssertEqual(selection.items.count, 3)
         try Data("bbbbb edited".utf8).write(to: b2)
         let dryRun = await p.moveToTrashDryRun(selection, scope: { [scope] in scope }, isInICloud: { _ in false })
@@ -501,7 +501,7 @@ final class MoveToTrashTests: XCTestCase {
         let keep = try indexed("Receipts/Invoice.png", "invoice")
         let copy = try file("Other/Invoice.png", "invoice")
         let p = processor()
-        let g = try group(try p.cleanUpPlan(scope: scope), containing: keep)
+        let g = try group(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates()), containing: keep)
         var candidate = try self.copy(g, copy)
         let item = TrashSelection.Item(candidate: candidate, reason: .duplicate(keep: try self.copy(g, keep)))
 
@@ -521,7 +521,7 @@ final class MoveToTrashTests: XCTestCase {
         let keep = try indexed("Invoice.png", "invoice")
         let copy = try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)
         let p = processor()
-        let selection = allExtras(try p.cleanUpPlan(scope: scope))
+        let selection = allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates()))
         try FileManager.default.removeItem(at: copy)
         try FileManager.default.linkItem(at: keep, to: copy)
         var item = selection.items[0]
@@ -543,7 +543,7 @@ final class MoveToTrashTests: XCTestCase {
         try indexed("C.png", "cccccc")
         let c2 = try file("Screenshot 2026-11-21 at 15.10.03.png", "cccccc", in: desktop)
         let p = processor()
-        let selection = allExtras(try p.cleanUpPlan(scope: scope))
+        let selection = allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates()))
         XCTAssertEqual(selection.items.count, 3)
         let scope = self.scope
         let calls = Counter()
@@ -567,7 +567,7 @@ final class MoveToTrashTests: XCTestCase {
         let indexedCopy = try indexed("Receipts/Invoice.png", "invoice")
         let rowless = try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)
         let p = processor()
-        let g = try group(try p.cleanUpPlan(scope: scope), containing: rowless)
+        let g = try group(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates()), containing: rowless)
         let rowID = try XCTUnwrap(try row(at: indexedCopy)?.id)
 
         let report = await run(p, TrashSelection(items: [.init(candidate: try copy(g, indexedCopy),
@@ -593,7 +593,7 @@ final class MoveToTrashTests: XCTestCase {
         try indexed("Invoice.png", "invoice")
         try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)
         let p = processor()
-        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope)))
+        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())))
         XCTAssertEqual(report.moved.count, 1)
         _ = p.undo(ids: report.undoRecordIDs)
     }
@@ -607,7 +607,7 @@ final class MoveToTrashTests: XCTestCase {
         let chat = try indexed("Chat.png", "chat")
         let chatCopy = try indexed("Copies/Chat 2.png", "chat")
         let p = processor()
-        let plan = try p.cleanUpPlan(scope: scope)
+        let plan = try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())
         let selection = allExtras(plan)
         let before = try XCTUnwrap(try row(at: try group(plan, containing: chat).copies.dropFirst().first!.url))
         let report = await run(p, selection)
@@ -641,7 +641,7 @@ final class MoveToTrashTests: XCTestCase {
         let keep = try indexed("Invoice.png", "invoice")
         let copy = try indexed("Copies/Invoice 2.png", "invoice")
         let p = processor()
-        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope)))
+        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())))
         XCTAssertEqual(report.moved.map(\.from), [copy.path])
 
         let renamed = try p.rename(try file("Shot.png", "shot", in: desktop), to: "Receipt")
@@ -663,7 +663,7 @@ final class MoveToTrashTests: XCTestCase {
         try indexed("Chat.png", "chat")
         let chatCopy = try indexed("Chats/Chat 2.png", "chat")
         let p = processor()
-        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope)))
+        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())))
         XCTAssertEqual(report.moved.count, 2)
         let copyRecord = try XCTUnwrap(report.moved.first { $0.from == copy.path }?.undoRecordID)
         let chatRecord = try XCTUnwrap(report.moved.first { $0.from == chatCopy.path }?.undoRecordID)
@@ -703,7 +703,7 @@ final class MoveToTrashTests: XCTestCase {
         try indexed("B.png", "bbbbb")
         try file("Screenshot 2026-11-21 at 15.10.02.png", "bbbbb", in: desktop)
         let p = processor()
-        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope)))
+        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())))
         let action = try XCTUnwrap(p.lastUndoAction())
         XCTAssertEqual(action.records.map(\.id), report.undoRecordIDs)
         XCTAssertEqual(MenuText.undoItem(action: action), "Undo Move to Trash: 2 screenshots")

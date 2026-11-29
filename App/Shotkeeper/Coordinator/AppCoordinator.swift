@@ -152,6 +152,8 @@ final class AppCoordinator {
             let watched = self.capture.cleanUpWatchedFolder
             return CleanUpScope(settings: self.settings, watchedFolder: watched.folder, detector: watched.detector)
         }
+        fileActions.cleanUp.ageSetting = { [weak self] in self?.settings.cleanUpAge ?? .default }
+        fileActions.cleanUp.saveAge = { [weak self] age in self?.updateSettings { $0.cleanUpAge = age } }
         existingText.host = self
 
         openStorage()

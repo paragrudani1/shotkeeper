@@ -165,6 +165,46 @@ final class CleanUpAppTests: TempDirectoryTestCase {
         XCTAssertEqual(check.state.body, .list, "nothing to stop")
     }
 
+    /// macOS's last-used dates by path; every other file has no record.
+    private struct FakeLastUsedDates: LastUsedDates {
+        var dates: [String: Date] = [:]
+        func lastUsed(_ url: URL) -> LastUsedRecord { dates[url.path].map { .date($0) } ?? .noRecord }
+    }
+
+    /// Ticket 06: the check lists old screenshots never opened, using the remembered age and macOS's dates, and the
+    /// age picker re-lists them and saves the choice. Nothing is pre-ticked and nothing is counted as opened.
+    func testNeverOpenedUsesTheRememberedAgeAndMacOSDatesAndThePickerSavesTheAge() async throws {
+        let (coordinator, organized, _) = try coordinatorWithACopy()
+        let index = try XCTUnwrap(coordinator.index)
+        func old(_ title: String, monthsAgo: Int) throws -> String {
+            try Data(title.utf8).write(to: organized.appendingPathComponent("\(title).png"))
+            let captured = Calendar.current.date(byAdding: .month, value: -monthsAgo, to: Date())!
+            try index.save(ScreenshotRow.make(title, folder: organized.path, capturedAt: captured))
+            return organized.appendingPathComponent("\(title).png").standardizedFileURL.path
+        }
+        let boarding = try old("Boarding pass", monthsAgo: 14)
+        let receipt = try old("Receipt", monthsAgo: 4)
+        let openedInFinder = try old("Opened in Finder", monthsAgo: 8)
+        coordinator.updateSettings { $0.cleanUpAge = .sixMonths }
+        let check = coordinator.fileActions.cleanUp
+        check.announce = { _ in }
+        check.lastUsed = FakeLastUsedDates(dates: [openedInFinder: Date(timeIntervalSinceNow: -86_400)])
+        let rowsBefore = try index.entries(withStatus: .done, limit: 100)
+
+        await check.check()
+
+        XCTAssertEqual(check.state.age, .sixMonths, "the remembered age")
+        XCTAssertEqual(check.state.neverOpenedRows.map(\.path), [boarding])
+        XCTAssertEqual(check.state.neverOpenedRows.map(\.isTicked), [false], "nothing pre-ticked")
+        XCTAssertNotNil(check.state.plan?.opensRecordedSince, "the note's date: set when the index opened")
+
+        check.setAge(.threeMonths)
+        XCTAssertEqual(check.state.neverOpenedRows.map(\.path), [boarding, receipt], "re-listed without a check")
+        XCTAssertEqual(coordinator.settings.cleanUpAge, .threeMonths, "the choice is remembered")
+        XCTAssertEqual(coordinator.settingsStore.current.cleanUpAge, .threeMonths, "and saved")
+        XCTAssertEqual(try index.entries(withStatus: .done, limit: 100), rowsBefore, "not counted as opened")
+    }
+
     func testTheIndexErrorStateWhenTheIndexIsNotOpen() async {
         let check = CleanUpCheck()
         await check.check()
