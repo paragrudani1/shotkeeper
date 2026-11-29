@@ -1010,3 +1010,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   The new app test opens 8 fresh windows. The PR 54 review asked for exactly this CI test, which then caught the bug,
   but it passed once by chance before merge. Lesson: "passed once" doesn't clear a test that opens windows; for
   probabilistic UI behaviour, test over several fresh windows.
+- 2026-11-29: The PR 61 integration agent merged `t3/cleanup` with 06 (`e77da3a`) and integrated in `3d163e4` (1032
+  Linux tests). Never opened rows go through the same confirmed run without the kept-copy checks; a file with no
+  listed row is refused. Trashed files leave the pool via `CleanUpPlan.removeNeverOpened`, and left rows show a note.
+  It doesn't re-check "opened since listed", because the spec's check list doesn't include it. The menu test fix
+  changed the fixture: a backend problem outranks "Moving to the Trash: N left", the same as Sort Existing, and Stop
+  stays in the menu. A high-effort re-check of the fixes and integration started while CI runs.
