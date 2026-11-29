@@ -382,6 +382,8 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
 - 2026-11-29 (verification): `SCRATCH=.build/linux-cu-08 scripts/test-linux.sh` green, 1055 tests (2 skipped: the unreadable-file tests
   can't run as root in Docker); `scripts/lint.sh` ok.
   `macos-app` CI: see the PR.
+- 2026-11-29 (verification, review fixes): `SCRATCH=.build/linux-cu-08-fix scripts/test-linux.sh` green, 1059 tests
+  (2 skipped); `scripts/lint.sh` ok. `macos-app` CI: see the PR.
 
 ## Key routing (2026-11-29)
 - 2026-11-29: **the cause of the ⌘A failure on `t3/cleanup`** (`testCommandAIsTheWindowsSelectAllNotTheMenus`, CI runs
