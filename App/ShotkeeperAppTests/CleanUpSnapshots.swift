@@ -81,6 +81,11 @@ final class CleanUpSnapshotsTests: XCTestCase {
             let size = AlertSnapshotView.laidOutSize(of: alert)
             XCTAssertGreaterThanOrEqual(size.width, AlertSnapshotView.minimumSize.width, "\(question): \(size)")
             XCTAssertGreaterThanOrEqual(size.height, AlertSnapshotView.minimumSize.height, "\(question): \(size)")
+            // Nothing of the alert drawn outside the snapshot's backdrop.
+            let hosted = AlertSnapshotView.host(alert, size: size)
+            let extent = AlertSnapshotView.visibleExtent(of: hosted, in: hosted)
+            XCTAssertTrue(hosted.bounds.insetBy(dx: -1, dy: -1).contains(extent),
+                          "\(question): \(extent) outside \(hosted.bounds)")
         }
     }
 }
@@ -327,18 +332,45 @@ struct AlertSnapshotView: NSViewRepresentable {
     /// padding only), because `alert.layout()` alone left the alert's window unsized.
     static let minimumSize = CGSize(width: 200, height: 100)
 
-    func makeNSView(context: Context) -> NSView {
+    func makeNSView(context: Context) -> NSView { Self.host(alert, size: size) }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? { nsView.frame.size }
+
+    /// The alert's content view on a window-background backdrop, grown until every visible view of the alert is
+    /// inside it. Taken out of its window, the alert lays itself out again: the surprises confirmation drew its text
+    /// and buttons past a frame of the sheet's size (CI run 46221027150).
+    @MainActor
+    static func host(_ alert: NSAlert, size: CGSize) -> NSView {
         let content = alert.window.contentView ?? NSView()
         content.removeFromSuperview()
         let container = AlertBackdrop(frame: NSRect(origin: .zero, size: size))
         content.frame = container.bounds
         container.addSubview(content)
+        let margin: CGFloat = 20
+        for _ in 0..<4 {
+            container.layoutSubtreeIfNeeded()
+            let extent = visibleExtent(of: content, in: container)
+            guard !extent.isNull else { break }
+            let needed = CGSize(width: max(container.frame.width, extent.maxX + margin) + max(0, -extent.minX),
+                                height: max(container.frame.height, extent.maxY + margin) + max(0, -extent.minY))
+            if needed == container.frame.size { break }
+            container.setFrameSize(needed)
+            content.frame = container.bounds
+        }
         return container
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {}
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? { size }
+    /// The union of every visible, non-empty view below `view`, in `container`'s coordinates.
+    @MainActor
+    static func visibleExtent(of view: NSView, in container: NSView) -> CGRect {
+        view.subviews.reduce(CGRect.null) { extent, subview in
+            guard !subview.isHidden, subview.alphaValue > 0, !subview.frame.isEmpty else { return extent }
+            return extent.union(subview.convert(subview.bounds, to: container))
+                .union(visibleExtent(of: subview, in: container))
+        }
+    }
 
     /// Attaches the alert as a sheet to an offscreen window, as the app's `ask` does, so AppKit sizes and lays it out
     /// for real; then ends the sheet and returns the content size. The largest of that, the content's fitting size

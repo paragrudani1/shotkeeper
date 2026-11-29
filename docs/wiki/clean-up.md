@@ -608,7 +608,10 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   snapshots** (`cleanup-confirm`, `-surprises`, `-one`, `cleanup-nothing-can-move`) were 112 × 112 px, the padding
   only: `alert.layout()` alone left the alert's window unsized, so the hosted content view was 0 × 0. Now
   `AlertSnapshotView.laidOutSize(of:)` attaches the alert as a sheet to an offscreen window, as `ask` does, and takes
-  the size AppKit gives it. `testTheAlertSnapshotsHaveTheAlertsSize` fails below 200 × 100 pt.
+  the size AppKit gives it. In CI run 46221027150 (`99c4084`) all four showed their alert, but out of its window the
+  surprises confirmation laid itself out again, wider, and drew text and buttons past the backdrop. So
+  `AlertSnapshotView.host` now grows the backdrop until every visible view of the alert is inside it.
+  `testTheAlertSnapshotsHaveTheAlertsSize` fails below 200 × 100 pt or when anything is drawn outside.
 - 2026-11-29 (**deviation, ship gate: research check 4 not run; network volumes excluded instead**). Check 4 was
   "SMB share: `trashItem` throws, the file stays", and it was a ship gate. Parag chose to release 0.4.0 without manual
   QA (2026-11-28), and Apple documents nothing about `trashItem` on network volumes (research §1, "Silent"), so the
