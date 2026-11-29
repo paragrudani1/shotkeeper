@@ -83,6 +83,9 @@ final class CleanUpKeyRoutingTests: XCTestCase {
 
     /// Sends a ⌘ key the way AppKit does; true when the window took it (so the main menu never saw it).
     private func sendCommandKey(_ event: NSEvent, to window: NSWindow) -> Bool {
+        print("[DEBUG-cmda] \(event.charactersIgnoringModifiers ?? "?") route: "
+              + (NSApp.keyWindow === window ? "NSApp.sendEvent" : "window.performKeyEquivalent")
+              + " active=\(NSApp.isActive)")
         if NSApp.keyWindow === window {
             NSApp.sendEvent(event)
             return true  // the assertions on the model and the window tell who handled it
@@ -101,11 +104,45 @@ final class CleanUpKeyRoutingTests: XCTestCase {
         let (window, windows) = try show(model, close: {})
         defer { windows.close(id: CleanUpView.windowID) }
 
+        // [DEBUG-cmda] which route the key took, and whether a menu item sent an action.
+        func describe(_ menu: NSMenu, _ depth: Int = 0) -> [String] {
+            menu.items.flatMap { item -> [String] in
+                let line = String(repeating: "  ", count: depth)
+                    + "\(item.title) [\(item.keyEquivalent)|\(item.keyEquivalentModifierMask.rawValue)] "
+                    + "\(item.action.map(NSStringFromSelector) ?? "-") target=\(item.target.map { "\(type(of: $0))" } ?? "nil")"
+                return [line] + (item.submenu.map { describe($0, depth + 1) } ?? [])
+            }
+        }
+        final class Sent: @unchecked Sendable { var titles: [String] = [] }
+        let sent = Sent()
+        let menuObserver = NotificationCenter.default.addObserver(forName: NSMenu.didSendActionNotification, object: nil,
+                                                                  queue: nil) { note in
+            sent.titles.append((note.userInfo?["MenuItem"] as? NSMenuItem)?.title ?? "?")
+        }
+        defer { NotificationCenter.default.removeObserver(menuObserver) }
+        let before = "active=\(NSApp.isActive) keyIsWindow=\(NSApp.keyWindow === window) "
+            + "key=\(NSApp.keyWindow.map { "\(type(of: $0)) \($0.title)" } ?? "nil") "
+            + "windowIsKey=\(window.isKeyWindow) canBecomeKey=\(window.canBecomeKey) "
+            + "firstResponder=\(window.firstResponder.map { "\(type(of: $0))" } ?? "nil") "
+            + "selection=\(model.state.selection ?? "nil") section=\(String(describing: model.state.selectedSection))"
+        print("[DEBUG-cmda] before ⌘A: \(before)")
+        print("[DEBUG-cmda] main menu:\n" + (NSApp.mainMenu.map { describe($0).joined(separator: "\n") } ?? "nil"))
+
         let tookIt = sendCommandKey(try key("a", keyCode: 0, .command, in: window), to: window)
         spin()
+        print("[DEBUG-cmda] after ⌘A: tookIt=\(tookIt) ticked=\(model.state.tickedCount) menuSent=\(sent.titles) "
+              + "active=\(NSApp.isActive) keyIsWindow=\(NSApp.keyWindow === window)")
+        let tickedByKey = model.state.tickedCount
+        if tickedByKey == 0 {
+            RunLoop.main.run(until: Date().addingTimeInterval(1))
+            let direct = window.performKeyEquivalent(with: try key("a", keyCode: 0, .command, in: window))
+            spin()
+            print("[DEBUG-cmda] retry via window.performKeyEquivalent after 1 s: took=\(direct) "
+                  + "ticked=\(model.state.tickedCount) menuSent=\(sent.titles)")
+        }
 
         XCTAssertTrue(tookIt, "the window's ⌘A button answered the key equivalent")
-        XCTAssertGreaterThan(model.state.tickedCount, 0, "⌘A ticked every extra copy in the selected section")
+        XCTAssertGreaterThan(tickedByKey, 0, "⌘A ticked every extra copy in the selected section")
     }
 
     func testCommandWIsTheWindowsCloseNotTheMenus() throws {
