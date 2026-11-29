@@ -956,3 +956,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   index line and appends to the same Verification list. Rule for the remaining clean-up briefs (06–10): a ticket adds
   lines only under its own `## Ticket NN` heading in `clean-up.md`, puts its verification line there too, and leaves
   the wiki index alone. Ticket 10 rewrites the index line once.
+- 2026-11-29: The first push CI on `t3/cleanup` (run 46204139499, `b84c300`) failed one app test:
+  `CleanUpKeyRoutingTests.testCommandAIsTheWindowsSelectAllNotTheMenus` (⌘A ticked nothing). It passed on PR 54
+  before main (wave 3) was merged in. It could be a real regression or test order/timing. A high-effort agent started
+  (PR into `t3/cleanup`).
