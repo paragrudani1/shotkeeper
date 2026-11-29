@@ -1062,3 +1062,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 
   Checked sound: no deletes, overwrites or uploads; the EPERM fix is complete; reconcile never lists the Trash. A fix
   agent started.
+- 2026-11-29: PR 64 review (high): fix first. Blocker: the trash selection is taken before the dry run and never
+  re-checked, so a row locked while the sheet is open (for example a Never opened file opened meanwhile) would still be
+  trashed. The run doesn't re-check opens or titles. Should-fixes: events during a run are dropped rather than held,
+  and a third known gap (a watcher rename of a rowless copy). The departure (lock only on a real difference) is
+  confirmed right. A fix agent started.
