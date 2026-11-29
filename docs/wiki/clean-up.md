@@ -245,6 +245,7 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   2. After a run, a row that followed a kept rowless copy still shows that copy's old note until Check Again.
   3. Not done here: the window-level test for ticked never-opened rows, which goes to whichever of 06 and 07 merges
      second (06 isn't merged).
+     *Done 2026-11-29 (06/07 integration):* see "06 and 07 together" below.
 - 2026-11-29 (PR 61 review fixes): **the run tries only what the confirmation counted.** Core's public API is
   `moveToTrashDryRun(_:scope:isInICloud:)` and `moveToTrash(_:confirmed:scope:isInICloud:progress:)`; the run takes
   the confirmed dry run and tries only its `moved` files, each checked again. A file the dry run left ("still naming
@@ -265,6 +266,26 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   record exists: the row stays `done` at the old path, where nothing is. Reconcile should find and settle it.
 - 2026-11-29 (PR 61 review fixes): `SCRATCH=.build/linux-cu-07-fix scripts/test-linux.sh` green, 999 tests (1
   skipped, as before); `scripts/lint.sh` ok. `macos-app` CI: see PR 61.
+- 2026-11-29 (06/07 integration, PR 62 merged first): **06 and 07 together.**
+  - `trashSelection` sends ticked Never opened rows with `.neverOpened`, after the duplicate copies, in list order.
+  - They go through the same dry run, confirmation and run. A never-opened file has no kept copy, so it gets the
+    checks before the kept-copy ones (path, scope, fingerprint, row `done` and not restored). It must also still have
+    its listed row: Never opened lists only indexed screenshots (spec "Old"), so an item without one is refused as
+    `changedSinceListed`.
+  - Not checked again: whether the file was opened since the list was made. The spec's list of checks and
+    CODING_STANDARDS #1 have no such check, and the user ticked the file and confirmed.
+  - `finishMoving` takes moved files (and ones in the Trash without a record) out of `neverOpened` and
+    `neverOpenedPool` through `CleanUpPlan.removeNeverOpened(paths:)`, so an age change after a run doesn't list
+    them again. It also unticks them.
+  - Never opened rows left in place show "Left in place: <reason>" (`NeverOpenedRow.note`, also read by VoiceOver).
+  - Snapshot `cleanup-finished-never-opened`.
+  - The window-level app test stops at the confirmation (Cancel), like 07's other app tests: the app's
+    `FileOrganizer` uses the real Trash. The run itself is covered in core.
+- 2026-11-29 (06/07 integration): **the menu status during a run, against a settings problem.** "Moving to the
+  Trash: 8 left" replaces "Idle" only, ranked like Sort Existing's line: a failure, "Not watching yet" (for example
+  "Cloudflare account ID is not set") and the consent line keep theirs, and Stop Moving to Trash stays in the menu.
+  `testUndoIsOffWhileARunMovesFiles` (CI run 46206217990) assumed a set-up backend. The fixture now sets one up, and
+  the test first checks that the backend problem wins. The app is unchanged.
 - 2026-11-29: **real-Mac checks for ticket 07, not run** (no Mac here; they go to ticket 10's list):
   - **4 (SMB share), a SHIP GATE.** Clean-up doesn't ship until it passes: `trashItem` must throw, the file must still
     be at its path, and the logged code is recorded here.

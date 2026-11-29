@@ -125,6 +125,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
         public var size: String
         public var isTicked: Bool
         public var isSelected: Bool
+        /// "Left in place: <reason>" after a Move to Trash run left this file (design §6 "Finished"); else nil.
+        public var note: Note?
         public var accessibilityLabel: String
     }
 
@@ -493,7 +495,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
         if case .finished(let report) = trashRun { report.undoRecordIDs } else { [] }
     }
 
-    /// The ticked files in list order, each with its reason; a duplicate carries its group's current Keep copy.
+    /// The ticked files in list order, each with its reason: a duplicate carries its group's current Keep copy; a
+    /// file in Never opened has no kept copy (`.neverOpened`). Both go through the same dry run and run.
     public var trashSelection: TrashSelection {
         guard let plan else { return TrashSelection(items: []) }
         var items: [TrashSelection.Item] = []
@@ -503,6 +506,9 @@ public struct CleanUpReviewState: Equatable, Sendable {
             for copy in group.copies where copy.path != keepPath && ticked.contains(copy.path) {
                 items.append(TrashSelection.Item(candidate: copy, reason: .duplicate(keep: keep)))
             }
+        }
+        for candidate in plan.neverOpened where ticked.contains(candidate.path) {
+            items.append(TrashSelection.Item(candidate: candidate, reason: .neverOpened))
         }
         return TrashSelection(items: items)
     }
@@ -549,8 +555,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
         let copies = paths.filter { candidates[$0] != nil }.count
         var oneName: String?
         var oneKeptFolder: String?
-        if paths.count == 1, let candidate = candidates[paths[0]]?.candidate {
-            oneName = candidate.title ?? candidate.url.deletingPathExtension().lastPathComponent
+        if paths.count == 1, let listed = candidate(paths[0]) {
+            oneName = listed.title ?? listed.url.deletingPathExtension().lastPathComponent
             if let group = candidates[paths[0]]?.group, let keepPath = keepByGroup[group],
                let keep = candidates[keepPath]?.candidate {
                 oneKeptFolder = folder(keep)
@@ -577,7 +583,9 @@ public struct CleanUpReviewState: Equatable, Sendable {
     }
 
     /// The run ended (design §6 "Finished"): moved rows leave the list, and a group with only its kept copy left
-    /// leaves too. Files left in place stay, unticked, with "Left in place: <reason>".
+    /// leaves too. A moved never-opened file leaves Never opened at every age (`CleanUpPlan.removeNeverOpened`), so
+    /// changing the age after the run doesn't list it again. Files left in place stay, unticked, with "Left in place:
+    /// <reason>".
     public mutating func finishMoving(_ report: TrashReport) {
         trashRun = .finished(report)
         // A file in the Trash without an undo record is gone from its folder too: it leaves the list like a moved one.
@@ -600,7 +608,12 @@ public struct CleanUpReviewState: Equatable, Sendable {
         }
         keepByGroup = keepByGroup.filter { kept.contains($0.key) }
         chosenKeeps = chosenKeeps.filter { kept.contains($0) }
-        if let selection, candidates[selection] == nil { self.selection = nil }
+        next.removeNeverOpened(paths: moved)
+        for path in moved where neverOpenedByPath[path] != nil {
+            neverOpenedByPath[path] = nil
+            untick(path)
+        }
+        if let selection, candidate(selection) == nil { self.selection = nil }
         phase = .listed(next)
     }
 
@@ -791,10 +804,12 @@ public struct CleanUpReviewState: Equatable, Sendable {
         let date = format.date(candidate.capturedAt)
         let size = CleanUpFormat.size(candidate.size)
         let isTicked = ticked.contains(candidate.path)
-        let label = [title, "taken \(date)", spokenFolder(candidate), size, isTicked ? "ticked" : "not ticked"]
+        let note = leftReasons[candidate.path].map(Note.leftInPlace)
+        var label = [title, "taken \(date)", spokenFolder(candidate), size, isTicked ? "ticked" : "not ticked"]
+        if let note { label.append(note.text.lowercased()) }
         return NeverOpenedRow(path: candidate.path, title: title, folder: folder(candidate),
                               folderHelp: candidate.url.deletingLastPathComponent().path, date: date, size: size,
-                              isTicked: isTicked, isSelected: selection == candidate.path,
+                              isTicked: isTicked, isSelected: selection == candidate.path, note: note,
                               accessibilityLabel: label.joined(separator: ", "))
     }
 

@@ -199,7 +199,9 @@ extension ScreenshotProcessor {
     ///    fingerprint equal to the listed one (`changedSinceListed`); its row, if it has one, still the listed row,
     ///    `done` (`stillProcessing`) and not restored (`restoredByUndo`); for a duplicate, the Keep copy still there,
     ///    a regular file in scope and not in this selection (`keptCopyMissing`) and byte-identical, streamed
-    ///    (`keptCopyDiffers`): the digest only grouped them.
+    ///    (`keptCopyDiffers`): the digest only grouped them. A never-opened file has no kept copy: it gets the checks
+    ///    before that, and must have its listed row (`changedSinceListed`). Whether it was opened since listing is not
+    ///    checked again (the spec's list of checks has no such check; the user ticked it and confirmed).
     /// 2. **Move:** `organizer.trash` (the only Trash call, CODING_STANDARDS #1). An error leaves the file where it
     ///    was: `noTrashOnVolume`, `permission`, `other`; never deleted.
     /// 3. **Undo record right after the move** (`appendTrash`, one batch for the run). If it can't be written, the file
@@ -349,6 +351,9 @@ extension ScreenshotProcessor {
         }
         // The listed row is gone (or moved to another file): the list no longer describes this file.
         if candidate.rowID != nil, row == nil { return .failure(.changedSinceListed) }
+        // Never opened lists only indexed screenshots (spec "Old": "Files without an index row are not in this
+        // list"), so a never-opened item without its listed row is not one the list offered.
+        if case .neverOpened = item.reason, candidate.rowID == nil { return .failure(.changedSinceListed) }
         if let row {
             guard row.status == .done else { return .failure(.stillProcessing) }
             guard !row.restoredByUndo else { return .failure(.restoredByUndo) }

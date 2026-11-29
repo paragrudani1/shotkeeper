@@ -598,6 +598,134 @@ final class MoveToTrashTests: XCTestCase {
         _ = p.undo(ids: report.undoRecordIDs)
     }
 
+    // MARK: Never opened (tickets 06 and 07 together)
+
+    /// An indexed screenshot taken a year before `now`, never opened: Never opened lists it.
+    @discardableResult
+    func neverOpened(_ relative: String, _ contents: String, in root: URL? = nil) throws -> URL {
+        let captured = now.addingTimeInterval(-365 * 86_400)
+        return try indexed(relative, contents, in: root) { $0.capturedAt = captured }
+    }
+
+    /// The plan's never-opened files, each ticked as the window would send them.
+    func neverOpenedSelection(_ plan: CleanUpPlan) -> TrashSelection {
+        TrashSelection(items: plan.neverOpened.map { .init(candidate: $0, reason: .neverOpened) })
+    }
+
+    func testNeverOpenedFilesGoThroughTheSameDryRunAndRun() async throws {
+        let boarding = try neverOpened("Travel/Boarding pass.png", "boarding pass")
+        let hotel = try neverOpened("Hotel booking.png", "hotel", in: desktop)
+        let p = processor()
+        let plan = try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())
+        XCTAssertEqual(Set(plan.neverOpened.map(\.path)), [boarding.path, hotel.path])
+        let selection = neverOpenedSelection(plan)
+        let tree = try snapshotTree()
+        let rows = try allRows()
+
+        let dry = await p.moveToTrashDryRun(selection, scope: { [scope] in scope }, isInICloud: { _ in false })
+
+        XCTAssertEqual(Set(dry.moved.map(\.from)), [boarding.path, hotel.path], "no kept copy is asked for")
+        XCTAssertEqual(Set(dry.moved.compactMap(\.title)), ["Title of Boarding pass", "Title of Hotel booking"])
+        XCTAssertEqual(dry.left, [])
+        XCTAssertEqual(try snapshotTree(), tree, "the dry run moves nothing")
+        XCTAssertEqual(try allRows(), rows)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: undoLogURL.path))
+
+        let report = await p.moveToTrash(selection, confirmed: dry, scope: { [scope] in scope },
+                                         isInICloud: { _ in false })
+
+        XCTAssertEqual(Set(report.moved.map(\.from)), [boarding.path, hotel.path])
+        XCTAssertEqual(report.left, [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: boarding.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: hotel.path))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: trash.path).sorted(),
+                       ["Boarding pass.png", "Hotel booking.png"])
+        let records = try UndoLog(fileURL: undoLogURL).records()
+        XCTAssertEqual(records.map(\.kind), [.trash, .trash])
+        XCTAssertEqual(Set(records.map(\.batch)), [report.batch])
+        let trashed = try XCTUnwrap(try index.lookup(byPath: trash.appendingPathComponent("Boarding pass.png").path))
+        XCTAssertEqual(trashed.status, .trashed)
+        XCTAssertEqual(trashed.trashedFrom, boarding.path)
+        XCTAssertEqual(try index.stats().done, 0, "both left search at once")
+
+        let undone = p.undo(ids: report.undoRecordIDs)
+        XCTAssertEqual(undone.restored.count, 2)
+        XCTAssertEqual(read(boarding), "boarding pass", "back where it was")
+        XCTAssertEqual(try row(at: boarding)?.title, "Title of Boarding pass")
+    }
+
+    /// A never-opened file has no kept copy: the checks before it apply, each with the same reason as for a copy.
+    func testNeverOpenedSkipsLeaveTheFileUntouchedWithTheReason() async throws {
+        let changed = try neverOpened("Changed.png", "changed")
+        let missing = try neverOpened("Missing.png", "missing")
+        let processing = try neverOpened("Processing.png", "processing")
+        let restored = try neverOpened("Restored.png", "restored")
+        let rowGone = try neverOpened("Row gone.png", "row gone")
+        let outside = try neverOpened("Outside.png", "outside", in: desktop)
+        let p = processor()
+        let plan = try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())
+        func item(_ url: URL) throws -> TrashSelection.Item {
+            .init(candidate: try XCTUnwrap(plan.neverOpened.first { $0.path == url.path }), reason: .neverOpened)
+        }
+        let items = try [changed, missing, processing, restored, rowGone, outside].map(item)
+
+        try Data("changed, edited".utf8).write(to: changed)
+        try FileManager.default.removeItem(at: missing)
+        var pending = try XCTUnwrap(try row(at: processing))
+        pending.status = .pending
+        try index.save(pending)
+        XCTAssertTrue(try index.markRestoredByUndo(path: restored.path))
+        _ = try index.remove(id: try XCTUnwrap(try row(at: rowGone)?.id))
+        let organizedOnly = CleanUpScope(watchedFolder: nil, organizedFolder: organized)
+
+        let dry = await run(p, TrashSelection(items: items), dryRun: true, scope: organizedOnly)
+        let report = await run(p, TrashSelection(items: items), scope: organizedOnly)
+
+        let reasons: [TrashLeftReason] = [.changedSinceListed, .missing, .stillProcessing, .restoredByUndo,
+                                          .changedSinceListed, .outsideFolders]
+        XCTAssertEqual(dry.left.map(\.reason), reasons)
+        XCTAssertEqual(report.left, dry.left)
+        XCTAssertEqual(report.moved, [])
+        XCTAssertEqual(read(changed), "changed, edited")
+        XCTAssertEqual(read(processing), "processing")
+        XCTAssertEqual(read(restored), "restored")
+        XCTAssertEqual(read(rowGone), "row gone")
+        XCTAssertEqual(read(outside), "outside")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: trash.path), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: undoLogURL.path))
+    }
+
+    /// Never opened lists only indexed screenshots: an item with no listed row is refused, never trashed.
+    func testANeverOpenedItemWithoutARowIsRefused() async throws {
+        let rowless = try file("Screenshot 2025-11-21 at 15.10.02.png", "rowless", in: desktop)
+        let candidate = CleanUpCandidate(url: rowless, rowID: nil, size: 7, capturedAt: now.addingTimeInterval(-365 * 86_400),
+                                         fingerprint: try ContentFingerprint.compute(for: rowless), location: .watched,
+                                         rowState: .rowless)
+
+        let report = await run(processor(), TrashSelection(items: [.init(candidate: candidate, reason: .neverOpened)]))
+
+        XCTAssertEqual(report.left, [.init(path: rowless.path, reason: .changedSinceListed)])
+        XCTAssertEqual(read(rowless), "rowless")
+    }
+
+    /// Duplicates and Never opened in one run: one batch, each file checked for its own reason.
+    func testOneRunTakesBothReasons() async throws {
+        let kept = try indexed("Invoice.png", "invoice")
+        let extra = try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)
+        let old = try neverOpened("Old.png", "old")
+        let p = processor()
+        let plan = try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())
+        XCTAssertEqual(plan.neverOpened.map(\.path), [old.path], "a listed copy is never in Never opened")
+        var selection = allExtras(plan)
+        selection.items += neverOpenedSelection(plan).items
+
+        let report = await run(p, selection)
+
+        XCTAssertEqual(report.moved.map(\.from), [extra.path, old.path])
+        XCTAssertEqual(Set(try UndoLog(fileURL: undoLogURL).records().map(\.batch)), [report.batch])
+        XCTAssertEqual(read(kept), "invoice")
+    }
+
     // MARK: Undo of a trash record
 
     func testUndoAllPutsEveryFileBackWithItsRowAndNoRestoredFlag() async throws {

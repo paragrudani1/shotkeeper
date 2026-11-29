@@ -338,7 +338,7 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       Stop checked between files: still at its path, in `scope()` (read per file; `lstat`, so a symbolic link is
       refused), fingerprint as listed, listed row still there, `done`, not restored, for a duplicate the Keep copy
       present, a regular file in scope, not in the selection, not the same file (`isSameFile`: resolved path or volume
-      and file number) and byte-identical; then `organizer.trash`,
+      and file number) and byte-identical, for a never-opened file (no kept copy) a listed row; then `organizer.trash`,
       `appendTrash` (one `batch`; on failure `putBackFromTrash`), `markTrashed`, or `updatePath` to the Keep copy when
       it has no row. `dryRun` checks only and writes nothing. `TrashReport`: `moved` (`from`, `trashPath`, `size`,
       `title`, `undoRecordID`, `inICloud`), `left` (`path`, `TrashLeftReason`, `errorCode`, `trashPath`), `stopped`,
@@ -354,7 +354,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       `skipped.unreadable`). Rowless files are never listed. `CleanUpPlan.neverOpenedPool` holds them oldest first;
       `neverOpened` is the part taken before `age.cutoff(before: checkedAt, calendar:)` (strictly before: a screenshot
       at the cutoff is not old). `age`, `setAge(_:calendar:)` (re-cuts from the pool, reads nothing),
-      `neverOpened(olderThan:calendar:)`, `opensRecordedSince` (from the processor's settings snapshot). The init takes
+      `neverOpened(olderThan:calendar:)`, `removeNeverOpened(paths:)` (from the pool and the list: a Move to Trash
+      run's moved files), `opensRecordedSince` (from the processor's settings snapshot). The init takes
       `neverOpenedPool:age:opensRecordedSince:calendar:` (all defaulted).
 - **CleanUp/** (clean-up wave 4; the app renders `CleanUpReviewState`)
   - `CleanUpScope(settings:watchedFolder:detector:)` / `(watchedFolder:organizedFolder:detector:)`: where Clean Up
@@ -386,11 +387,13 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     opens are counted, the "today" and unset variants; the one "no record" note), `neverOpenedEmptyText`,
     `showsNeverOpenedSelectButtons`, `section(_:)`, `candidate(_:)` (either section). Totals, Select All/None, ↑/↓,
     ⌘A, Show Only Ticked and Check Again's remembered ticks cover both sections.
-    Move to Trash (ticket 07): `trashSelection`, `trashRun` (`TrashRun`:
+    Move to Trash (ticket 07): `trashSelection` (ticked duplicate extras with
+    `.duplicate(keep:)`, then ticked Never opened rows with `.neverOpened`, in list order), `trashRun` (`TrashRun`:
     `.none`, `.checking(count:)`, `.moving(TrashProgress)`, `.finished(TrashReport)`, `.movedBack(count:)`),
     `beginTrashCheck()`, `endTrashCheck()`, `confirmation(for:) -> TrashConfirmation?`, `nothingToMove(for:)`,
     `startMoving(total:)`, `report(_: TrashProgress)`, `finishMoving(_:)` (moved rows and groups left with one copy
-    leave the list; left rows get `Note.leftInPlace(reason)`), `noteMovedBack(count:)` (survives the next check),
+    leave the list, moved never-opened files leave the plan's pool too; left rows in either section get
+    `Note.leftInPlace(reason)`: `CopyRow.note`, `NeverOpenedRow.note`), `noteMovedBack(count:)` (survives the next check),
     `isMoving`, `trashProgress`, `footerStatus`, `footerButton`, `finishedUndoRecordIDs`.
   - `TrashText` (`CleanUp/TrashText.swift`): `reason(_:)` (one wording everywhere), `leftInPlaceNote`,
     `confirmation(_:copies:neverOpened:oneName:oneKeptFolder:) -> TrashConfirmation` (`title`, `what`, `wayBack`,

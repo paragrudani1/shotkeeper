@@ -160,6 +160,13 @@ public struct CleanUpPlan: Hashable, Sendable {
         self.age = age
         neverOpened = neverOpened(olderThan: age, calendar: calendar)
     }
+
+    /// Takes files that left their folder (a Move to Trash run) out of Never opened at every age: out of `neverOpened`
+    /// and out of `neverOpenedPool`, so a later age change doesn't list them again.
+    public mutating func removeNeverOpened(paths: Set<String>) {
+        neverOpenedPool.removeAll { paths.contains($0.path) }
+        neverOpened.removeAll { paths.contains($0.path) }
+    }
 }
 
 /// How far a check is (design §6 "Checking"): first the walk, then the byte digests of same-size files, then

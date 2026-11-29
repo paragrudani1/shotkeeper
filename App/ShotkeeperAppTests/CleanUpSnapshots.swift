@@ -40,6 +40,8 @@ enum CleanUpSnapshots {
             UISnapshot("cleanup-moving") { Fixtures.cleanUpRun(.moving) },
             UISnapshot("cleanup-finished") { Fixtures.cleanUpRun(.finished) },
             UISnapshot("cleanup-finished-left") { Fixtures.cleanUpRun(.finishedLeft) },
+            // Tickets 06 and 07 together: ticked Never opened rows in a run, one moved and one left in place.
+            UISnapshot("cleanup-finished-never-opened") { Fixtures.cleanUpRun(.finishedNeverOpened) },
             UISnapshot("cleanup-stopped") { Fixtures.cleanUpRun(.stopped) },
             UISnapshot("cleanup-confirm") { Fixtures.cleanUpAlert(.confirm(Fixtures.cleanUpConfirmation(surprises: false))) },
             UISnapshot("cleanup-confirm-surprises") {
@@ -197,6 +199,8 @@ extension Fixtures {
 /// A Move to Trash run in the window (ticket 07).
 enum CleanUpRunFixture {
     case moving, finished, finishedLeft, stopped
+    /// Two duplicate copies and two Never opened rows ticked: three moved, the hotel booking left in place.
+    case finishedNeverOpened
 }
 
 @MainActor
@@ -212,7 +216,7 @@ extension Fixtures {
     static func cleanUpRun(_ run: CleanUpRunFixture) -> some View {
         var state = CleanUpReviewState(watchedName: "Desktop", organizedName: "Screenshots", format: cleanUpFormat)
         state.startCheck()
-        state.finishCheck(cleanUpPlan())
+        state.finishCheck(run == .finishedNeverOpened ? cleanUpPlan(groups: cleanUpTwoGroups) : cleanUpPlan())
         switch run {
         case .moving:
             state.startMoving(total: 12)
@@ -228,6 +232,15 @@ extension Fixtures {
                                                                   cleanUpMoved(cleanUpConflict, size: 845_000)],
                                            left: [.init(path: cleanUpInvoiceDesktop, reason: .changedSinceListed)],
                                            batch: UUID()))
+        case .finishedNeverOpened:
+            let hotel = cleanUpOrganized + "/Receipts/Hotel booking confirmation.png"
+            state.toggleTick(cleanUpBoardingPass)
+            state.toggleTick(hotel)
+            state.startMoving(total: 4)
+            state.finishMoving(TrashReport(dryRun: false, moved: [
+                cleanUpMoved(cleanUpInvoiceDesktop), cleanUpMoved(cleanUpInvoice2),
+                cleanUpMoved(cleanUpBoardingPass, size: 1_100_000)],
+                left: [.init(path: hotel, reason: .changedSinceListed)], batch: UUID()))
         case .stopped:
             state.startMoving(total: 3)
             state.finishMoving(TrashReport(dryRun: false, moved: [cleanUpMoved(cleanUpInvoiceDesktop)], stopped: true,

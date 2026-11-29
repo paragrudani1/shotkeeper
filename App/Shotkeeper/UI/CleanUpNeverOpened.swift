@@ -102,6 +102,13 @@ struct CleanUpNeverOpenedRow: View {
                     .help(row.folderHelp)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if let note = row.note {  // "Left in place: <reason>" after a Move to Trash run (ticket 07)
+                Text(note.text)
+                    .font(.system(size: 11))
+                    .foregroundStyle(note.isWarning ? Brand.warningText : Brand.secondaryText)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
             Text(row.date)
                 .frame(width: 96, alignment: .trailing)
             Text(row.size)
