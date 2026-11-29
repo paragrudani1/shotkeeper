@@ -728,6 +728,52 @@ final class TrashPutBackTests: XCTestCase {
         XCTAssertEqual(try index.lookup(id: binned.rowID)?.status, .done)
     }
 
+    /// A copy of a file whose Trash is on an unplugged disk, processed from the watched Desktop (re-check of PR 65's
+    /// final-review fixes): `process` can't tell whether the file left the Trash, so it neither puts the row back nor
+    /// marks the record gone, and it analyzes nothing. After a remount, the original is still in the Trash, so the copy
+    /// is a fresh copy, analyzed as new, and Undo still moves the original back.
+    func testACopyWhileTheTrashIsOnAnUnmountedDiskChangesNothing() async throws {
+        let binned = try binned("Receipts/Invoice.png", "invoice")
+        let copy = desktop.appendingPathComponent("Invoice.png")
+        try twin(of: binned.inTrash, at: copy)
+        unmounted.set([trash.path, binned.original.deletingLastPathComponent().path])
+        let p = processor()
+
+        let report = try await p.processWithReport(copy)
+
+        XCTAssertEqual(report.outcome, .skipped(.alreadyIndexed))
+        XCTAssertFalse(report.putBackFromTrash)
+        XCTAssertEqual(analyzer.calls.get.count, 0, "nothing analyzed, nothing uploaded")
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.status, .trashed)
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.path, binned.inTrash.path)
+        XCTAssertEqual(records, [binned.record], "no gone line")
+
+        unmounted.set([])  // remounted
+        let again = try await p.processWithReport(copy)
+        XCTAssertFalse(again.putBackFromTrash)
+        XCTAssertEqual(analyzer.calls.get.count, 1, "a fresh copy, analyzed as new")
+        let back = p.undo(ids: [binned.record.id])
+        XCTAssertEqual(back.restored.map(\.id), [binned.record.id])
+        XCTAssertEqual(read(binned.original), "invoice")
+    }
+
+    /// `EPERM` on the Trash path (TCC) is never "out of the Trash" for `process` either: an Option-drag copy of a file
+    /// still in the Trash leaves its row and record alone and is not analyzed while the Trash can't be read.
+    func testACopyWhileTheTrashAnswersEPERMChangesNothing() async throws {
+        let binned = try binned("Receipts/Invoice.png", "invoice")
+        let copy = desktop.appendingPathComponent("Invoice.png")
+        try twin(of: binned.inTrash, at: copy)
+        blocked.set([trash.path])
+
+        let report = try await processor().processWithReport(copy)
+
+        XCTAssertEqual(report.outcome, .skipped(.alreadyIndexed))
+        XCTAssertFalse(report.putBackFromTrash)
+        XCTAssertEqual(analyzer.calls.get.count, 0)
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.status, .trashed)
+        XCTAssertEqual(records, [binned.record], "no gone line")
+    }
+
     /// A row trashed without a location on an unmounted disk: its own path and its folder answer `ENOENT`. Kept.
     func testARowTrashedWithoutALocationOnAnUnmountedDiskIsKept() throws {
         let url = organized.appendingPathComponent("Receipts/Invoice.png")

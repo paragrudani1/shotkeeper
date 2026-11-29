@@ -739,6 +739,18 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   note in the window, with its snapshot. That isn't simple for a release with no manual QA, so it is left for after 0.4.0.
 - 2026-11-29 (verification): `SCRATCH=.build/linux-cu-final scripts/test-linux.sh` green, 1109 tests (2 skipped:
   the root-in-Docker permission tests); `scripts/lint.sh` ok. `macos-app` CI: see PR 65.
+- 2026-11-29 (re-check of the fixes, high, should-fix): S1 let `process` take any candidate whose Trash path did not
+  `lstat` as gone, so with an unplugged disk (or `EPERM` from TCC) a copy could put the row back and mark the trash
+  record gone while the original was still in that Trash, which Undo could then not move back. As of the commit after
+  `6c728fc`, `putBackIfReturnedFromTrash` returns `TrashReturn` and reads candidates through `trashItemStatus`:
+  `.there` skips, `.gone` puts back, `.unreachable` → `.cannotTell`, and `process` skips the file (`.alreadyIndexed`,
+  nothing analyzed, row and records untouched). Tests `testACopyWhileTheTrashIsOnAnUnmountedDiskChangesNothing`,
+  `testACopyWhileTheTrashAnswersEPERMChangesNothing`; 1111 tests (2 skipped), lint ok. Nits left for after 0.4.0: S3's
+  walk with no trash record starts at the log's end (N-a); S3 can mark a still-undoable record in a contrived
+  move-away/move-back case (N-b); a sort can start during an off-main Undo (N-c, renames still fail rather than
+  replace); quit waits for a long Undo All with nothing on screen (N-d); a second quit request starts a second wait
+  (N-e); a toast Undo or ⌘Z refused during a run gives no feedback (N-f); `process` at rank 0 still replaces another
+  row at `url` where reconcile refuses (N-g).
 
 ## Verification
 - 2026-11-28 (ticket 01): `SCRATCH=.build/linux-cu-01 scripts/test-linux.sh` green, 857 tests; `scripts/lint.sh` ok.

@@ -71,9 +71,14 @@ extension ScreenshotProcessor {
     /// comes out after the indexed file left the Trash can't be told from it, so it takes the row: nothing is
     /// uploaded, and the analysis was of identical content. Reads the file only when some row is trashed
     /// (`hasTrashedRows()`, on the partial index of migration 6).
-    func putBackIfReturnedFromTrash(_ url: URL) -> Bool {
+    ///
+    /// A candidate whose Trash path can't be read (`FileOrganizer.trashItemStatus` `.unreachable`: its disk unmounted,
+    /// `EPERM`) is never taken as out of the Trash: `.cannotTell`, and `process` skips the file without analyzing it
+    /// or touching the row and records, so a copy can't settle a file still in an unplugged disk's Trash (re-check of
+    /// PR 65's final-review fixes; PR 63's "only `ENOENT` in a Trash folder that is there means gone").
+    func putBackIfReturnedFromTrash(_ url: URL) -> TrashReturn {
         guard (try? index.hasTrashedRows()) == true, let hash = try? ContentFingerprint.compute(for: url),
-              let rows = try? index.trashedRows(withHash: hash), !rows.isEmpty else { return false }
+              let rows = try? index.trashedRows(withHash: hash), !rows.isEmpty else { return .notFromTrash }
         let folder = url.deletingLastPathComponent().path
         func rank(_ row: IndexedScreenshot) -> Int {
             if row.trashedFrom == url.path { return 0 }
@@ -83,20 +88,36 @@ extension ScreenshotProcessor {
             .map(\.element)
         var urlHasOtherRow: Bool?
         for row in ordered {
-            // Still in the Trash (or, for a row trashed without a location, still at its own path under another name).
-            if row.path != url.path, organizer.itemStatus(atPath: row.path) == 0 { continue }
             if row.trashedFrom != url.path, row.path != url.path {
                 if urlHasOtherRow == nil { urlHasOtherRow = (try? index.lookup(byPath: url.path)) != nil }
                 if urlHasOtherRow == true { continue }
+            }
+            // Still in the Trash (or, for a row trashed without a location, still at its own path under another name).
+            if row.path != url.path {
+                switch organizer.trashItemStatus(atPath: row.path) {
+                case .there: continue
+                case .gone: break
+                case .unreachable: return .cannotTell
+                }
             }
             guard (try? index.markPutBack(trashPath: row.path, originalPath: url.path)) == true else { continue }
             if let from = row.trashedFrom {
                 let move = TrashMove(from: from, to: row.path)
                 _ = try? undoLog.markGone(at: now()) { $0.kind == .trash && TrashMove($0) == move ? .putBack : nil }
             }
-            return true
+            return .putBack
         }
-        return false
+        return .notFromTrash
+    }
+
+    /// What `putBackIfReturnedFromTrash` found for a file.
+    enum TrashReturn: Equatable {
+        /// No trashed row matches it (or every match is still in the Trash): process it as usual.
+        case notFromTrash
+        /// A trashed row came back at this file's path; nothing to analyze.
+        case putBack
+        /// A matching row's Trash path can't be read: skip the file, change nothing, try again on its next event.
+        case cannotTell
     }
 
     /// After an Undo found `.trash` records' files no longer in the Trash (`fileNotAtDestination`, with the Trash path

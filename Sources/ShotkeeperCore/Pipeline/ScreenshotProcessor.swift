@@ -180,9 +180,12 @@ public final class ScreenshotProcessor: Sendable {
         // Finder's Put Back (or a drag back, or Undo racing the watcher) of a file Clean Up moved to the Trash: its
         // row comes back and nothing is analyzed. Before the hash lookup, which skips trashed rows, and before the
         // exclusion and consent checks, which are about analyzing (clean-up ticket 09, `+CleanUpPutBack.swift`).
-        if putBackIfReturnedFromTrash(url) {
+        switch putBackIfReturnedFromTrash(url) {
+        case .putBack:
             placed.putBackFromTrash = true
             return .skipped(.alreadyIndexed)
+        case .cannotTell: return .skipped(.alreadyIndexed)  // can't tell yet: never analyzed, nothing settled
+        case .notFromTrash: break
         }
 
         let attributes = try? fm.attributesOfItem(atPath: url.path)
