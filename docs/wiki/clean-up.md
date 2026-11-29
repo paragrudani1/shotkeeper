@@ -341,6 +341,83 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   the 8 windows, ⌘Z, ⌘. on a running check, and ⌘⌫ on a real check's list: the confirmation sheet opens with Cancel
   as the default, keys under it do nothing, and Cancel moves nothing (no confirm: the real Trash).
 
+## Ticket 09: when Undo can't put a file back, and Finder's Put Back
+- 2026-11-29: **the error order is research §3's, decided by `lstat` only.** `FileOrganizer.putBackFromTrash` checks in this order:
+  1. source `ENOENT` → `fileNotAtDestination`, the only "gone";
+  2. any other source error → `cannotMoveBack(errno:)`;
+  3. folder `ENOENT`/`ENOTDIR` → new `UndoError.folderGone`;
+  4. something at the original path or `EEXIST` → `originalPathOccupied`;
+  5. the rename's errno (`EPERM`, `EXDEV`…) → `cannotMoveBack`.
+
+  A rename `ENOENT` is sorted again by steps 1 and 3. The `lstat` is a `FileOrganizer` seam
+  (`init(renameNoReplace:trashPrimitive:lstat:)`), because root in Docker can't produce `EPERM`. **Found while doing
+  it:** `UndoLog.moveBack` ran `fileExists` on the Trash path before the rename, and `fileExists` is false for `EPERM`.
+  A Trash blocked by TCC would have read as emptied and got a `gone` line. Trash records now skip that check; move
+  records keep it.
+- 2026-11-29: **`EPERM` never counts as gone** (owed by the PR 50 review). In Undo it gives `MoveBackFailure.cantReachTrash`:
+  the record stays undoable and the file stays in the Trash. In reconcile, `EPERM` on either path, or a fingerprint
+  that can't be read, keeps the row.
+- 2026-11-29: **gone records.** After `fileNotAtDestination` on a `.trash` record (`undo(id:)`, `undoLast()`,
+  `undo(ids:)`), the processor writes a `gone` line through 03's `markGone` and runs `reconcileTrash()`, which removes
+  the row. The menu's Undo moves to the record before it. A `.move` record's `fileNotAtDestination` is unchanged.
+- 2026-11-29: **a `gone` line also for files put back by hand.** When reconcile or `process` puts a row back, its
+  `.trash` records get `gone` lines: the file isn't in the Trash any more, so Undo of that record could only fail. The
+  spec names `gone` only for an emptied Trash. This reuses the line ("leave `records()`") instead of adding a kind.
+- 2026-11-29: **reconcile** (`reconcileTrash()`, `ScreenshotProcessor+CleanUpPutBack.swift`) only `lstat`s stored
+  paths and reads fingerprints outside the Trash. It never lists `~/.Trash` or `.Trashes` (research §4). It runs:
+  - at launch (`AppCoordinator.startServices`);
+  - at every Clean Up check (`CleanUpCheck.check`, inside the detached task before `cleanUpPlan`, so Check Again
+    reconciles too);
+  - after a `fileNotAtDestination` undo.
+
+  It removes a row with new `ScreenshotIndex.remove(id:ifTrashedAt:)`, a conditional delete. 01's `remove(id:)`
+  could drop a row that Undo or the watcher put back between the read and the delete. Another file at
+  `trashed_from` (different fingerprint) counts as "gone from both", since files moved elsewhere aren't followed. So
+  `markPutBack` is only called after the fingerprint matched (owed by the PR 50 review).
+- 2026-11-29: **the put-back rule in `process`** (owed by the PR 50 review) runs right after the "file exists" guard:
+  before exclusions, Pause and consent (they are about analyzing, and a put-back analyzes nothing; without this an
+  old screenshot put back by Finder without consent would stay out of search until reconcile), and before the hash
+  lookup that skips trashed rows. It costs one `SELECT` per file (no index on `trashed_from`) and reads the file only when a trashed
+  row came from that path (new `ScreenshotIndex.trashedRows(trashedFrom:)`). The file must no longer be at the row's
+  Trash path. A copy taken out while the file is still in the Trash is analyzed as new (ticket 01's rule). Any answer
+  but "it's there", `EPERM` included, counts as "left the Trash", so a blocked Trash never leads to an upload.
+- 2026-11-29: **Finder's "Keep Both" is assumed to name the file "Invoice 2.png"** (suffixes 2–9). This is not an
+  Apple document, so real-Mac check 1 must confirm it. Reconcile looks at those names only when another file has the
+  original name. `process` maps "Invoice 2.png" back to "Invoice.png". Both still require the row's fingerprint. If
+  Finder names it differently, the row is removed instead of put back, and the file is analyzed again when it is in
+  the watched folder.
+- 2026-11-29: **`.trashedWithoutLocation` leftovers** (owed by ticket 07): the run now marks the row trashed in place
+  (`markTrashed(id:trashPath:)` with its own path, so `path == trashed_from`). That takes it out of search, since its
+  file isn't there. Reconcile checks only that path: the file is back → put back; `ENOENT` → removed. Before this the
+  row stayed `done` with no file, and reconcile, which looks only at trashed rows, couldn't find it without checking
+  every `done` row (unmounted disks would have lost theirs).
+- 2026-11-29: **the words** (owed by ticket 07: one line per error, design §8) are in core `MoveBackText`:
+  - One file: design §8's table word for word. `ErrorToast` gains `.moveBack` (the message is the whole title),
+    `revealPaths` / "Reveal in Finder" in the error toast's button slot, and a 6-line title limit.
+  - Not in the design, so written here: several files with one reason ("Can't move the 3 screenshots back. Their
+    folders no longer exist. The screenshots are still in the Trash."), mixed reasons ("…back: one is no longer in
+    the Trash, 2 names are taken. Any still in the Trash stay there."), `EXDEV` ("It's on another disk than its
+    folder.") and other errnos ("The file system refused (error N).").
+  - The "Moved back" partial subline: "2 couldn't be moved back: no longer in the Trash." or the counted form. It
+    falls back to 07's general line when a reason is unknown.
+  - Reveal in Finder shows only files still in the Trash, never for "can't reach". It is not an open.
+- 2026-11-29: **trash undos always go through `undo(ids:)` in the app**, even for one record (a one-file run's toast),
+  so the failure comes back with its reason. When nothing came back, the menu's Undo of a Trash batch shows the error
+  toast. Before, it only set the menu message.
+- 2026-11-29: **a race covered:** when the watcher puts the row back before Undo's `markPutBack`, `recordUndone`
+  counts the row as back when a `done` row is at the original path, so "in search again" stays right.
+- 2026-11-29: **real-Mac checks for ticket 09, not run** (no Mac here; they go to ticket 10's list):
+  - **1:** Finder's Put Back of a batch, then search shows the rows again, both in the watched folder (watcher) and
+    outside it (reconcile at the next Clean Up open or launch). With the name taken, record Finder's "Keep Both" name.
+  - **5:** Undo of an evicted iCloud Desktop file after it re-syncs; empty the Trash, then Undo, for the "no longer in
+    the Trash" toast.
+  - **7:** without Full Disk Access, `lstat` and the rename back; if TCC blocks them, the `EPERM` toast.
+  - Reveal in Finder selects the file in the Trash.
+- 2026-11-29 (verification): `SCRATCH=.build/linux-cu-09 scripts/test-linux.sh` green, 1063 tests (2 skipped: the
+  root-in-Docker permission tests); `scripts/lint.sh` ok. New: `TrashPutBackTests` (seam 1), `MoveBackTextTests`,
+  `FileOrganizerTests.testPutBackFromTrashChecksInTheResearchOrder`. Snapshots `toast-cant-move-back-emptied`,
+  `toast-cant-move-back-name-taken`, `toast-cant-move-back-folder-gone`. `macos-app` CI: see PR 63.
+
 ## Verification
 - 2026-11-28 (ticket 01): `SCRATCH=.build/linux-cu-01 scripts/test-linux.sh` green, 857 tests; `scripts/lint.sh` ok.
   `macos-app` CI: see the PR.
