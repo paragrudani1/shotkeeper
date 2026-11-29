@@ -1,4 +1,5 @@
 import AppKit
+import os
 import Quartz
 import ShotkeeperCore
 import SwiftUI
@@ -29,6 +30,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settingsOpener = SettingsOpener()
     let settingsNavigation = SettingsNavigation()
     private lazy var searchPanel = SearchPanelController(model: makeSearchModel())
+    /// Keeps the setup window closed when the system launched the app to run an App Intent (Find Screenshots, Search
+    /// in Shotkeeper).
+    private let launchGate = LaunchSetupGate()
+    /// The app to give the keyboard back to after "Search in Shotkeeper" (the system activates Shotkeeper to run it).
+    private let frontApps = FrontAppTracker()
+    /// Set at the end of `applicationDidFinishLaunching`; until then "Search in Shotkeeper" waits in `afterLaunch`.
+    private var hasFinishedLaunching = false
+    private var afterLaunch: [() -> Void] = []
+    private static let launchLog = Logger(subsystem: "dev.shotkeeper.Shotkeeper", category: "launch")
 
     override init() {
         if RuntimeEnvironment.isRunningUnitTests {
@@ -41,11 +51,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator = AppCoordinator(credentials: KeychainCredentialStore())
         }
         super.init()
+        // Before anything else can run: the system may run an intent soon after launch [AI14]. The coordinator opened
+        // the index in its init, so the intents see the same index (or the same problem) as the search window.
+        frontApps.start()
+        ShortcutsAppAccess(index: coordinator.index, indexProblem: coordinator.indexProblem, launchGate: launchGate,
+                           openSearch: { [weak self] text in self?.showSearchFromShortcut(typing: text) })
+            .register()
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // What kind of launch this is, for the real-Mac check of intent launches (docs/wiki/shortcuts-spotlight.md,
+        // ticket 03). Four-character Apple event codes only, never the event's parameters.
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let kind = "\(Self.fourCharacters(event?.eventClass))/\(Self.fourCharacters(event?.eventID))"
+        Self.launchLog.info("Launch Apple event: \(kind, privacy: .public)")
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Unit tests run inside this app (TEST_HOST); do not grab the hotkey or watch folders then.
         guard !RuntimeEnvironment.isRunningUnitTests else { return }
+        launchGate.launchFinished()
+        // NSApplication.launchIsDefaultUserInfoKey (https://developer.apple.com/documentation/appkit/nsapplication/launchisdefaultuserinfokey):
+        // false also when "the app had saved state that will be restored", so it is only logged for the real-Mac
+        // check, never used to hide setup (docs/wiki/shortcuts-spotlight.md, ticket 03).
+        let isDefault = (notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool).map { String($0) } ?? "absent"
+        Self.launchLog.info("Launch is default: \(isDefault, privacy: .public)")
         let coordinator = self.coordinator
         let undo: ([UUID]) -> ToastContent = { ids in coordinator.fileActions.undo(ids: ids) }
         let rename: (RenamedToast, String) -> Result<RenamedToast, UserFacingProblem> = { toast, name in
@@ -116,7 +146,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         searchHotKey = hotKey
         coordinator.registerSearchShortcut = { hotKey.use($0) }
         coordinator.startSearchShortcut()
-        if !coordinator.settings.hasSeenPrivacyNotice { showSetup() }
+        if !coordinator.settings.hasSeenPrivacyNotice { showSetupUnlessAnIntentLaunchedTheApp() }
+        // As Apple's sample does at launch [AI19] (docs/research/spotlight-shortcuts-ocr.md); App Shortcuts need no
+        // registration [AI3], so this only refreshes them (AppShortcutsProvider, macOS 13+).
+        ShotkeeperShortcuts.updateAppShortcutParameters()
+        hasFinishedLaunching = true
+        let waiting = afterLaunch
+        afterLaunch = []
+        waiting.forEach { $0() }
+    }
+
+    /// First launch: setup opens after `LaunchSetupGate.intentGrace`, unless an App Intent started meanwhile. Then
+    /// reopening the app or the menu's "Finish Setup…" opens it later (ticket 03, wave 3).
+    private func showSetupUnlessAnIntentLaunchedTheApp() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(LaunchSetupGate.intentGrace))
+            guard let self else { return }
+            guard launchGate.showsSetupAtLaunch(hasSeenPrivacyNotice: coordinator.settings.hasSeenPrivacyNotice) else {
+                Self.launchLog.info("Setup not shown at launch: an intent started first")
+                return
+            }
+            showSetupKeepingAnOpenFlow()
+        }
+    }
+
+    /// The user opened the app again while it runs (Finder, Dock, Spotlight): with setup unfinished, that shows setup,
+    /// also after an intent launch kept it closed (https://developer.apple.com/documentation/appkit/nsapplicationdelegate/applicationshouldhandlereopen(_:hasvisiblewindows:)).
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !RuntimeEnvironment.isRunningUnitTests,
+              launchGate.showsSetupOnReopen(hasSeenPrivacyNotice: coordinator.settings.hasSeenPrivacyNotice) else {
+            return true
+        }
+        showSetupKeepingAnOpenFlow()
+        return false
+    }
+
+    /// Setup at launch or reopen: an open setup window comes to the front where the user left it, not back at step 1.
+    private func showSetupKeepingAnOpenFlow() {
+        if windows.bringToFront(id: "setup") { return }
+        showSetup()
+    }
+
+    private nonisolated static func fourCharacters(_ code: UInt32?) -> String {
+        guard let code else { return "none" }
+        let bytes = [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: code >> $0) }
+        return String(bytes: bytes, encoding: .macOSRoman) ?? String(code)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -128,6 +202,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func showSearch() {
         searchPanel.show()
+    }
+
+    /// "Search in Shotkeeper" (wave 3 ticket 04): the panel's ⌥⌘S `show()`, with the text typed in when not nil. An
+    /// intent that launched the app may run before `applicationDidFinishLaunching` has wired the panel (index changes,
+    /// "Process Existing Screenshots…"), so it then waits for the end of launch.
+    private func showSearchFromShortcut(typing text: String?) {
+        guard hasFinishedLaunching else {
+            afterLaunch.append { [weak self] in self?.showSearchFromShortcut(typing: text) }
+            return
+        }
+        searchPanel.show(typing: text, returningFocusTo: frontApps.lastOtherApp)
     }
 
     private func perform(_ row: MenuRowID, reveal: Bool) {

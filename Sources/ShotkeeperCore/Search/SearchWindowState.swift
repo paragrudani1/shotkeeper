@@ -625,6 +625,19 @@ public struct SearchWindowState: Equatable, Sendable {
         return true
     }
 
+    /// "Search in Shotkeeper" (wave 3 ticket 04) with its text, already through `ShortcutSearchText.fieldText(from:)`.
+    /// The user asked for a new search, so an open consent card is cancelled first (Cancel: nothing is sent, no status
+    /// line), because the query can't change under its question (wave 2 design §9), and an open name editor is left
+    /// unsaved (wave 2 decision 14), even when the text is the one already in the field. nil changes nothing: the
+    /// panel opens as it was left. Returns true when the query changed and a search must run.
+    @discardableResult
+    public mutating func searchFromShortcut(_ newText: String?) -> Bool {
+        guard let newText else { return false }
+        cancelConsent()
+        leaveEdit()
+        return setText(newText)
+    }
+
     @discardableResult
     public mutating func selectChip(_ newChip: SearchChip) -> Bool {
         guard newChip != chip || batchPaths != nil else { return false }
