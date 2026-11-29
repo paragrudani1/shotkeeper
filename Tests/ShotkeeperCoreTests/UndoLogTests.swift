@@ -315,4 +315,33 @@ final class UndoLogTests: XCTestCase {
         XCTAssertThrowsError(try log.markGone(id: UUID())) { guard case .notFound = $0 as? UndoError else { return XCTFail() } }
         XCTAssertEqual(try log.records(), [])
     }
+
+    /// A file put back by hand (ticket 09, review of PR 63): the gone line says so, and Undo answers `alreadyBack`
+    /// while something is at the original path. One pass marks several records with one read.
+    func testAGoneLineForAFilePutBackByHand() throws {
+        let log = UndoLog(fileURL: logURL)
+        let back = try trashed("Chat.png", log: log, batch: UUID())
+        let emptied = try trashed("Other.png", log: log, batch: UUID())
+        let kept = try trashed("Kept.png", log: log, batch: UUID())
+        XCTAssertEqual(NoReplaceRename.rename(back.to.path, back.from.path), 0)  // put back by hand
+        let marked = try log.markGone(at: t0) { record in
+            switch record.id {
+            case back.record.id: return .putBack
+            case emptied.record.id: return .leftTrash
+            default: return nil
+            }
+        }
+        XCTAssertEqual(marked, [back.record.id, emptied.record.id])
+        XCTAssertEqual(try log.records(), [kept.record])
+        let lines = String(decoding: try Data(contentsOf: logURL), as: UTF8.self).split(separator: "\n")
+        XCTAssertEqual(lines.suffix(2).first,
+                       #"{"back":true,"id":"\#(back.record.id.uuidString)","kind":"gone","timestamp":"2027-01-15T08:00:00Z"}"#)
+        XCTAssertThrowsError(try log.undo(id: back.record.id)) {
+            XCTAssertEqual($0 as? UndoError, .alreadyBack(back.from.path))
+        }
+        XCTAssertThrowsError(try log.undo(id: emptied.record.id)) {
+            XCTAssertEqual($0 as? UndoError, .fileNotAtDestination(emptied.to.path))
+        }
+        XCTAssertEqual(try log.markGone(at: t0) { _ in .leftTrash }, [kept.record.id], "gone ones aren't marked again")
+    }
 }

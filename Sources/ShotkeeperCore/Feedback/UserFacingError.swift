@@ -127,6 +127,8 @@ public enum UserFacingError {
         case .cannotMoveBack(_, let errno) where errno == EXDEV:
             return "it's on another disk than its folder, so it was left in the Trash"
         case .cannotMoveBack(_, let errno): return "it could not be moved back (error \(errno)), so it's still in the Trash"
+        case .trashUnreachable: return "Shotkeeper can't reach the Trash on its disk; nothing changed"
+        case .alreadyBack: return "it's already back in its folder"
         }
     }
 }

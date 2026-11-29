@@ -188,8 +188,11 @@ public struct FileOrganizer: Sendable {
     ///
     /// `ENOENT` is ambiguous (a missing source or a missing destination folder), so the cause is chosen in this order
     /// (research §3, clean-up ticket 09), only with `lstat` of the stored paths (never a listing of the Trash, §4):
-    /// 1. `lstat` of `trashURL`: `ENOENT` → `.sourceMissing` (the only answer that means the file is gone); any other
-    ///    error → `.io(operation: "lstat", path: trashURL, errno:)` (`EPERM`: the Trash can't be reached; never "gone").
+    /// 1. `lstat` of `trashURL`: `ENOENT` → `.sourceMissing` (the only answer that means the file is gone), but only
+    ///    when the Trash folder holding it (`trashURL`'s parent) `lstat`s fine. When that folder is missing too, its
+    ///    disk is unmounted or unreachable (`/Volumes/X/.Trashes/501`), not emptied: `.io(operation: "lstat", path:
+    ///    the folder, errno:)`. Any other error on `trashURL` → `.io(operation: "lstat", path: trashURL, errno:)`
+    ///    (`EPERM`: the Trash can't be reached). Neither is ever "gone" (clean-up ticket 09, review of PR 63).
     /// 2. `lstat` of the original folder: `ENOENT`/`ENOTDIR` → `.io(operation: "rename", path: original, errno:)`
     ///    with that errno (the folder is gone).
     /// 3. Something at `original` (`lstat`, a dangling link too), or `EEXIST` from the rename → `.destinationExists`.
@@ -198,10 +201,11 @@ public struct FileOrganizer: Sendable {
     public func putBackFromTrash(_ trashURL: URL, to original: URL) throws {
         let source = trashURL.standardizedFileURL, destination = original.standardizedFileURL
         func sourceOrFolder() throws {
-            switch lstat(source.path) {
-            case 0: break
-            case ENOENT: throw FileOrganizerError.sourceMissing(source.path)
-            case let error: throw FileOrganizerError.io(operation: "lstat", path: source.path, errno: error)
+            switch trashItemStatus(atPath: source.path) {
+            case .there: break
+            case .gone: throw FileOrganizerError.sourceMissing(source.path)
+            case .unreachable(let path, let error):
+                throw FileOrganizerError.io(operation: "lstat", path: path, errno: error)
             }
             let folder = lstat(destination.deletingLastPathComponent().path)
             if folder == ENOENT || folder == ENOTDIR {
@@ -224,6 +228,30 @@ public struct FileOrganizer: Sendable {
     /// `lstat(2)` of `path`, through the injected seam: 0 when something is there (a symbolic link included), else
     /// the errno. Reconcile and the put-back rule read the Trash only this way (research §4: never list it).
     func itemStatus(atPath path: String) -> Int32 { lstat(path) }
+
+    /// Where a file Clean Up put in the Trash stands, from `lstat` only (research §4: never a listing of the Trash).
+    public enum TrashItemStatus: Equatable, Sendable {
+        /// Something is at the Trash path.
+        case there
+        /// `ENOENT` at the Trash path while the Trash folder holding it is there: emptied, or taken out of the Trash.
+        case gone
+        /// Can't tell, with the path and errno that failed: `EPERM` (TCC) on the file, or the Trash folder itself
+        /// missing or unreadable (its disk is unmounted, a network volume is away). Never taken as gone.
+        case unreachable(path: String, errno: Int32)
+    }
+
+    /// `lstat` of a stored Trash path, then of its folder when the file is missing: a source `ENOENT` counts as gone
+    /// only when the Trash folder (the path's parent) `lstat`s fine (clean-up ticket 09, review of PR 63).
+    public func trashItemStatus(atPath path: String) -> TrashItemStatus {
+        switch lstat(path) {
+        case 0: return .there
+        case ENOENT:
+            let folder = URL(fileURLWithPath: path).deletingLastPathComponent().path
+            let status = lstat(folder)
+            return status == 0 ? .gone : .unreachable(path: folder, errno: status)
+        case let error: return .unreachable(path: path, errno: error)
+        }
+    }
 
     /// The default `lstat` seam.
     static func lstatErrno(_ path: String) -> Int32 {

@@ -315,8 +315,9 @@ public final class ScreenshotProcessor: Sendable {
 
     /// Undo the most recent rename/move, point the index back at the original path, and flag the file so it is
     /// never processed again. A `.trash` record puts the row back instead, unflagged (`recordUndone`).
-    /// A `.trash` record whose file is no longer in the Trash (`fileNotAtDestination`) gets a `gone` line and
-    /// `reconcileTrash()` settles its row (clean-up ticket 09).
+    /// A `.trash` record whose file is no longer in the Trash (`fileNotAtDestination`) gets a `gone` line and its row
+    /// is settled (clean-up ticket 09); when the file turns out to be back where it was (put back by hand), it throws
+    /// `alreadyBack` instead.
     @discardableResult
     public func undoLast() throws -> UndoRecord {
         let target = lastUndoable()
@@ -325,14 +326,16 @@ public final class ScreenshotProcessor: Sendable {
             recordUndone(record)
             return record
         } catch UndoError.fileNotAtDestination(let path) {
-            if let target { settleNoLongerInTrash([target.id]) }
+            guard let target, target.kind == .trash else { throw UndoError.fileNotAtDestination(path) }
+            if let back = settleNoLongerInTrash([(target.id, path)])[target.id] { throw UndoError.alreadyBack(back) }
             throw UndoError.fileNotAtDestination(path)
         }
     }
 
     /// Throws the record's `UndoError`; for a `.trash` record, in the order of research §3 (`MoveBackFailure`). One
-    /// no longer in the Trash gets a `gone` line, so the menu's Undo moves to the record before it, and
-    /// `reconcileTrash()` settles its row. The other errors keep the record undoable and the file in the Trash.
+    /// no longer in the Trash gets a `gone` line, so the menu's Undo moves to the record before it, and its row is
+    /// settled; when the file turns out to be back where it was, it throws `alreadyBack`. The other errors keep the
+    /// record undoable and the file in the Trash.
     @discardableResult
     public func undo(id: UUID) throws -> UndoRecord {
         do {
@@ -340,15 +343,16 @@ public final class ScreenshotProcessor: Sendable {
             recordUndone(record)
             return record
         } catch UndoError.fileNotAtDestination(let path) {
-            settleNoLongerInTrash([id])
+            if let back = settleNoLongerInTrash([(id, path)])[id] { throw UndoError.alreadyBack(back) }
             throw UndoError.fileNotAtDestination(path)
         }
     }
 
     /// Undoes `ids` newest first (the reverse of the given order), so a rename made on top of an earlier one is
     /// undone before it. Keeps going after a failure; the failed ids are returned, each with its reason
-    /// (`failures`). `.trash` records no longer in the Trash get `gone` lines and one `reconcileTrash()`, as in
-    /// `undo(id:)`.
+    /// (`failures`). `.trash` records no longer in the Trash get `gone` lines and their rows are settled, as in
+    /// `undo(id:)` (only those rows, not a whole `reconcileTrash()`: the app calls this on the main actor); one found
+    /// back where it was is reported `.alreadyBack`.
     /// The log is read once for the whole list (`UndoLog.undo(ids:at:)`). Every file that is back gets its index
     /// update (`recordUndone`), even when the log could not be written or flushed afterwards (`logProblem`).
     public func undo(ids: [UUID]) -> UndoBatchResult {
@@ -359,11 +363,14 @@ public final class ScreenshotProcessor: Sendable {
             return UndoBatchResult(restored: [], failed: ids.reversed())  // the log could not be read: nothing moved
         }
         let backInSearch = batch.restored.filter { recordUndone($0) }.count
-        let failures = batch.failures.compactMap { failure in
+        var failures = batch.failures.compactMap { failure in
             failure.record.map { UndoFailure(record: $0, reason: $0.kind == .trash ? MoveBackFailure(failure.error) : nil) }
         }
-        let gone = failures.filter { $0.reason == .noLongerInTrash }.map(\.record.id)
-        if !gone.isEmpty { settleNoLongerInTrash(gone) }
+        let gone = failures.filter { $0.reason == .noLongerInTrash }.map { ($0.record.id, $0.record.to) }
+        if !gone.isEmpty {
+            let back = settleNoLongerInTrash(gone)
+            for i in failures.indices where back[failures[i].record.id] != nil { failures[i].reason = .alreadyBack }
+        }
         return UndoBatchResult(restored: batch.restored, failed: batch.failed,
                                logProblem: batch.logError.map { String(describing: $0) }, backInSearch: backInSearch,
                                failures: failures)

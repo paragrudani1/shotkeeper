@@ -417,6 +417,70 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   root-in-Docker permission tests); `scripts/lint.sh` ok. New: `TrashPutBackTests` (seam 1), `MoveBackTextTests`,
   `FileOrganizerTests.testPutBackFromTrashChecksInTheResearchOrder`. Snapshots `toast-cant-move-back-emptied`,
   `toast-cant-move-back-name-taken`, `toast-cant-move-back-folder-gone`. `macos-app` CI: see PR 63.
+- 2026-11-29 (review of PR 63): **an unmounted disk is not an emptied Trash.** A file trashed on an external or
+  network disk answers `ENOENT` at its Trash path (`/Volumes/X/.Trashes/501/…`) and at `trashed_from` once the disk
+  is unmounted. A source `ENOENT` now counts as gone only when the Trash folder (the Trash path's parent) `lstat`s fine
+  (new `FileOrganizer.trashItemStatus(atPath:)`: `.there`, `.gone`, `.unreachable(path:errno:)`). Otherwise:
+  - Undo throws new `UndoError.trashUnreachable(trashPath, errno:)`, mapped to `MoveBackFailure.cantReachTrash`, so
+    the toast is design §8's "Can't reach the Trash to move “Invoice” back. Nothing changed. Undo is still in the
+    menu." No `gone` line; the record stays undoable.
+  - Reconcile keeps the row (`kept`). A row trashed without a location (path = `trashed_from`) is kept the same way
+    when its folder doesn't `lstat`.
+
+  Assumed: emptying the Trash leaves `.Trashes/501` in place. If it doesn't, such a row stays "can't reach" until the
+  folder is back; real-Mac check 9 below shows which.
+- 2026-11-29 (review of PR 63): **one undo-log read per reconcile pass.** `markRecordsGone` read the whole log once per
+  row and `markGone` read it again (O(rows × log)). Now each pass collects its rows' moves and writes every `gone`
+  line with new `UndoLog.markGone(at:_:)`: one read, one flush. A failed Undo no longer runs a whole
+  `reconcileTrash()` on the main actor (`FileActions` is `@MainActor`). It settles only the failed records' rows
+  (`settleNoLongerInTrash`), with the same rules and one read. The other trashed rows wait for the next launch or Clean
+  Up check. `UndoLog` has a `read` seam so `TrashPutBackTests` counts reads.
+- 2026-11-29 (review of PR 63): **"already back" instead of "the Trash may have been emptied".** A `gone` line written
+  because a file was put back by hand (by `process` or reconcile) now carries `"back":true`
+  (`UndoGoneReason.putBack`; old readers ignore the key). Undoing such a record throws new
+  `UndoError.alreadyBack(from)` while something is at `from` (`lstat`), else `fileNotAtDestination` as before. An
+  Undo that finds the file gone from the Trash, when the settle then finds it back in place (put back by hand, not yet
+  reconciled), reports `.alreadyBack` too (`undo(id:)`/`undoLast()` throw it). New `MoveBackFailure.alreadyBack`,
+  not in design §8, so written here:
+  - one file: "“Invoice” is already back in “Receipts”.";
+  - several: "The 3 screenshots are already back in their folders.";
+  - counted: "one is already back";
+  - "Moved back" subline: "1 couldn't be moved back: its name is taken. 1 was already back." It isn't counted as
+    "couldn't".
+
+  No Reveal in Finder. The app still shows the all-already-back case in the error toast's slot (no app change).
+- 2026-11-29 (review of PR 63): **the put-back rule in `process` matches by folder, not by name.** This replaces the
+  name part of the earlier "put-back rule" and "Keep Both" lines for `process`. It now takes a file whose fingerprint
+  matches a trashed row whose Trash path no longer `lstat`s and that sits in the same folder as `trashed_from`,
+  under any name. So a Keep Both name other than "Invoice 2.png" isn't analyzed again. The row from that exact path is
+  tried first. Another name is taken only when the path has no row of its own (`markPutBack` would replace it). A file
+  in a subfolder doesn't count. `keepBothOriginal` is removed: everything it found, the folder rule finds.
+  Reconcile keeps the "Invoice 2…9" names: it never lists a folder, so a name is its only way to find a Keep Both file
+  outside the watched folder.
+- 2026-11-29 (review of PR 63): **migration 6, a partial index** `screenshots_trashed_from ON screenshots(trashed_from)
+  WHERE status = 'trashed'`, no columns (`shippedColumns` gets `(6, [])`). `trashedRows(inFolder:)` (replaces
+  `trashedRows(trashedFrom:)`) is a range on `trashed_from` ("folder/" up to "folder0") with `status = 'trashed'`
+  as a literal: SQLite uses a partial index only when the query's WHERE has the index's own term
+  (sqlite.org/partialindex.html). A test checks `EXPLAIN QUERY PLAN` names the index. Only trashed rows are in it, so
+  the lookup `process` makes for every file stays cheap.
+- 2026-11-29: **real-Mac check 9 for ticket 09, not run** (to ticket 10's list):
+  1. Move a screenshot on an external disk to the Trash with Clean Up, then eject the disk.
+  2. Relaunch Shotkeeper. The row must stay out of search and not be removed. Undo shows "Can't reach the Trash…",
+     and Undo stays in the menu.
+  3. Remount the disk, then Undo: the file is back and in search.
+  4. Empty the Trash with the disk mounted, then check that `/Volumes/X/.Trashes/501` still exists (the assumption
+     above).
+
+  Check 1 also confirms that a differently named "Keep Both" file in the watched folder comes back without analysis.
+- 2026-11-29 (verification, review fixes): `SCRATCH=.build/linux-cu-09-fix scripts/test-linux.sh` green, 1074 tests
+  (2 skipped: the root-in-Docker permission tests); `scripts/lint.sh` ok. New tests are in:
+  - `TrashPutBackTests`: unmounted disk, trashed without a location on an unmounted disk, `trashItemStatus`, already
+    back via `process` and before reconcile, one log read per pass, any name in the folder, never over another row's
+    path, the index's query plan;
+  - `MoveBackTextTests`: already back;
+  - `UndoLogTests`: the `back` gone line.
+
+  `macos-app` CI: see PR 63.
 
 ## Verification
 - 2026-11-28 (ticket 01): `SCRATCH=.build/linux-cu-01 scripts/test-linux.sh` green, 857 tests; `scripts/lint.sh` ok.

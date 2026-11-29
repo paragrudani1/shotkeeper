@@ -11,7 +11,8 @@ public struct TrashReconcileReport: Equatable, Sendable {
     public var putBack: [Int64] = []
     /// Gone from the Trash and from where it was (`ENOENT` on both): the row is removed and its record marked gone.
     public var removed: [Int64] = []
-    /// Couldn't be checked (`EPERM` or another error, or a fingerprint that couldn't be read): the row is kept.
+    /// Couldn't be checked (`EPERM` or another error, the Trash folder itself missing because its disk is unmounted,
+    /// or a fingerprint that couldn't be read): the row is kept.
     public var kept: [Int64] = []
     /// Still in the Trash: nothing to do.
     public var inTrash: [Int64] = []
@@ -25,44 +26,119 @@ public struct TrashReconcileReport: Equatable, Sendable {
 /// outside the Trash: nothing here lists `~/.Trash` or a `.Trashes` folder, which TCC protects, and nothing moves,
 /// renames or deletes a file. Only index rows and `gone` lines change.
 extension ScreenshotProcessor {
-    /// Settles every `trashed` row. Runs at launch, when Clean Up opens and after an Undo found a file no longer in
-    /// the Trash. Per row:
+    /// Settles every `trashed` row. Runs at launch and when Clean Up opens, off the main thread. Per row:
     /// - still at its Trash path → nothing (`inTrash`);
-    /// - gone from the Trash, and a file with the row's fingerprint at `trashed_from` (or at Finder's "keep both"
-    ///   name for it, "Invoice 2.png", when another file has the name) → `markPutBack` there (`putBack`);
-    /// - gone from the Trash and `ENOENT` at `trashed_from` (or another file there) → the row is removed
-    ///   (`remove(id:ifTrashedAt:)`, `.removed`) (`removed`). Files moved elsewhere aren't followed;
-    /// - `EPERM` or any other error, at either path or reading the fingerprint → the row is kept (`kept`): only
-    ///   `ENOENT` means gone.
+    /// - `ENOENT` at its Trash path while the Trash folder holding it (the path's parent) `lstat`s fine, and a file
+    ///   with the row's fingerprint at `trashed_from` (or at Finder's "keep both" name for it, "Invoice 2.png", when
+    ///   another file has the name) → `markPutBack` there (`putBack`);
+    /// - the same, with `ENOENT` at `trashed_from` (or another file there) → the row is removed
+    ///   (`remove(id:ifTrashedAt:)`) (`removed`). Files moved elsewhere aren't followed;
+    /// - the Trash folder missing too (an unmounted external or network disk: `/Volumes/X/.Trashes/501`), `EPERM` or
+    ///   any other error at either path, or a fingerprint that can't be read → the row is kept (`kept`). Only
+    ///   `ENOENT` in a Trash folder that is there means gone (review of PR 63).
     ///
-    /// A row put back or removed also gets a `gone` line on its undo record(s) (`UndoLog.markGone`): the file isn't in
-    /// the Trash any more, so Undo can't take it back and the menu's Undo moves to the record before it.
+    /// A row put back or removed also gets a `gone` line on its undo record(s) (`UndoLog.markGone`, `.putBack` or
+    /// `.leftTrash`): the file isn't in the Trash any more, so Undo can't take it back and the menu's Undo moves to
+    /// the record before it. The log is read once for the whole pass.
     ///
     /// A row whose Trash path is its own `trashed_from` is one `FileOrganizer.trash` sent to the Trash without saying
-    /// where (`.trashedWithoutLocation`, ticket 07): it has no Trash path to check, so only the original path is.
+    /// where (`.trashedWithoutLocation`, ticket 07): it has no Trash path to check, so only the original path is, and
+    /// a missing file there counts as gone only when its folder `lstat`s fine.
     @discardableResult
     public func reconcileTrash() -> TrashReconcileReport {
+        guard let rows = try? index.entries(withStatus: .trashed, limit: Int.max) else { return TrashReconcileReport() }
+        return settle(rows, alsoGone: []).report
+    }
+
+    /// The put-back rule in `process` (spec "Watcher race"): `url` is in the folder a trashed row's file came from
+    /// (`trashed_from`'s folder), its fingerprint is the row's, and the file is no longer at the row's Trash path
+    /// (`lstat`; any answer but "it's there" counts, so a blocked Trash never leads to an upload). Then the row is
+    /// put back at `url`, its undo records get `gone` lines (`.putBack`), and `process` returns `.alreadyIndexed`
+    /// without analyzing. Any name counts, so Finder's "Keep Both" name, whatever it is, isn't analyzed again (review
+    /// of PR 63; Finder's naming is undocumented). A row whose `trashed_from` is `url` is tried first; another name is
+    /// taken only when `url` has no row of its own, which `markPutBack` would replace. Works whether the watcher or
+    /// Undo's index update comes first. A copy taken out of the Trash while the file is still there is not this case:
+    /// it is analyzed as new (ticket 01's `lookup(byHash:)` rule). Reads the file only when a trashed row came from
+    /// its folder (`trashedRows(inFolder:)`, on the partial index of migration 6).
+    func putBackIfReturnedFromTrash(_ url: URL) -> Bool {
+        guard let rows = try? index.trashedRows(inFolder: url.deletingLastPathComponent().path), !rows.isEmpty,
+              let hash = try? ContentFingerprint.compute(for: url) else { return false }
+        let same = rows.filter { $0.contentHash == hash }
+        let ordered = same.filter { $0.trashedFrom == url.path } + same.filter { $0.trashedFrom != url.path }
+        var urlHasOtherRow: Bool?
+        for row in ordered {
+            // Still in the Trash (or, for a row trashed without a location, still at its own path under another name).
+            if row.path != url.path, organizer.itemStatus(atPath: row.path) == 0 { continue }
+            if row.trashedFrom != url.path {
+                if urlHasOtherRow == nil { urlHasOtherRow = (try? index.lookup(byPath: url.path)) != nil }
+                if urlHasOtherRow == true { continue }
+            }
+            guard (try? index.markPutBack(trashPath: row.path, originalPath: url.path)) == true else { continue }
+            if let from = row.trashedFrom {
+                let move = TrashMove(from: from, to: row.path)
+                _ = try? undoLog.markGone(at: now()) { $0.kind == .trash && TrashMove($0) == move ? .putBack : nil }
+            }
+            return true
+        }
+        return false
+    }
+
+    /// After an Undo found `.trash` records' files no longer in the Trash (`fileNotAtDestination`, with the Trash path
+    /// it looked at): settles only those records' rows (put back when the user did it by hand, else removed), and
+    /// gives every one a `gone` line, so the menu's Undo moves to the record before it, in one read of the log.
+    /// Returns the ids found back where they were, with that path, for `alreadyBack`. Only these rows: the app's
+    /// Undo runs on the main actor, and a whole reconcile there cost O(rows × log) (review of PR 63).
+    @discardableResult
+    func settleNoLongerInTrash(_ records: [(id: UUID, trashPath: String)]) -> [UUID: String] {
+        var rows: [IndexedScreenshot] = []
+        for (_, trashPath) in records {
+            guard let row = try? index.lookup(byPath: trashPath), row.status == .trashed,
+                  !rows.contains(where: { $0.id == row.id }) else { continue }
+            rows.append(row)
+        }
+        return settle(rows, alsoGone: Set(records.map(\.id))).back
+    }
+
+    // MARK: Private
+
+    /// A `.trash` record's or a trashed row's two paths: where the file was, and where it went in the Trash.
+    private struct TrashMove: Hashable {
+        var from: String, to: String
+        init(from: String, to: String) { (self.from, self.to) = (from, to) }
+        init(_ record: UndoRecord) { (from, to) = (record.from, record.to) }
+    }
+
+    /// Settles `rows` (reconcile's rules, above), then writes every `gone` line in one `markGone` pass: `.putBack`
+    /// for the records of rows put back, `.leftTrash` for those of rows removed and for the `alsoGone` ids (Undo
+    /// found their files no longer in the Trash). `back`: the `alsoGone` ids whose row was put back, with the path.
+    private func settle(_ rows: [IndexedScreenshot], alsoGone: Set<UUID>)
+        -> (report: TrashReconcileReport, back: [UUID: String]) {
         var report = TrashReconcileReport()
-        guard let rows = try? index.entries(withStatus: .trashed, limit: Int.max) else { return report }
+        var gone: [TrashMove: UndoGoneReason] = [:]
+        var putBackAt: [TrashMove: String] = [:]
         for row in rows {
-            if row.path != row.trashedFrom {
-                switch organizer.itemStatus(atPath: row.path) {
-                case 0: report.inTrash.append(row.id); continue
-                case ENOENT: break
-                default: report.kept.append(row.id); continue
+            if row.path == row.trashedFrom {
+                // Trashed without a location: no Trash path; a missing file needs a reachable folder to count as gone.
+                if case .unreachable = organizer.trashItemStatus(atPath: row.path) { report.kept.append(row.id); continue }
+            } else {
+                switch organizer.trashItemStatus(atPath: row.path) {
+                case .there: report.inTrash.append(row.id); continue
+                case .gone: break
+                case .unreachable: report.kept.append(row.id); continue
                 }
             }
+            let move = row.trashedFrom.map { TrashMove(from: $0, to: row.path) }
             switch whereItReturned(row) {
             case .at(let path):
                 if (try? index.markPutBack(trashPath: row.path, originalPath: path)) == true {
-                    markRecordsGone(of: row)
+                    if let move { gone[move] = .putBack; putBackAt[move] = path }
                     report.putBack.append(row.id)
                 } else {
                     report.kept.append(row.id)
                 }
             case .gone:
                 if (try? index.remove(id: row.id, ifTrashedAt: row.path)) == true {
-                    markRecordsGone(of: row)
+                    if let move { gone[move] = .leftTrash }
                     report.removed.append(row.id)
                 } else {
                     report.kept.append(row.id)
@@ -71,46 +147,27 @@ extension ScreenshotProcessor {
                 report.kept.append(row.id)
             }
         }
-        return report
-    }
-
-    /// The put-back rule in `process` (spec "Watcher race"): `url` is where a trashed row's file was (`trashed_from`,
-    /// or Finder's "keep both" name for it), its fingerprint is the row's, and the file is no longer at the row's Trash
-    /// path (`lstat`; any answer but "it's there" counts, so a blocked Trash never leads to an upload). Then the row is
-    /// put back at `url`, its undo records get `gone` lines, and `process` returns `.alreadyIndexed` without
-    /// analyzing. Works whether the watcher or Undo's index update comes first. A copy taken out of the Trash while
-    /// the file is still there is not this case: it is analyzed as new (ticket 01's `lookup(byHash:)` rule).
-    /// Reads nothing when no trashed row came from this path.
-    func putBackIfReturnedFromTrash(_ url: URL) -> Bool {
-        let origins = [url.path] + (Self.keepBothOriginal(of: url).map { [$0.path] } ?? [])
-        guard let rows = try? index.trashedRows(trashedFrom: origins), !rows.isEmpty,
-              let hash = try? ContentFingerprint.compute(for: url) else { return false }
-        for row in rows where row.contentHash == hash {
-            if row.path != row.trashedFrom, organizer.itemStatus(atPath: row.path) == 0 { continue }
-            guard (try? index.markPutBack(trashPath: row.path, originalPath: url.path)) == true else { continue }
-            markRecordsGone(of: row)
-            return true
+        var back: [UUID: String] = [:]
+        if !gone.isEmpty || !alsoGone.isEmpty {
+            _ = try? undoLog.markGone(at: now()) { record in
+                guard record.kind == .trash else { return nil }
+                let move = TrashMove(record)
+                if let why = gone[move] {
+                    if alsoGone.contains(record.id), let path = putBackAt[move] { back[record.id] = path }
+                    return why
+                }
+                return alsoGone.contains(record.id) ? .leftTrash : nil
+            }
         }
-        return false
+        return (report, back)
     }
-
-    /// After an Undo found `.trash` records' files no longer in the Trash (`fileNotAtDestination`): each gets a
-    /// `gone` line, so the menu's Undo moves to the record before it, then `reconcileTrash()` settles the rows
-    /// (removed, or put back when the user did it by hand). `.move` records are left as they were.
-    func settleNoLongerInTrash(_ ids: [UUID]) {
-        let wanted = Set(ids)
-        for record in (try? undoLog.records()) ?? [] where wanted.contains(record.id) && record.kind == .trash {
-            try? undoLog.markGone(id: record.id, at: now())
-        }
-        reconcileTrash()
-    }
-
-    // MARK: Private
 
     private enum Returned { case at(String), gone, unknown }
 
     /// Where a trashed row's file is now, outside the Trash: at `trashed_from` with the row's fingerprint, at a
     /// "keep both" name when another file has that name, gone (`ENOENT`, or only other files there), or unknown.
+    /// The "keep both" names stay here: reconcile never lists a folder, so a name is the only way it finds such a file
+    /// outside the watched folder (`process` needs no name: it takes any file in the folder with the fingerprint).
     private func whereItReturned(_ row: IndexedScreenshot) -> Returned {
         guard let from = row.trashedFrom else { return .gone }
         switch matches(row, at: from) {
@@ -143,29 +200,12 @@ extension ScreenshotProcessor {
         }
     }
 
-    /// `gone` lines for the row's undo records: `.trash` records from its `trashed_from` to its Trash path.
-    private func markRecordsGone(of row: IndexedScreenshot) {
-        for record in (try? undoLog.records()) ?? []
-        where record.kind == .trash && record.to == row.path && record.from == row.trashedFrom {
-            try? undoLog.markGone(id: record.id, at: now())
-        }
-    }
-
     /// Finder's "Keep Both" names for `url` when its name is taken: "Invoice 2.png" … "Invoice 9.png" (the suffix
     /// rule `FileOrganizer.filename` also uses). An assumption from Finder's behaviour, not an Apple document: real-Mac
-    /// check 1 confirms it (clean-up wiki, ticket 09).
+    /// check 1 confirms it (clean-up wiki, ticket 09). Only reconcile uses it.
     static func keepBothNames(for url: URL) -> [String] {
         let folder = url.deletingLastPathComponent()
         let stem = url.deletingPathExtension().lastPathComponent, ext = url.pathExtension
         return (2...9).map { folder.appendingPathComponent(FileOrganizer.filename(stem: stem, ext: ext, suffix: $0)).path }
-    }
-
-    /// The name a "keep both" name was made from: "Invoice 2.png" → "Invoice.png" (suffixes 2–9); nil otherwise.
-    static func keepBothOriginal(of url: URL) -> URL? {
-        let stem = url.deletingPathExtension().lastPathComponent
-        guard let space = stem.lastIndex(of: " "), let n = Int(stem[stem.index(after: space)...]), (2...9).contains(n),
-              stem[stem.index(after: space)...].count == 1, space != stem.startIndex else { return nil }
-        let original = FileOrganizer.filename(stem: String(stem[..<space]), ext: url.pathExtension, suffix: 1)
-        return url.deletingLastPathComponent().appendingPathComponent(original)
     }
 }

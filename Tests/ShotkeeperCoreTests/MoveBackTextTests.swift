@@ -28,6 +28,8 @@ final class MoveBackTextTests: XCTestCase {
         XCTAssertEqual(MoveBackFailure(UndoError.cannotMoveBack("/f", errno: EACCES)), .cantReachTrash)
         XCTAssertEqual(MoveBackFailure(UndoError.cannotMoveBack("/f", errno: EXDEV)), .otherDisk)
         XCTAssertEqual(MoveBackFailure(UndoError.cannotMoveBack("/f", errno: EIO)), .other(errno: EIO))
+        XCTAssertEqual(MoveBackFailure(UndoError.trashUnreachable("/t", errno: ENOENT)), .cantReachTrash)
+        XCTAssertEqual(MoveBackFailure(UndoError.alreadyBack("/f")), .alreadyBack)
         XCTAssertNil(MoveBackFailure(UndoError.alreadyUndone(UUID())))
         XCTAssertNil(MoveBackFailure(FileOrganizerError.sourceMissing("/x")))
     }
@@ -110,11 +112,29 @@ final class MoveBackTextTests: XCTestCase {
         XCTAssertEqual(subline([failure("x", .cantReachTrash), failure("y", .folderGone), failure("z", .otherDisk)]),
                        "3 couldn't be moved back: one's folder no longer exists, one can't be reached in the Trash, "
                        + "one is on another disk.")
+        XCTAssertEqual(subline([failure("x", .alreadyBack)]), "1 was already back.")
+        XCTAssertEqual(subline([failure("x", .alreadyBack), failure("y", .alreadyBack), failure("z", .nameTaken)]),
+                       "1 couldn't be moved back: its name is taken. 2 were already back.")
         XCTAssertEqual(RestoredToast(restored: back, failedCount: 2, backInSearch: 10).subline,
                        "2 couldn't be moved back; any still in the Trash stay there.", "no reasons known: the general line")
     }
 
+    /// Put back by hand before the Undo (review of PR 63): not an error about the Trash.
+    func testAlreadyBack() {
+        XCTAssertEqual(MoveBackText.errorToast([failure("Invoice", .alreadyBack, in: "Receipts")]).title,
+                       "“Invoice” is already back in “Receipts”.")
+        let all = (1...3).map { failure("s\($0)", .alreadyBack) }
+        XCTAssertEqual(MoveBackText.errorToast(all).title, "The 3 screenshots are already back in their folders.")
+        XCTAssertEqual(MoveBackText.errorToast([failure("a", .alreadyBack), failure("b", .nameTaken)]).title,
+                       "Can't move the 2 screenshots back: one's name is taken, one is already back. "
+                       + "Any still in the Trash stay there.")
+        XCTAssertEqual(MoveBackText.errorToast(all).revealPaths, [])
+    }
+
     func testUserFacingUndoMessages() {
+        XCTAssertEqual(UserFacingError.message(for: UndoError.trashUnreachable("/t", errno: ENOENT)),
+                       "Shotkeeper can't reach the Trash on its disk; nothing changed")
+        XCTAssertEqual(UserFacingError.message(for: UndoError.alreadyBack("/f")), "it's already back in its folder")
         XCTAssertEqual(UserFacingError.message(for: UndoError.folderGone("/f")),
                        "its folder no longer exists, so it's still in the Trash")
         XCTAssertEqual(UserFacingError.message(for: UndoError.cannotMoveBack("/f", errno: EPERM)),

@@ -565,14 +565,20 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
-    /// `trashed` rows whose `trashed_from` is one of `paths`, newest first (the put-back rule in `process`, clean-up
-    /// ticket 09). Reads only.
-    public func trashedRows(trashedFrom paths: [String]) throws -> [IndexedScreenshot] {
-        guard !paths.isEmpty else { return [] }
-        let marks = Array(repeating: "?", count: paths.count).joined(separator: ", ")
-        return try select("WHERE status = ? AND trashed_from IN (\(marks)) ORDER BY id DESC",
-                          [.text(ProcessingStatus.trashed.rawValue)] + paths.map { .text($0) })
+    /// `trashed` rows whose `trashed_from` is directly in `folder`, newest first (the put-back rule in `process`,
+    /// clean-up ticket 09). A range on `trashed_from` ("folder/" up to "folder0", '0' being the byte after '/') that
+    /// the partial index `screenshots_trashed_from` (migration 6) answers without a table scan, so it costs next to
+    /// nothing per processed file; files in subfolders are filtered out after. Reads only.
+    public func trashedRows(inFolder folder: String) throws -> [IndexedScreenshot] {
+        let prefix = folder.hasSuffix("/") ? folder : folder + "/"
+        return try select(Self.trashedInFolderClause, [.text(prefix), .text(String(prefix.dropLast()) + "0")])
+            .filter { ($0.trashedFrom?.dropFirst(prefix.count).contains("/")) == false }
     }
+
+    /// `trashedRows(inFolder:)`'s condition. `status` is a literal, not a parameter: SQLite uses a partial index only
+    /// when the query's WHERE contains the index's own (https://www.sqlite.org/partialindex.html, §2).
+    static let trashedInFolderClause =
+        "WHERE status = 'trashed' AND trashed_from >= ? AND trashed_from < ? ORDER BY id DESC"
 
     /// Columns Analyze Again writes (`saveAnalyzedAgain`): the analysis, its bookkeeping and the fingerprint. Not the
     /// text columns (the text runner's and "Read Text in Existing Screenshots…"'s), not `title_source` or
@@ -1100,6 +1106,12 @@ public final class ScreenshotIndex: @unchecked Sendable {
         // Clean-up (wave 4, spec "Index schema and change feed"): opens and the Trash. Existing rows get NULL for both
         // (never opened in Shotkeeper; not in the Trash). The `trashed` status is a value, not a column.
         SQLiteMigration(version: 5, statements: addColumns("last_opened_at", "trashed_from")),
+        // Clean-up ticket 09 (review of PR 63): `process` looks up trashed rows by `trashed_from`'s folder for every
+        // file it sees. Only trashed rows are in it, so it stays small (https://www.sqlite.org/partialindex.html).
+        // Its WHERE must stay the literal in `trashedInFolderClause`. No columns.
+        SQLiteMigration(version: 6, statements: [
+            "CREATE INDEX screenshots_trashed_from ON screenshots(trashed_from) WHERE status = 'trashed'",
+        ]),
     ]
 
     /// Upsert by path; returns the row id.

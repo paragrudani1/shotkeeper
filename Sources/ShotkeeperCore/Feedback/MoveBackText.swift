@@ -6,8 +6,8 @@ import Glibc
 #endif
 
 /// Why Undo couldn't put one file back from the Trash (clean-up ticket 09, design §8 "Can't move back", research §3).
-/// Only `noLongerInTrash` means the file is gone: its record gets a `gone` line. Every other case leaves the file in
-/// the Trash and the record undoable.
+/// Only `noLongerInTrash` means the file is gone: its record gets a `gone` line. `alreadyBack` means it is where it
+/// was. Every other case leaves the file in the Trash and the record undoable.
 public enum MoveBackFailure: Equatable, Sendable {
     /// `ENOENT` on the file in the Trash: emptied (by the user, Finder's 30-day rule or iCloud), or taken out of it.
     case noLongerInTrash
@@ -15,12 +15,16 @@ public enum MoveBackFailure: Equatable, Sendable {
     case nameTaken
     /// The folder it came from no longer exists. Undo never recreates it.
     case folderGone
-    /// `EPERM`/`EACCES` (e.g. TCC): the Trash can't be reached. Never taken as emptied.
+    /// `EPERM`/`EACCES` (e.g. TCC), or the Trash folder holding the file is missing (its disk is unmounted): the Trash
+    /// can't be reached. Never taken as emptied.
     case cantReachTrash
     /// `EXDEV`: the file is on another disk than its folder. Nothing is copied.
     case otherDisk
     /// Any other errno from the rename back.
     case other(errno: Int32)
+    /// It was put back by hand (Finder's Put Back, a drag) and is at its original path: nothing to do. From a record
+    /// marked gone that way (`UndoError.alreadyBack`), or one the reconcile after this Undo found back in place.
+    case alreadyBack
 
     /// The reason for an error from undoing a `.trash` record; nil for an error that isn't about the move back
     /// (already undone, unknown record).
@@ -32,6 +36,8 @@ public enum MoveBackFailure: Equatable, Sendable {
         case .cannotMoveBack(_, let errno)? where errno == EPERM || errno == EACCES: self = .cantReachTrash
         case .cannotMoveBack(_, let errno)? where errno == EXDEV: self = .otherDisk
         case .cannotMoveBack(_, let errno)?: self = .other(errno: errno)
+        case .trashUnreachable?: self = .cantReachTrash
+        case .alreadyBack?: self = .alreadyBack
         default: return nil
         }
     }
@@ -40,7 +46,7 @@ public enum MoveBackFailure: Equatable, Sendable {
     /// either.
     public var canReveal: Bool {
         switch self {
-        case .noLongerInTrash, .cantReachTrash: return false
+        case .noLongerInTrash, .cantReachTrash, .alreadyBack: return false
         case .nameTaken, .folderGone, .otherDisk, .other: return true
         }
     }
@@ -54,6 +60,7 @@ public enum MoveBackFailure: Equatable, Sendable {
         case .cantReachTrash: return 3
         case .otherDisk: return 4
         case .other: return 5
+        case .alreadyBack: return 6
         }
     }
 }
@@ -97,15 +104,21 @@ public enum MoveBackText {
 
     /// The "Moved back" subline when some files came back and `failures` didn't: "2 couldn't be moved back: no longer
     /// in the Trash." (one reason) or "2 couldn't be moved back: one is no longer in the Trash, one's name is taken."
-    /// (several, design §8). Nil when a failure has no reason (the caller keeps the general line).
+    /// (several, design §8). Files already back by hand are not "couldn't": "1 was already back." follows. Nil when a
+    /// failure has no reason (the caller keeps the general line).
     public static func partialSubline(_ failures: [UndoFailure]) -> String? {
-        let reasons = failures.compactMap(\.reason)
-        guard let first = reasons.first, reasons.count == failures.count else { return nil }
-        let count = failures.count
-        if reasons.allSatisfy({ $0.group == first.group }) {
-            return "\(count) couldn't be moved back: \(shared(first, count: count))."
+        let all = failures.compactMap(\.reason)
+        guard all.count == failures.count, !all.isEmpty else { return nil }
+        let reasons = all.filter { $0 != .alreadyBack }, back = all.count - reasons.count
+        var parts: [String] = []
+        if let first = reasons.first {
+            let count = reasons.count
+            parts.append(reasons.allSatisfy({ $0.group == first.group })
+                ? "\(count) couldn't be moved back: \(shared(first, count: count))."
+                : "\(count) couldn't be moved back: \(counted(reasons)).")
         }
-        return "\(count) couldn't be moved back: \(counted(reasons))."
+        if back > 0 { parts.append(back == 1 ? "1 was already back." : "\(back) were already back.") }
+        return parts.joined(separator: " ")
     }
 
     // MARK: Private
@@ -138,6 +151,8 @@ public enum MoveBackText {
             return "\(cant) It's on another disk than its folder. \(stillInTrash)"
         case .other(let errno):
             return "\(cant) The file system refused (error \(errno)). \(stillInTrash)"
+        case .alreadyBack:
+            return "\(name(record)) is already back in \(folder(record))."
         }
     }
 
@@ -158,6 +173,8 @@ public enum MoveBackText {
             return "\(cant) They're on another disk than their folders. \(stillInTrashMany)"
         case .other:
             return "\(cant) The file system refused. \(stillInTrashMany)"
+        case .alreadyBack:
+            return "The \(MenuText.screenshots(count)) are already back in their folders."
         }
     }
 
@@ -171,6 +188,7 @@ public enum MoveBackText {
         case .cantReachTrash: return "can't reach the Trash"
         case .otherDisk: return one ? "it's on another disk, still in the Trash" : "they're on another disk, still in the Trash"
         case .other: return one ? "it's still in the Trash" : "they're still in the Trash"
+        case .alreadyBack: return one ? "it's already back" : "they're already back"
         }
     }
 
@@ -186,6 +204,7 @@ public enum MoveBackText {
             case .cantReachTrash: return "\(count) can't be reached in the Trash"
             case .otherDisk: return n == 1 ? "one is on another disk" : "\(n) are on another disk"
             case .other: return "\(count) hit an error"
+            case .alreadyBack: return n == 1 ? "one is already back" : "\(n) are already back"
             }
         }.joined(separator: ", ")
     }

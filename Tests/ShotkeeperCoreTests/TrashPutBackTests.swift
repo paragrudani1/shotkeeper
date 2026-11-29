@@ -21,6 +21,10 @@ final class TrashPutBackTests: XCTestCase {
     var analyzer: StubAnalyzer!
     /// Paths (prefixes) whose `lstat` answers `EPERM`.
     let blocked = Locked<[String]>([])
+    /// Paths (prefixes) whose `lstat` answers `ENOENT`: an unmounted disk's Trash folder and folders.
+    let unmounted = Locked<[String]>([])
+    /// How many times the undo log was read (`UndoLog`'s read seam).
+    let logReads = Locked(0)
     /// Rename results forced for a source prefix (e.g. `EPERM` from the Trash).
     let renameErrors = Locked<[String: Int32]>([:])
     let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -41,7 +45,7 @@ final class TrashPutBackTests: XCTestCase {
     override func tearDown() { dir = nil }
 
     var organizer: FileOrganizer {
-        let trash = self.trash!, blocked = self.blocked, renameErrors = self.renameErrors
+        let trash = self.trash!, blocked = self.blocked, unmounted = self.unmounted, renameErrors = self.renameErrors
         return FileOrganizer(renameNoReplace: { from, to in
             if let forced = renameErrors.get.first(where: { from.hasPrefix($0.key) })?.value { return forced }
             return NoReplaceRename.rename(from, to)
@@ -55,7 +59,8 @@ final class TrashPutBackTests: XCTestCase {
             }
             throw POSIXError(.EEXIST)
         }, lstat: { path in
-            blocked.get.contains(where: { path.hasPrefix($0) }) ? EPERM : FileOrganizer.lstatErrno(path)
+            if unmounted.get.contains(where: { path.hasPrefix($0) }) { return ENOENT }
+            return blocked.get.contains(where: { path.hasPrefix($0) }) ? EPERM : FileOrganizer.lstatErrno(path)
         })
     }
 
@@ -65,9 +70,14 @@ final class TrashPutBackTests: XCTestCase {
         configured.uploadGrants = [AppSettings.cloudflareSinceEver]
         let settings = configured
         let organizer = trashPrimitive.map { FileOrganizer(trashPrimitive: $0) } ?? self.organizer
+        let reads = logReads
+        let undoLog = UndoLog(fileURL: undoLogURL, organizer: organizer, synchronize: { try $0.synchronize() },
+                              read: { url in
+                                  reads.mutate { $0 += 1 }
+                                  return FileManager.default.contents(atPath: url.path)
+                              })
         return ScreenshotProcessor(analyzer: analyzer, imagePreparer: PassthroughImagePreparer(), index: index,
-                                   organizer: organizer, undoLog: UndoLog(fileURL: undoLogURL, organizer: organizer),
-                                   settings: { settings }, now: { now })
+                                   organizer: organizer, undoLog: undoLog, settings: { settings }, now: { now })
     }
 
     struct Binned {
@@ -440,10 +450,206 @@ final class TrashPutBackTests: XCTestCase {
     func testKeepBothNames() {
         let url = URL(fileURLWithPath: "/d/Invoice.png")
         XCTAssertEqual(ScreenshotProcessor.keepBothNames(for: url).prefix(2), ["/d/Invoice 2.png", "/d/Invoice 3.png"])
-        XCTAssertEqual(ScreenshotProcessor.keepBothOriginal(of: URL(fileURLWithPath: "/d/Invoice 2.png"))?.path,
-                       "/d/Invoice.png")
-        XCTAssertNil(ScreenshotProcessor.keepBothOriginal(of: URL(fileURLWithPath: "/d/Invoice.png")))
-        XCTAssertNil(ScreenshotProcessor.keepBothOriginal(of: URL(fileURLWithPath: "/d/Invoice 10.png")))
-        XCTAssertNil(ScreenshotProcessor.keepBothOriginal(of: URL(fileURLWithPath: "/d/ 2.png")))
+        XCTAssertEqual(ScreenshotProcessor.keepBothNames(for: url).last, "/d/Invoice 9.png")
+    }
+
+    /// The put-back rule in `process` takes any name in the folder `trashed_from` was in, so a "Keep Both" name other
+    /// than "Invoice 2.png" (Finder's naming is undocumented) isn't analyzed again. Not a file in a subfolder, and not
+    /// a path another row already has.
+    func testProcessPutsBackAnyNameInTheOriginalFolder() async throws {
+        let binned = try binned("Chat.png", "chat", in: desktop)
+        try Data("someone else's".utf8).write(to: binned.original)
+        let sub = desktop.appendingPathComponent("Sub/Chat.png")
+        try FileManager.default.createDirectory(at: sub.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let copy = desktop.appendingPathComponent("Chat copy.png")
+        putBackByHand(binned, to: copy)
+        try FileManager.default.copyItem(at: copy, to: sub)
+        let p = processor()
+
+        _ = try await p.process(sub)
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.status, .trashed, "a subfolder isn't its folder")
+        XCTAssertEqual(analyzer.calls.get.count, 1, "the copy in the subfolder is analyzed as new")
+
+        let outcome = try await p.process(copy)
+        XCTAssertEqual(outcome, .skipped(.alreadyIndexed))
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.path, copy.path)
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.status, .done)
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.title, "Title of Chat")
+        XCTAssertEqual(analyzer.calls.get.count, 1, "nothing more analyzed")
+        XCTAssertEqual(records.filter { $0.kind == .trash }, [], "its trash record is gone (the copy's rename stays)")
+        XCTAssertEqual(read(binned.original), "someone else's")
+    }
+
+    func testProcessNeverPutsBackOverAnotherRowsPath() async throws {
+        let binned = try binned("Chat.png", "chat", in: desktop)
+        let other = desktop.appendingPathComponent("Other.png")
+        try index.save(.testRow(other.path) { $0.title = "Other" })
+        putBackByHand(binned, to: other)
+
+        _ = try await processor().process(other)
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.status, .trashed, "the other row's path isn't taken")
+        XCTAssertNotEqual(try index.lookup(byPath: other.path)?.id, binned.rowID)
+    }
+
+    /// The query behind the rule is answered from migration 6's partial index, not a table scan.
+    func testTrashedRowsInAFolderUseTheirIndex() throws {
+        let db = try SQLiteDatabase(path: ":memory:")
+        try db.migrate(ScreenshotIndex.migrations)
+        var plan: [String] = []
+        try db.query("EXPLAIN QUERY PLAN SELECT id FROM screenshots " + ScreenshotIndex.trashedInFolderClause,
+                     [.text("/d/"), .text("/d0")]) { plan.append($0.text(3) ?? "") }
+        XCTAssertTrue(plan.contains { $0.contains("screenshots_trashed_from") }, "\(plan)")
+
+        let a = try binned("A.png", "a", in: desktop), b = try binned("Sub/B.png", "b", in: desktop)
+        XCTAssertEqual(try index.trashedRows(inFolder: desktop.path).map(\.id), [a.rowID])
+        XCTAssertEqual(try index.trashedRows(inFolder: desktop.appendingPathComponent("Sub").path).map(\.id), [b.rowID])
+        XCTAssertTrue(try index.trashedRows(inFolder: desktop.path + "x").isEmpty)
+    }
+
+    // MARK: An unmounted disk (review of PR 63)
+
+    /// A file trashed on an external or network disk, then the disk unmounted: its Trash path and `trashed_from` both
+    /// answer `ENOENT`, and so does the Trash folder (`/Volumes/X/.Trashes/501`). That is "can't reach", never
+    /// "emptied": reconcile keeps the row, Undo keeps the record. After a remount, Undo works.
+    func testAnUnmountedDiskIsNeverTakenForAnEmptiedTrash() throws {
+        let binned = try binned("Receipts/Invoice.png", "invoice")
+        let receipts = binned.original.deletingLastPathComponent().path
+        unmounted.set([trash.path, receipts])
+        let p = processor()
+
+        XCTAssertEqual(p.reconcileTrash().kept, [binned.rowID])
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.status, .trashed)
+        XCTAssertEqual(records, [binned.record], "no gone line")
+
+        let result = p.undo(ids: [binned.record.id])
+        XCTAssertEqual(result.failures, [UndoFailure(record: binned.record, reason: .cantReachTrash)])
+        let toast = MoveBackText.errorToast(result.failures)
+        XCTAssertEqual(toast.title,
+                       "Can't reach the Trash to move “Invoice” back. Nothing changed. Undo is still in the menu.")
+        XCTAssertEqual(toast.revealPaths, [])
+        XCTAssertThrowsError(try p.undo(id: binned.record.id)) {
+            XCTAssertEqual($0 as? UndoError, .trashUnreachable(binned.inTrash.path, errno: ENOENT))
+        }
+        XCTAssertThrowsError(try p.undoLast())
+        XCTAssertEqual(p.lastUndoAction()?.records.map(\.id), [binned.record.id], "Undo is still in the menu")
+        XCTAssertEqual(records, [binned.record])
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.status, .trashed)
+
+        unmounted.set([])  // remounted
+        let back = p.undo(ids: [binned.record.id])
+        XCTAssertEqual(back.restored.map(\.id), [binned.record.id])
+        XCTAssertEqual(read(binned.original), "invoice")
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.status, .done)
+    }
+
+    /// A row trashed without a location on an unmounted disk: its own path and its folder answer `ENOENT`. Kept.
+    func testARowTrashedWithoutALocationOnAnUnmountedDiskIsKept() throws {
+        let url = organized.appendingPathComponent("Receipts/Invoice.png")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("invoice".utf8).write(to: url)
+        let hash = try ContentFingerprint.compute(for: url)
+        let id = try index.save(.testRow(url.path) { $0.contentHash = hash })
+        XCTAssertTrue(try index.markTrashed(id: id, trashPath: url.path))
+        unmounted.set([url.deletingLastPathComponent().path])
+        XCTAssertEqual(processor().reconcileTrash().kept, [id])
+        XCTAssertEqual(try index.lookup(id: id)?.status, .trashed)
+    }
+
+    func testTrashItemStatus() throws {
+        let binned = try binned("Invoice.png", "invoice")
+        XCTAssertEqual(organizer.trashItemStatus(atPath: binned.inTrash.path), .there)
+        try FileManager.default.removeItem(at: binned.inTrash)
+        XCTAssertEqual(organizer.trashItemStatus(atPath: binned.inTrash.path), .gone)
+        unmounted.set([trash.path])
+        XCTAssertEqual(organizer.trashItemStatus(atPath: binned.inTrash.path),
+                       .unreachable(path: trash.path, errno: ENOENT))
+        unmounted.set([])
+        blocked.set([trash.path])
+        XCTAssertEqual(organizer.trashItemStatus(atPath: binned.inTrash.path),
+                       .unreachable(path: binned.inTrash.path, errno: EPERM))
+    }
+
+    // MARK: Already back (review of PR 63)
+
+    /// Put back by hand into the watched folder (`process` writes a `gone` line marked back), then the toast's Undo:
+    /// "already back", not "no longer in the Trash".
+    func testUndoAfterAPutBackSeenByProcessSaysItIsAlreadyBack() async throws {
+        let binned = try binned("Chat.png", "chat", in: desktop)
+        putBackByHand(binned)
+        let p = processor()
+        _ = try await p.process(binned.original)
+
+        let result = p.undo(ids: [binned.record.id])
+        XCTAssertEqual(result.failures, [UndoFailure(record: binned.record, reason: .alreadyBack)])
+        XCTAssertEqual(MoveBackText.errorToast(result.failures).title, "“Chat” is already back in “Desktop”.")
+        XCTAssertEqual(MoveBackText.errorToast(result.failures).revealPaths, [])
+        XCTAssertThrowsError(try p.undo(id: binned.record.id)) {
+            XCTAssertEqual($0 as? UndoError, .alreadyBack(binned.original.path))
+        }
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.status, .done)
+        XCTAssertEqual(read(binned.original), "chat")
+
+        // Moved away since: no longer "already back".
+        try FileManager.default.removeItem(at: binned.original)
+        XCTAssertEqual(p.undo(ids: [binned.record.id]).failures.map(\.reason), [.noLongerInTrash])
+    }
+
+    /// Put back by hand outside the watched folder, then Undo before any reconcile: the settle after the failure finds
+    /// it back, and says so. The menu's Undo the same.
+    func testUndoBeforeReconcileOfAFilePutBackByHandSaysItIsAlreadyBack() throws {
+        let batch = UUID()
+        let taken = try binned("Receipts/Taken.png", "taken", batch: batch)
+        let back = try binned("Receipts/Invoice.png", "invoice", batch: batch)
+        let undone = try binned("Receipts/Undone.png", "undone", batch: batch)
+        try Data("other".utf8).write(to: taken.original)
+        putBackByHand(back)
+        let p = processor()
+
+        let result = try p.undoLastAction()
+        XCTAssertEqual(result.restored.map(\.id), [undone.record.id])
+        XCTAssertEqual(result.failures, [UndoFailure(record: back.record, reason: .alreadyBack),
+                                         UndoFailure(record: taken.record, reason: .nameTaken)])
+        XCTAssertEqual(try index.lookup(id: back.rowID)?.status, .done, "its row is back")
+        XCTAssertEqual(try index.lookup(id: back.rowID)?.path, back.original.path)
+        let toast = RestoredToast(restored: result.restored, failedCount: result.failed.count,
+                                  backInSearch: result.backInSearch, failures: result.failures)
+        XCTAssertEqual(toast.subline, "1 couldn't be moved back: its name is taken. 1 was already back.")
+        XCTAssertEqual(records, [taken.record], "only the name-taken one stays undoable")
+
+        let single = try binned("Receipts/Single.png", "single")
+        putBackByHand(single)
+        XCTAssertThrowsError(try p.undo(id: single.record.id)) {
+            XCTAssertEqual($0 as? UndoError, .alreadyBack(single.original.path))
+        }
+        let menu = try binned("Receipts/Menu.png", "menu")
+        putBackByHand(menu)
+        XCTAssertThrowsError(try p.undoLast()) { XCTAssertEqual($0 as? UndoError, .alreadyBack(menu.original.path)) }
+        XCTAssertEqual(try index.lookup(id: menu.rowID)?.status, .done)
+    }
+
+    // MARK: Cost (review of PR 63)
+
+    /// Reconcile reads the undo log once per pass, not once per row; a failed Undo settles only its own rows.
+    func testOneLogReadPerPassAndOnlyTheFailedRowsSettled() throws {
+        let rows = try (1...5).map { try binned("Receipts/S\($0).png", "s\($0)") }
+        for row in rows.prefix(2) { putBackByHand(row) }
+        for row in rows[2...3] { try FileManager.default.removeItem(at: row.inTrash) }
+        let p = processor()
+        logReads.set(0)
+        let report = p.reconcileTrash()
+        XCTAssertEqual(report.putBack.count + report.removed.count, 4)
+        XCTAssertEqual(logReads.get, 1, "one read for the whole pass")
+        XCTAssertEqual(records.map(\.id), [rows[4].record.id])
+
+        let a = try binned("Receipts/A.png", "a"), b = try binned("Receipts/B.png", "b")
+        let unrelated = try binned("Receipts/C.png", "c")
+        for row in [a, b, unrelated] { try FileManager.default.removeItem(at: row.inTrash) }
+        logReads.set(0)
+        let result = p.undo(ids: [a.record.id, b.record.id])
+        XCTAssertEqual(result.failures.map(\.reason), [.noLongerInTrash, .noLongerInTrash])
+        XCTAssertEqual(logReads.get, 2, "the undo's read, then one for the settle")
+        XCTAssertNil(try index.lookup(id: a.rowID))
+        XCTAssertNil(try index.lookup(id: b.rowID))
+        XCTAssertEqual(try index.lookup(id: unrelated.rowID)?.status, .trashed, "not part of this Undo: left for reconcile")
     }
 }
