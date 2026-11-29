@@ -4,7 +4,7 @@ Release notes for Shotkeeper, newest first. Every release needs a `## <version> 
 workflow fails without one (`shotkeeper-cli release-plan`). The section becomes the GitHub Release text and the notes
 in the app's update window. Write paragraphs and `- ` bullets; inline `code` works, other Markdown shows as plain text.
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-11-29)
 
 Clean Up…:
 
