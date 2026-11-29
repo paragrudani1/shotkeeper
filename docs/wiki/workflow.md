@@ -996,3 +996,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   PR 62 merges first; PR 61 then merges the base and does the integration: `trashSelection` includes never-opened
   rows; `finishMoving` removes paths from `neverOpenedPool` via a new mutator; `leftReasons` show on never-opened rows;
   06's `selectedSection` and `candidate(_:)` are kept; plus a window-level test and an age-change-after-run test.
+- 2026-11-29: The PR 61 fix agent pushed `4d15b31` (999 Linux tests). The app now calls `moveToTrashDryRun` then
+  `moveToTrash(_:confirmed:)`, which tries only the files approved at confirmation. The old selection-based run is
+  internal and used only by tests. The kept copy is compared by resolved path and inode, summaries always add up, and
+  the Put Back wording is gone. It reported that `test-linux.sh` might exit 0 on a failing test. I checked with a
+  deliberate failing test on main: exit 1. The script is fine; the agent's own pipe probably hid the exit code.
