@@ -1023,3 +1023,10 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   re-checking never-opened files is right per the spec's check list. Stop is always reachable. The merge resolution
   dropped nothing. PR 61 then conflicted with PR 60 (`CleanUpView.swift` plus docs). An agent is merging and must route
   07's ⌘ keys (⌘⌫, ⌘., ⌘Z) through `CleanUpKeyMap`, with no hidden key-equivalent buttons.
+- 2026-11-29: The merge agent merged PR 60 into PR 61 (`76387dc`, 1038 Linux tests). Changes:
+  - 07's hidden ⌘Z button is now `CleanUpKey.undo`.
+  - While a sheet is attached, no ⌘ key reaches the window under it.
+  - The 8-window test now also covers ⌘Z, ⌘., and ⌘⌫ opening the real sheet then Cancel.
+  - Esc stays SwiftUI `.cancelAction` (no letter, so no clash); accepted.
+
+  Waiting on macos-app run 46211473760. Then 08 and 09 start in parallel.
