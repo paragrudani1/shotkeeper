@@ -1018,3 +1018,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   stays in the menu. A high-effort re-check of the fixes and integration started while CI runs.
 - 2026-11-29: PR 60 (⌘A fix, `CleanUpKeyMap`) merged into `t3/cleanup` via merge-if-green at `91c752d`. PR 61 will
   conflict or need the base merged again.
+- 2026-11-29: PR 61 re-check (high) of the fixes and the integration: merge. The blocker is closed (the selection run
+  is internal; files left at confirmation are never tried). The identity check and the counts are right. Not
+  re-checking never-opened files is right per the spec's check list. Stop is always reachable. The merge resolution
+  dropped nothing. PR 61 then conflicted with PR 60 (`CleanUpView.swift` plus docs). An agent is merging and must route
+  07's ⌘ keys (⌘⌫, ⌘., ⌘Z) through `CleanUpKeyMap`, with no hidden key-equivalent buttons.
