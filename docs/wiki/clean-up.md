@@ -113,9 +113,79 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   headers; scrolling 1,000 rows; both Keyboard navigation settings; VoiceOver. **Listing time on a few thousand
   files is not measured yet** (spec "Exact duplicates", "Further Notes"): add the numbers here when measured.
 
+## Ticket 03: undo batches and trash records (lines from PR 53's body, added by ticket 07)
+- 2026-11-28 (ticket 03): **Undo record kinds.** `UndoRecord.kind` is `.move` or `.trash`; a line with no kind reads as a move, and 0.3.0's lines read unchanged (tested with the exact lines). `appendTrash` writes `{"kind":"trash",…,"batch"}`, undone by the same no-replace revert as a move. 0.3.0 reading a newer log skips `trash` and `gone` lines.
+  *Superseded 2026-11-29 (ticket 07):* a trash record is undone by `FileOrganizer.putBackFromTrash`, not the move's revert.
+- 2026-11-28 (ticket 03): **`gone` lines.** `UndoLog.markGone(id:)` hides a record like an undo, so the menu's Undo moves to the record before it. Undoing a gone record throws `fileNotAtDestination` without touching anything. No-op if already undone or gone; `notFound` for an unknown id.
+- 2026-11-28 (ticket 03): **Wave 2's sort menu changes.** The menu's Undo names the batch by its kind: "Undo Move to Trash: 12 screenshots" (one left: "Undo Move to Trash: <title>"), and "Undo Sort: N screenshots" only for a batch of move records. `RestoredToast.fromSort` also needs move records. Batch undo reuses wave 2's read-once `undo(ids:)`: 0.27 s for 1,000 records on the Linux box.
+- 2026-11-28 (ticket 03): **Open for 09 / 02.** `FileOrganizer.move` creates missing parent folders and copies across volumes on `EXDEV`; research §3 rules out both for putting a file back from the Trash. The trash undo still uses it, as the ticket says.
+  *Resolved 2026-11-29 (ticket 07):* see "Ticket 07" below.
+
+## Ticket 07: Move to Trash
+- 2026-11-29: **the run** is `ScreenshotProcessor.moveToTrash(_:dryRun:scope:isInICloud:progress:)` in its own file
+  `ScreenshotProcessor+MoveToTrash.swift` (the README puts it in `+CleanUp.swift`; a sibling file keeps ticket 06's
+  edits there conflict-free and still keeps it out of the main file). It is `async` like wave 2's `sort`, and the
+  scope is a closure read once per file, so a folder changed during the run takes effect at once (spec "Scope is
+  checked twice"). Check order, first failure wins: still at its path (`lstat`) → in scope → fingerprint → listed row
+  → `done` / not restored → Keep copy (present, regular file in scope, not itself ticked → `keptCopyMissing`; bytes →
+  `keptCopyDiffers`). A Keep copy out of scope reads "the kept copy is gone" (the spec has no reason for it). A listed
+  row that disappeared or moved to another file reads "changed since the list was made".
+- 2026-11-29: **symbolic links** (review of PR 49): `FileOrganizer.trash` on a link moves the link. The run's scope
+  check `lstat`s the file (`CleanUpScope.isRegularFile`), so a link put in a listed file's place is refused as
+  `outsideFolders`, and a link in place of the Keep copy doesn't count as kept (`keptCopyMissing`). Test
+  `testASymbolicLinkInPlaceOfAListedFileIsNeverTrashed`.
+- 2026-11-29: **undo of a trash record** (owed by PR 53's review): `FileOrganizer.putBackFromTrash` is one
+  `renameNoReplace` from the stored Trash URL to `from`: no `createDirectory`, no copy fallback. `EEXIST` →
+  `originalPathOccupied`; a missing source → `fileNotAtDestination`; any other errno (`ENOENT` folder gone, `EXDEV`,
+  `EPERM`) → new `UndoError.cannotMoveBack(path, errno:)`, the file stays in the Trash and the record stays undoable.
+  Ticket 09 splits those into its messages and owns the ENOENT order. `ScreenshotProcessor.undo` branches on kind:
+  `.trash` calls `markPutBack` only (no `restored_by_undo`, no minimal row for a rowless copy).
+- 2026-11-29: **the "no Trash" error code is logged**, not guessed further: `FileOrganizerError.trashFailed` gained
+  `code` ("<domain> <code> / <underlying domain> <code>", never the message). The app logs each failed Trash call
+  with `os.Logger` (subsystem `dev.shotkeeper.Shotkeeper`, category `clean-up`, public reason and code, no path).
+  Real-Mac checks 3 and 4: `log show --last 10m --predicate 'subsystem == "dev.shotkeeper.Shotkeeper"'` after the
+  attempt, and record the code here; if it isn't Cocoa 3328 (`featureUnsupported`), change `trashFailure(for:)`.
+- 2026-11-29: **an undo record that can't be written** puts the file back with `putBackFromTrash`
+  (`undoNotRecorded`). If that fails too, the file is in the Trash without a record: its row is marked trashed (so
+  search doesn't offer it) and the report says `undoNotRecordedStillInTrash`, "Put it back from the Trash in Finder".
+  `trashedWithoutLocation` gets the same wording. Both count as not moved but leave the list.
+- 2026-11-29: **menu Undo is off during a run**, like wave 2's sort: `FileActions.isRunGoing` (sort or Move to Trash)
+  disables the menu row and makes `undoLast()` (also ⌘Z in the window) do nothing. A toast's Undo stays available,
+  as in wave 2.
+- 2026-11-29: **the confirmation** is a native `NSAlert` sheet (`CleanUpTrashAlert`). Cancel is the first button
+  (↩); a local key monitor maps Esc to Cancel and ⌘⌫ to Move to Trash, ignoring ⌘⌫ for 0.5 s after the sheet opens
+  and on key repeat, and never passing ⌘⌫ on to the window under the sheet. Move to Trash has no key equivalent of
+  its own. The stack icon draws the first three files' images at 64 pt. The CI snapshots host the real alert's laid-out
+  content view on a window-background backdrop (the alert's material doesn't render offscreen).
+- 2026-11-29: **iCloud Drive** for the 30-day line is `URLResourceValues.isUbiquitousItem` (Darwin; false on Linux).
+  Whether it is true for a Desktop synced to iCloud is real-Mac check 5.
+- 2026-11-29: **toasts**: the run's summary is a new `ToastContent.trashed(TrashToast)` (Undo All only, subline up to 2
+  lines); nothing moved is an error toast ("No screenshots were moved to the Trash: …"). "Moved back" after a trash
+  undo uses `RestoredToast.fromTrash`; "in search again" only when a row came back (`UndoBatchResult.backInSearch`).
+  The partial subline is generic ("2 couldn't be moved back: no longer in the Trash, or their place is taken.")
+  until ticket 09 gives each error its own words. Both show with rename toasts off.
+- 2026-11-29: **departures**:
+  1. The window's "Left in place: <reason>" rows stay tickable; ticket 08 locks changed rows.
+  2. After a run, a row that followed a kept rowless copy still shows that copy's old note until Check Again.
+  3. Not done here: the window-level test for ticked never-opened rows, which goes to whichever of 06 and 07 merges
+     second (06 isn't merged).
+- 2026-11-29: **real-Mac checks for ticket 07, not run** (no Mac here; they go to ticket 10's list):
+  - **4 (SMB share), a SHIP GATE.** Clean-up doesn't ship until it passes: `trashItem` must throw, the file must still
+    be at its path, and the logged code is recorded here.
+  - **1:** Put Back after one file and after 20, with the Finder Trash window closed and then open.
+  - **2:** the resulting URL is non-nil every time.
+  - **3:** external APFS, HFS+, exFAT and FAT32 disks (first trash with no `.Trashes`, Undo back), logging the code.
+  - **5:** iCloud Desktop, a downloaded and an evicted file; whether `isUbiquitousItem` is true there.
+  - **6:** two files with the same name: both kept.
+  - **7:** without Full Disk Access: trash, `lstat`, rename back.
+  - **Design §13:** Cancel is the default with ↩ and Esc; the ⌘⌫ guard (held key, double tap); the stack as the
+    alert icon; toasts with the window in front; ⌘Z in the window (the hidden ⌘Z button against the app menu's Undo).
+
 ## Verification
 - 2026-11-28 (ticket 01): `SCRATCH=.build/linux-cu-01 scripts/test-linux.sh` green, 857 tests; `scripts/lint.sh` ok.
   `macos-app` CI: see the PR.
 - 2026-11-29 (ticket 05 review fixes, merged with ticket 01): `SCRATCH=.build/linux-cu-05-fix scripts/test-linux.sh`
   green, 904 tests (1 skipped: the unreadable-folder test can't run as root in Docker); `scripts/lint.sh` ok.
   `macos-app` CI: see PR 54.
+- 2026-11-29 (ticket 07): `SCRATCH=.build/linux-cu-07 scripts/test-linux.sh` green, 947 tests (1 skipped, as
+  before); `scripts/lint.sh` ok (no new `trashItem` caller). `macos-app` CI: see PR 61.

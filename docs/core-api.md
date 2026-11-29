@@ -72,11 +72,15 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     overwrites), `move(_:to:)` (exact target or `.destinationExists`). Errors: `FileOrganizerError`.
     `trash(_:) -> URL` (clean-up ticket 02): the only code that puts a user file in the Trash (CODING_STANDARDS #1
     exception; only Clean Up calls it, from ticket 07). Returns the item's URL in the Trash (renamed on a clash
-    there). Never deletes: `.trashFailed(path:reason:)` with `TrashFailure` `.noTrashOnVolume` / `.permission` /
-    `.other("<domain> <code>")` leaves the file at its path; `.trashedWithoutLocation` when the call succeeded with
+    there). Never deletes: `.trashFailed(path:reason:code:)` with `TrashFailure` `.noTrashOnVolume` / `.permission` /
+    `.other("<domain> <code>")` and `code` ("<domain> <code> / <underlying domain> <code>", never the message; ticket
+    07 logs it) leaves the file at its path; `.trashedWithoutLocation` when the call succeeded with
     no URL (defensive); `.sourceMissing` before trying. Default primitive: `FileManager.trashItem` inside
     `#if canImport(Darwin)` (Linux: throws `.noTrashOnVolume`); tests inject `init(trashPrimitive:)`. Lint rule
     `trash` allows `trashItem`/`recycle` only in `FileOrganizer.swift`. Finder's Put Back is not promised.
+    `putBackFromTrash(_:to:)` (ticket 07): one `renameNoReplace` from the Trash URL to the original path, the undo of
+    a `.trash` record; no folder created, no copy; throws `.sourceMissing`, `.destinationExists` (`EEXIST`) or
+    `.io(operation: "rename", …, errno:)` (`ENOENT` folder gone, `EXDEV`, `EPERM`), the file staying in the Trash.
   - `FilenameStyle(casing:datePrefix:)` (`AppSettings.filenameStyle`): `stem(from:capturedAt:timeZone:)` = `FilenameSanitizer`
     then Sentence case (first letter only; default) / Title Case / kebab-case, plus the optional "2026-11-21 " date prefix.
     The pipeline and `ScreenshotProcessor.rename(_:to:)` (toast "Edit name") both use it.
@@ -91,8 +95,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `logError`; throws only before anything moved), `undoLast()`, `markGone(id:at:)` (a `gone` line: the file is gone
     for good, so the record leaves `records()` like an undone one and its undo throws `fileNotAtDestination`; no-op
     when already undone or gone, `notFound` for an unknown id; moves nothing). `UndoRecord.kind`: `.move` (renames
-    and moves; the decode default for lines without a kind) or `.trash`, both undone by the same no-replace move back
-    until clean-up ticket 07 gives `.trash` its own undo (`renameNoReplace` from the Trash URL).
+    and moves; the decode default for lines without a kind), undone by the no-replace `FileOrganizer.move`, or
+    `.trash`, undone by `FileOrganizer.putBackFromTrash` (ticket 07); its rename errors other than `EEXIST` throw
+    `UndoError.cannotMoveBack(path, errno:)` and the record stays undoable.
     `UndoRecord.batch`: shared by one run (a sort, a clean-up Move to Trash; optional in the JSONL, old lines have
     none). JSONL lines: `move` and `trash` records (`id`, `timestamp`, `from`, `to`, optional `batch`), `undo` and
     `gone` (`id`, `timestamp`); 0.3.0's lines read unchanged. Errors: `UndoError`
@@ -183,7 +188,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
   - `ContentFingerprint.compute(for:)`: size + mtime + first 64 KiB (not a security hash).
   - `ContentDigest.compute(for:) -> UInt64` (`Files/ContentDigest.swift`, clean-up ticket 05): FNV-1a 64 over every
     byte, read in 1 MiB chunks. Groups exact copies for Clean Up; never stored, not the safety check (ticket 07
-    compares bytes before a move).
+    compares bytes before a move). `ContentDigest.identical(_:_:) throws -> Bool` (ticket 07): streamed byte-for-byte
+    comparison, the guarantee before a duplicate is moved to the Trash.
 - **Text/** (wave 1, on-device text recognition; the text never leaves the Mac)
   - `TextRecognizer` (port): `recognizedBy` (what `text_recognized_by` records) and `recognize(_ url:) async throws ->
     [RecognizedLine]` (`text`, `confidence`, `boundingBox: NormalizedBox`, normalized with the origin at the bottom
@@ -280,7 +286,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       With the subfolder rule Off, Analyze Again leaves a file that is inside the organized folder in its folder
       (`reanalysisDestination`: renamed in place, never moved out of a subfolder).
     - `undo(ids:) -> UndoBatchResult` (Undo / Undo All; newest first, keeps going, one log read; every restored file
-      gets its index update, a log write problem is `logProblem`), `lastUndoable()`.
+      gets its index update, a log write problem is `logProblem`), `lastUndoable()`. The index update branches on
+      the record's kind: `.move` flags `restoredByUndo`; `.trash` calls `markPutBack` (no flag, no row added for a
+      rowless copy) and counts rows that came back in `UndoBatchResult.backInSearch`.
       `lastUndoAction() -> UndoAction?` and `undoLastAction()` (`ScreenshotProcessor+Sort.swift`): the menu's Undo, the
       newest record or, when it has a `batch`, every undoable record of that run (a sort, or a clean-up Move to Trash),
       undone newest first in one action. `UndoAction.isBatch`, `.kind` (the newest record's).
@@ -312,6 +320,20 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       path then alphabetical. `progress` gets `CleanUpProgress.listing(files:)` every 100 files and
       `.comparing(done:total:)` per digest; a cancelled task throws `CancellationError` between files. Index read
       errors are thrown.
+    - Move to Trash (`ScreenshotProcessor+MoveToTrash.swift`, clean-up ticket 07):
+      `moveToTrash(_ selection: TrashSelection, dryRun:scope:isInICloud:progress:) async -> TrashReport`.
+      `TrashSelection.items`: `Item(candidate:reason:)`, `TrashReason` `.duplicate(keep:)` / `.neverOpened`. Per file,
+      Stop checked between files: still at its path, in `scope()` (read per file; `lstat`, so a symbolic link is
+      refused), fingerprint as listed, listed row still there, `done`, not restored, for a duplicate the Keep copy
+      present, a regular file in scope, not in the selection and byte-identical; then `organizer.trash`,
+      `appendTrash` (one `batch`; on failure `putBackFromTrash`), `markTrashed`, or `updatePath` to the Keep copy when
+      it has no row. `dryRun` checks only and writes nothing. `TrashReport`: `moved` (`from`, `trashPath`, `size`,
+      `title`, `undoRecordID`, `inICloud`), `left` (`path`, `TrashLeftReason`, `errorCode`, `trashPath`), `stopped`,
+      `notTried`, `batch`, `undoRecordIDs`, `bytesMoved`, `iCloudCount`, `leftCounts`. `TrashLeftReason`: the skips
+      `changedSinceListed`, `missing`, `outsideFolders`, `keptCopyMissing`, `keptCopyDiffers`, `stillProcessing`,
+      `restoredByUndo` (`isSkip`), and `noTrashOnVolume`, `permission`, `undoNotRecorded`,
+      `undoNotRecordedStillInTrash`, `trashedWithoutLocation` (`isInTrash`), `other(String)`. `TrashProgress`
+      (`total`, `done`, `left`). `isInICloudDrive(_:)`: `isUbiquitousItem` on Darwin, false on Linux. Never analyzes.
 - **CleanUp/** (clean-up wave 4; the app renders `CleanUpReviewState`)
   - `CleanUpScope(settings:watchedFolder:detector:)` / `(watchedFolder:organizedFolder:detector:)`: where Clean Up
     looks. `location(of:hasRow:) -> Location?` (`.watched`, `.organized(subfolder:)`, nil = out of scope): a regular
@@ -325,23 +347,37 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `.indexEmpty`, `.indexError`, `.list`), `headerLine`, `headerDetail`, `banners`, `checkingTitle`,
     `duplicatesSummary`, `groups` (`GroupRow` with `CopyRow`s: name, folder, date, Keep and its tooltip, tick,
     `canTick`, `note`, selection, VoiceOver label), `visibleRowPaths`, `tickedCount`, `tickedBytes`, `footerText`,
-    `stackPaths`, `showingTickedLine`, `showsTickedToggle`, `canMoveToTrash` (false until ticket 07),
+    `stackPaths`, `showingTickedLine`, `showsTickedToggle`, `canMoveToTrash` (ticked, listed, no dry run or run),
     `canSelectAll/None(_:)`, `selectedSection`; actions `toggleTick(_:) -> TickOutcome`, `keep(_:) -> KeepOutcome`
     (swaps the two copies' states), `selectAll/None(_:)`, `toggleShowOnlyTicked()`, `dropLingering()`, `select(_:)`,
     `moveSelection(by:)`; `announcement(for:)` for VoiceOver, `checkFinishedAnnouncement`. `CleanUpSection`:
-    `.duplicates` (06 adds Never opened).
+    `.duplicates` (06 adds Never opened). Move to Trash (ticket 07): `trashSelection`, `trashRun` (`TrashRun`:
+    `.none`, `.checking(count:)`, `.moving(TrashProgress)`, `.finished(TrashReport)`, `.movedBack(count:)`),
+    `beginTrashCheck()`, `endTrashCheck()`, `confirmation(for:) -> TrashConfirmation?`, `nothingToMove(for:)`,
+    `startMoving(total:)`, `report(_: TrashProgress)`, `finishMoving(_:)` (moved rows and groups left with one copy
+    leave the list; left rows get `Note.leftInPlace(reason)`), `noteMovedBack(count:)` (survives the next check),
+    `isMoving`, `trashProgress`, `footerStatus`, `footerButton`, `finishedUndoRecordIDs`.
+  - `TrashText` (`CleanUp/TrashText.swift`): `reason(_:)` (one wording everywhere), `leftInPlaceNote`,
+    `confirmation(_:copies:neverOpened:oneName:oneKeptFolder:) -> TrashConfirmation` (`title`, `what`, `wayBack`,
+    Undo only, `surprises` incl. the iCloud Drive 30-day line, `stackPaths`, `message`), `nothingToMove(_:)`,
+    footer lines (`checking`, `moving`, `done`, `backWhereTheyWere`), `status(left:)`, `stopItem`,
+    `toast(_:) -> ToastContent?` (`.trashed(TrashToast)` or `.error` with `ErrorToast.Action.trash`).
   - `CleanUpText` (the window's words), `CleanUpFormat` (`size(_:)` in Finder's decimal units, `count(_:)` with
     grouping, `date(_:)`, `time(_:)` with an injected calendar and locale).
   - App: `CleanUpCheck` (`coordinator.fileActions.cleanUp`, `App/Shotkeeper/Coordinator/FileActions+CleanUp.swift`)
     runs `cleanUpPlan` off the main actor with `check()` / `stop()` and applies the user's actions; the scope comes
     from `AppCoordinator` (`FolderCapture.cleanUpWatchedFolder` and the settings). Views: `UI/CleanUpView.swift`,
     `CleanUpRows.swift`, `CleanUpStateViews.swift`; window id `clean-up` (`AppDelegate.showCleanUp()` →
-    `WindowPresenter.showCleanUp`, which stops the check whenever the window closes). Quick Look and Reveal in this
-    window never count as opened.
+    `WindowPresenter.showCleanUp`, which stops the check whenever the window closes; a Move to Trash run goes on).
+    Quick Look and Reveal in this window never count as opened. Ticket 07: `moveToTrash()` / `confirmAndMove()`
+    (dry run, `ask` → `CleanUpTrashAlert` sheet, run), `stopMoving()`, `undoAll()`, `movedBack(count:)`; failed
+    Trash calls' `errorCode` go to the unified log (subsystem `dev.shotkeeper.Shotkeeper`, category `clean-up`).
+    `FileActions.isRunGoing` turns the menu's Undo off during a sort or a Move to Trash.
 - **Feedback/** (UI wording and rules for the toast and the menu; the app only renders)
   - `ToastBatcher`: `beginRun(_:)` (Process existing), `record(_ event: ScreenshotEvent, at:) -> ToastContent?`. One summary
     for > 3 counted files within 10 s or for a run; counts renamed/moved and excluded files.
-  - `ToastContent`: `.renamed(RenamedToast)`, `.restored(RestoredToast)`, `.batch(BatchToast)`, `.error(ErrorToast)`, each
+  - `ToastContent`: `.renamed(RenamedToast)`, `.restored(RestoredToast)` (`fromTrash`, `backInSearch` for clean-up's
+    "Moved back"), `.batch(BatchToast)`, `.trashed(TrashToast)` (clean-up 07), `.error(ErrorToast)`, each
     with its label/title/subline/button text; `announcement` (VoiceOver: "Moved back", a finished sort's title).
     `RestoredToast(restored:failedCount:)` says "Moved back" for records of one sort batch (`fromSort`) or when no undone record changed a name.
     `ToastContent.showsWhenRenameToastsAreOff`: errors, a sort's toasts and Analyze Again's show even with rename toasts off.
