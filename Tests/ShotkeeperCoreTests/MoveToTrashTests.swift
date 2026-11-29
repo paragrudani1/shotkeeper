@@ -736,8 +736,8 @@ final class MoveToTrashTests: XCTestCase {
         let boardingRow = try XCTUnwrap(try row(at: boarding))
         XCTAssertTrue(try index.recordOpened(id: boardingRow.id, at: now))
         XCTAssertTrue(try index.recordTitle(path: keep.path, title: "Acme invoice", source: .user, note: nil))
-        let events = try XCTUnwrap(await collectOrFail(feed, "the open and the new title") { $0.count == 2 })
-        for event in events {
+        let collected = await collectOrFail(feed, "the open and the new title") { $0.count == 2 }
+        for event in try XCTUnwrap(collected) {
             state.noteIndexChange(CleanUpRowChange(event, row: try index.lookup(id: event.id)))
         }
         XCTAssertTrue(state.isLocked(boarding.path))
