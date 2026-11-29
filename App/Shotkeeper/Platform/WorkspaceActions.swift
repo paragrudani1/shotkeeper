@@ -13,6 +13,11 @@ enum WorkspaceActions {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    /// Several files in one Finder window (the "Can't move back" toast: files still in the Trash, clean-up ticket 09).
+    static func reveal(_ urls: [URL]) {
+        NSWorkspace.shared.activateFileViewerSelecting(urls)
+    }
+
     /// One pasteboard item with the image as PNG (the file's own bytes when it is a PNG) and its file URL, so image
     /// editors and chat apps paste the picture and Finder/Mail paste the file. False when the file cannot be read.
     @discardableResult

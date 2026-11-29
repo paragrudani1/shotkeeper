@@ -121,6 +121,9 @@ public enum UserFacingError {
         case .notFound, .alreadyUndone: return "that rename was already undone"
         case .fileNotAtDestination: return "the file was moved or renamed since"
         case .originalPathOccupied: return "another file now has the original name"
+        case .folderGone: return "its folder no longer exists, so it's still in the Trash"
+        case .cannotMoveBack(_, let errno) where errno == EPERM || errno == EACCES:
+            return "Shotkeeper can't reach the Trash; nothing changed"
         case .cannotMoveBack(_, let errno) where errno == EXDEV:
             return "it's on another disk than its folder, so it was left in the Trash"
         case .cannotMoveBack(_, let errno): return "it could not be moved back (error \(errno)), so it's still in the Trash"

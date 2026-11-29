@@ -549,6 +549,31 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
+    /// Reconcile's removal (clean-up ticket 09): deletes row `id` only while it is still `trashed` at `trashPath`, in
+    /// one statement, so a row that Undo, Finder's Put Back (`process`) or another reconcile put back after the caller
+    /// read it is never dropped. Index data only. Returns false when no row matched; publishes `.removed` otherwise.
+    @discardableResult
+    public func remove(id: Int64, ifTrashedAt trashPath: String) throws -> Bool {
+        try lock.withLock {
+            var changes: [IndexChange] = []
+            try db.query("DELETE FROM screenshots WHERE id = ? AND path = ? AND status = ? RETURNING path",
+                         [.int(id), .text(trashPath), .text(ProcessingStatus.trashed.rawValue)]) {
+                changes.append(IndexChange(.removed, id: id, path: $0.text(0) ?? trashPath))
+            }
+            publish(changes)
+            return !changes.isEmpty
+        }
+    }
+
+    /// `trashed` rows whose `trashed_from` is one of `paths`, newest first (the put-back rule in `process`, clean-up
+    /// ticket 09). Reads only.
+    public func trashedRows(trashedFrom paths: [String]) throws -> [IndexedScreenshot] {
+        guard !paths.isEmpty else { return [] }
+        let marks = Array(repeating: "?", count: paths.count).joined(separator: ", ")
+        return try select("WHERE status = ? AND trashed_from IN (\(marks)) ORDER BY id DESC",
+                          [.text(ProcessingStatus.trashed.rawValue)] + paths.map { .text($0) })
+    }
+
     /// Columns Analyze Again writes (`saveAnalyzedAgain`): the analysis, its bookkeeping and the fingerprint. Not the
     /// text columns (the text runner's and "Read Text in Existing Screenshots…"'s), not `title_source` or
     /// `restored_by_undo` (Edit name's, Use This Name's and Undo's), not `original_filename` or `captured_at`, not

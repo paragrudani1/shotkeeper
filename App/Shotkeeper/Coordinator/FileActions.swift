@@ -70,23 +70,30 @@ final class FileActions {
             let result = try processor.undoLastAction()
             host?.refreshHistory()
             guard !result.restored.isEmpty else {
+                // A clean-up batch says why per file (ticket 09, design §8 "Can't move back"), as an error toast.
+                if fromTrash {
+                    host?.showToast(.error(MoveBackText.errorToast(result.failures)))
+                    return
+                }
                 host?.lastMessage = "Cannot undo: \(RestoredToast.nothingUndone(fromTrash: fromTrash))."
                 return
             }
             host?.clearMessageAfterSuccess()
             host?.showToast(.restored(RestoredToast(restored: result.restored, failedCount: result.failed.count,
-                                                    backInSearch: result.backInSearch)))
+                                                    backInSearch: result.backInSearch, failures: result.failures)))
             noteMovedBack(result.restored)
         } catch {
             host?.lastMessage = StatusText.describe(error)
         }
     }
 
-    /// The toast's Undo / Undo All. Returns the toast to show next.
+    /// The toast's Undo / Undo All. Returns the toast to show next. Records of a clean-up run always go through
+    /// `undo(ids:)`, even one, so a failure comes back with its reason (`MoveBackText`, clean-up ticket 09).
     func undo(ids: [UUID]) -> ToastContent {
         guard let processor else { return .error(ErrorToast(.undo, Self.indexNotOpen)) }
         defer { host?.refreshHistory() }
-        if ids.count == 1 {
+        let fromTrash = processor.undoKinds(of: ids) == [.trash]
+        if ids.count == 1 && !fromTrash {
             do {
                 let record = try processor.undo(id: ids[0])
                 host?.clearMessageAfterSuccess()
@@ -96,15 +103,15 @@ final class FileActions {
                 return .error(ErrorToast(.undo, UserFacingError.problem(for: error)))
             }
         }
-        let fromTrash = processor.undoKinds(of: ids) == [.trash]
         let result = processor.undo(ids: ids)
         if result.restored.isEmpty {
-            return .error(ErrorToast(.undo, UserFacingProblem(message: RestoredToast.nothingUndone(fromTrash: fromTrash))))
+            if fromTrash { return .error(MoveBackText.errorToast(result.failures)) }
+            return .error(ErrorToast(.undo, UserFacingProblem(message: RestoredToast.nothingUndone(fromTrash: false))))
         }
         host?.clearMessageAfterSuccess()
         noteMovedBack(result.restored)
         return .restored(RestoredToast(restored: result.restored, failedCount: result.failed.count,
-                                       backInSearch: result.backInSearch))
+                                       backInSearch: result.backInSearch, failures: result.failures))
     }
 
     /// Files a clean-up run moved to the Trash are back: the open Clean Up window says so and checks again.

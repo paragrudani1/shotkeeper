@@ -48,6 +48,10 @@ enum ToastSnapshots {
             UISnapshot("toast-moved-back-partial") {
                 Fixtures.toast(.restored(Fixtures.movedBackFromTrash(10, failed: 2)))
             },
+            // Clean-up ticket 09 (design §8 "Can't move back"): the error toasts after an Undo that couldn't.
+            UISnapshot("toast-cant-move-back-emptied") { Fixtures.cantMoveBack(.noLongerInTrash) },
+            UISnapshot("toast-cant-move-back-name-taken") { Fixtures.cantMoveBack(.nameTaken) },
+            UISnapshot("toast-cant-move-back-folder-gone") { Fixtures.cantMoveBack(.folderGone) },
             UISnapshot("toast-batch-no-skipped") { Fixtures.toast(.batch(Fixtures.batch(excluded: 0))) },
             // Analyze Again finished while the search panel was hidden (wave 2 ticket 08, design §7).
             UISnapshot("toast-analyzed-again") { Fixtures.toast(Fixtures.analyzedAgain(.updated(
@@ -126,6 +130,13 @@ extension Fixtures {
                                  notTried: (0..<(stoppedLeft ?? 0)).map { "/Users/parag/Desktop/left \($0).png" },
                                  batch: UUID())
         return toast(TrashText.toast(report) ?? .error(ErrorToast(.trash, UserFacingProblem(message: "no toast"))))
+    }
+
+    /// A one-file Undo of a clean-up run that couldn't put the file back, as the app shows it (`MoveBackText`).
+    static func cantMoveBack(_ reason: MoveBackFailure) -> some View {
+        let record = UndoRecord(kind: .trash, timestamp: now, from: "/Users/parag/Desktop/Receipts/Invoice from Acme.png",
+                                to: "/Users/parag/.Trash/Invoice from Acme.png", batch: UUID())
+        return toast(.error(MoveBackText.errorToast([UndoFailure(record: record, reason: reason)])))
     }
 
     /// "Moved back" after Undo All of a clean-up run.

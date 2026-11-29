@@ -203,7 +203,16 @@ final class ToastController {
                      fixSettings: { [weak self] in
                          self?.dismiss()
                          self?.handlers.fixSettings()
-                     })
+                     },
+                     reveal: { [weak self] in self?.revealInFinder() })
+    }
+
+    /// "Reveal in Finder" on a "Can't move back" toast (clean-up ticket 09): Finder selects the files in the Trash.
+    /// Not an open of a screenshot (nothing is recorded).
+    func revealInFinder() {
+        guard case .error(let toast)? = model.content, !toast.revealPaths.isEmpty else { return }
+        dismiss()
+        WorkspaceActions.reveal(toast.revealPaths.map { URL(fileURLWithPath: $0) })
     }
 
     func undo() {

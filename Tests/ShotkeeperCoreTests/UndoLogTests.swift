@@ -262,7 +262,7 @@ final class UndoLogTests: XCTestCase {
         try FileManager.default.removeItem(at: folder)
 
         XCTAssertThrowsError(try log.undo(id: record.id)) {
-            XCTAssertEqual($0 as? UndoError, .cannotMoveBack(from.path, errno: ENOENT))
+            XCTAssertEqual($0 as? UndoError, .folderGone(from.path))
         }
         XCTAssertEqual(try log.undo(ids: [record.id]).failed, [record.id])
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))

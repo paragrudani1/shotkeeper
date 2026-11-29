@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// What an `UndoRecord` did to its file, which decides how it is undone: a `.move` by the no-replace
 /// `FileOrganizer.move` from `to` back to `from`; a `.trash` by `FileOrganizer.putBackFromTrash`, one
@@ -56,9 +61,12 @@ public enum UndoError: Error, Equatable, Sendable {
     case fileNotAtDestination(String)
     /// Something now exists at the original path; we will not replace it.
     case originalPathOccupied(String)
-    /// Only for a `.trash` record: the rename back from the Trash failed with `errno` (`EXDEV`: another volume;
-    /// `ENOENT`: the original folder is gone; `EPERM`: the Trash can't be reached). The file is still in the Trash and
-    /// the record stays undoable. Ticket 09 gives each errno its own message.
+    /// Only for a `.trash` record: the folder the file came from (the path's parent) no longer exists. Undo never
+    /// recreates it (research §3); the file is still in the Trash and the record stays undoable (clean-up ticket 09).
+    case folderGone(String)
+    /// Only for a `.trash` record: the file couldn't be checked in or renamed back from the Trash, with `errno`
+    /// (`EPERM`/`EACCES`: the Trash can't be reached, never taken as emptied; `EXDEV`: another volume). The file is
+    /// still in the Trash and the record stays undoable.
     case cannotMoveBack(String, errno: Int32)
 }
 
@@ -144,9 +152,19 @@ public final class UndoLog: @unchecked Sendable {
     public struct BatchUndo {
         public var restored: [UndoRecord]
         public var failed: [UUID]
+        /// Why each id in `failed` failed, in the same order, with its record when the log has one (a gone record
+        /// included: its error is `fileNotAtDestination`, as `undo(id:)` throws). Clean-up ticket 09: Undo All
+        /// reports per file.
+        public var failures: [Failure]
         /// The first error writing or flushing undo lines; the files in `restored` are back either way. Such a record
         /// may still look undoable after a crash, and undoing it then fails without touching anything.
         public var logError: (any Error)?
+
+        public struct Failure {
+            public var id: UUID
+            public var record: UndoRecord?
+            public var error: any Error
+        }
     }
 
     /// Undoes `ids` in the given order with the same no-replace revert as `undo(id:)`, reading the log once (Undo
@@ -162,16 +180,23 @@ public final class UndoLog: @unchecked Sendable {
             let state = try state()
             let active = Dictionary(state.active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var done = state.undone
-            var result = BatchUndo(restored: [], failed: [], logError: nil)
+            var result = BatchUndo(restored: [], failed: [], failures: [], logError: nil)
+            func fail(_ id: UUID, _ record: UndoRecord?, _ error: any Error) {
+                result.failed.append(id)
+                result.failures.append(.init(id: id, record: record, error: error))
+            }
             for id in ids {
                 guard !done.contains(id), let record = active[id] else {  // undone, gone or unknown
-                    result.failed.append(id)
+                    if done.contains(id) { fail(id, nil, UndoError.alreadyUndone(id)) }
+                    else if let gone = state.moves.first(where: { $0.id == id }), state.gone.contains(id) {
+                        fail(id, gone, UndoError.fileNotAtDestination(gone.to))
+                    } else { fail(id, nil, UndoError.notFound(id)) }
                     continue
                 }
                 do {
                     try moveBack(record, moves: state.moves)
                 } catch {
-                    result.failed.append(id)
+                    fail(id, record, error)
                     continue
                 }
                 done.insert(id)
@@ -235,19 +260,25 @@ public final class UndoLog: @unchecked Sendable {
            moves[(position + 1)...].contains(where: { $0.to == record.to }) {
             throw UndoError.fileNotAtDestination(record.to)
         }
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: record.to) else { throw UndoError.fileNotAtDestination(record.to) }
-        guard !fm.fileExists(atPath: record.from) else { throw UndoError.originalPathOccupied(record.from) }
         let to = URL(fileURLWithPath: record.to), from = URL(fileURLWithPath: record.from)
         do {
             switch record.kind {
-            case .move: try organizer.move(to, to: from)
-            case .trash: try organizer.putBackFromTrash(to, to: from)
+            case .move:
+                let fm = FileManager.default
+                guard fm.fileExists(atPath: record.to) else { throw UndoError.fileNotAtDestination(record.to) }
+                guard !fm.fileExists(atPath: record.from) else { throw UndoError.originalPathOccupied(record.from) }
+                try organizer.move(to, to: from)
+            case .trash:
+                // No `fileExists` checks first: it answers false for `EPERM` too, and only `ENOENT` may mean "gone".
+                // `putBackFromTrash` checks in the research's order (source, folder, name taken, the rest).
+                try organizer.putBackFromTrash(to, to: from)
             }
         } catch FileOrganizerError.destinationExists {
             throw UndoError.originalPathOccupied(record.from)  // appeared between the check and the rename
         } catch FileOrganizerError.sourceMissing {
             throw UndoError.fileNotAtDestination(record.to)
+        } catch FileOrganizerError.io(_, _, let errno) where record.kind == .trash && (errno == ENOENT || errno == ENOTDIR) {
+            throw UndoError.folderGone(record.from)
         } catch FileOrganizerError.io(_, _, let errno) where record.kind == .trash {
             throw UndoError.cannotMoveBack(record.from, errno: errno)
         }

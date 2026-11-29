@@ -285,7 +285,18 @@ final class AppCoordinator {
             await existingText.resume()
             await textRunner?.start()
         }
+        reconcileTrash()
         startWatchingIfReady()
+    }
+
+    /// At launch (clean-up ticket 09): settles rows of files Clean Up moved to the Trash that left it some other way
+    /// (emptied, Finder's Put Back), off the main actor; then the menu's Undo target follows its `gone` lines.
+    private func reconcileTrash() {
+        guard let processor else { return }
+        Task { [weak self] in
+            await Task.detached { processor.reconcileTrash() }.value
+            self?.refreshHistory()
+        }
     }
 
     /// Starts the watcher (and re-queues interrupted work) once services run and the backend is usable.
