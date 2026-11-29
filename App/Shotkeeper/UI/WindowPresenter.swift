@@ -13,15 +13,19 @@ final class WindowPresenter {
     ///   - frameAutosaveName: remembers the window's frame between openings and launches.
     ///   - onClose: called every time the window closes, however it is closed: `close(id:)`, the close button,
     ///     File > Close (⌘W from the main menu). Set when the window is built; a later `show` keeps the first one.
+    ///   - commandKeys: sees the window's ⌘ keys before SwiftUI and the main menu (`CommandKeyWindow`); true consumes
+    ///     the key. Set when the window is built.
     func show<Content: View>(id: String, title: String, size: NSSize, resizable: Bool = true, minSize: NSSize? = nil,
                              frameAutosaveName: String? = nil, onClose: (@MainActor () -> Void)? = nil,
+                             commandKeys: (@MainActor (NSEvent) -> Bool)? = nil,
                              @ViewBuilder content: () -> Content) {
         if let window = windows[id] {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
             return
         }
-        let window = NSWindow(contentViewController: NSHostingController(rootView: content()))
+        let window = CommandKeyWindow(contentViewController: NSHostingController(rootView: content()))
+        window.commandKeyHandler = commandKeys
         window.title = title
         window.styleMask = resizable ? [.titled, .closable, .miniaturizable, .resizable] : [.titled, .closable, .miniaturizable]
         window.isReleasedWhenClosed = false
@@ -60,6 +64,23 @@ final class WindowPresenter {
         windows[id]?.close()
         windows[id] = nil
         if let observer = closeObservers.removeValue(forKey: id) { NotificationCenter.default.removeObserver(observer) }
+    }
+}
+
+/// A window whose ⌘ keys go to `commandKeyHandler` first. AppKit offers a ⌘ key to the key window's
+/// `performKeyEquivalent` before the main menu (Cocoa Event Handling Guide, "Handling Key Equivalents"), so the window's
+/// keys win over the menu's Select All and Close, and the match is exact: SwiftUI `keyboardShortcut` buttons on one
+/// letter with and without ⇧ can run the wrong one (`CleanUpKeyMap`, docs/wiki/clean-up.md "Key routing").
+final class CommandKeyWindow: NSWindow {
+    var commandKeyHandler: (@MainActor (NSEvent) -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // The IME guard (appkit-gotchas): keys belong to an input method while it composes.
+        let composing = (firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false
+        // With a sheet attached (Move to Trash's question), the keys are the sheet's: ⌘A or ⌘⌫ must not change the
+        // window under it.
+        if event.type == .keyDown, !composing, attachedSheet == nil, commandKeyHandler?(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
     }
 }
 

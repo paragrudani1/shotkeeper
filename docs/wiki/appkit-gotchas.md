@@ -30,3 +30,7 @@ fixed in `paragrudani1/shotkeeper@544e24a`.
   `.cancelAction` (Esc) so it works without Tab, and check both settings of "Keyboard navigation" on a Mac.
 - 2026-11-21 (PR 3 review fixes): a SwiftUI `Group` passes its modifiers to each child. `onChange` on a `Group`
   whose `if` is false has no child and never fires: put it on a real container (`VStack`).
+- 2026-11-29 (clean-up key routing, PR 60): never give two SwiftUI `keyboardShortcut`s the same key with different
+  modifiers (⌘A and ⇧⌘A) in one window. SwiftUI ran the ⇧⌘ button for a plain ⌘ key in about a third of new windows
+  (CI run 46208483919). Match such keys in the window's `performKeyEquivalent` with exact modifiers, as the search
+  panel (`SearchKeyMap`) and Clean Up (`CleanUpKeyMap`) do.

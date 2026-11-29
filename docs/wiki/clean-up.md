@@ -296,7 +296,41 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   - **6:** two files with the same name: both kept.
   - **7:** without Full Disk Access: trash, `lstat`, rename back.
   - **Design §13:** Cancel is the default with ↩ and Esc; the ⌘⌫ guard (held key, double tap); the stack as the
-    alert icon; toasts with the window in front; ⌘Z in the window (the hidden ⌘Z button against the app menu's Undo).
+    alert icon; toasts with the window in front; ⌘Z in the window against the app menu's Undo (`CleanUpKeyMap` since the
+    merge of PR 60, see "Key routing").
+## Key routing (2026-11-29)
+- 2026-11-29: **the cause of the ⌘A failure on `t3/cleanup`** (`testCommandAIsTheWindowsSelectAllNotTheMenus`, CI runs
+  46204139499 at `b84c300` and 46205183299 at `a087551`): not wave 3, and not the main menu. SwiftUI `keyboardShortcut`
+  buttons on the same letter, one with ⌘ and one with ⇧⌘, run the ⇧⌘ one for a plain ⌘ key in about a third of new
+  windows, and keep that choice for the window. Ticket 05's hidden ⇧⌘A button (Select None) then took ⌘A: in 5 of 15
+  Clean Up windows ⌘A unticked every copy; a bare two-button SwiftUI window did it in 7 of 20 (CI run 46208483919).
+  PR 54's single run passed by chance. Users would hit it: the test's ⌘A has the characters and flags of a real
+  one. Check Again's ⇧⌘R and the hidden ⌘R (Reveal) shared "r" the same way.
+- 2026-11-29: **ruled out with probes** (PR 60's `[DEBUG-cmda]` runs, removed before merge): the CI test host never
+  becomes the active app, even after 5 s of `activate(ignoringOtherApps:)`, so CI always takes the window's
+  `performKeyEquivalent` route; no main menu item sent an action; the window answered ⌘A (`true`); no beep, and a second
+  ⌘A to the same window did the same. The test host's SwiftUI menu has Edit > Select All (⌘A) and no ⌘W item.
+- 2026-11-29: **the fix:** every ⌘ key of the window goes through core `CleanUpKeyMap` (exact modifiers, ⌘ or ⇧⌘;
+  typed ASCII character, else the physical key), matched in `CommandKeyWindow.performKeyEquivalent`
+  (`WindowPresenter.show(commandKeys:)`), which AppKit runs before the main menu. `CleanUpCheck.perform(_:close:)` runs
+  the action. The zero-size `CleanUpKeyCommands` buttons and Check Again's `keyboardShortcut` are gone; the context
+  menu still shows ⌘K, ⌘Y, ⌘R. `WindowPresenter.presentCleanUp` shows the window without a check, so the app test uses
+  the app's own window. Tests: `CleanUpKeyMapTests` (Linux) and
+  `testTheShiftAlwaysPicksBetweenTheTwoKeysOnALetterInNewWindows` (⌘A, ⇧⌘A, ⌘R, ⇧⌘R in 8 new windows; with the old
+  buttons all eight passing had a chance of about 4%).
+- 2026-11-29: **real-Mac check, replacing ticket 05's "zero-size key-command buttons" item:** with the app active and
+  the window key, ⌘A ticks and ⇧⌘A unticks the section (over several openings of the window), ⌘R reveals and ⇧⌘R
+  checks again, ⌘W closes only Clean Up, and ⌘A doesn't reach Edit > Select All. CI can't run this route (above).
+- 2026-11-29 (PR 60 merged into ticket 07): **ticket 07's ⌘ keys go through `CleanUpKeyMap` too.** ⌘⌫ (Move to
+  Trash…) and ⌘. (Stop, which also ends a Move to Trash run) were already in PR 60's map; 07's hidden ⌘Z button
+  (Undo, the menu's) is now `CleanUpKey.undo` on "z", and ⇧⌘Z stays the menu's Redo. No hidden key buttons remain.
+  The footer's Stop keeps SwiftUI's `.cancelAction` (Esc): an unmodified key with no letter, so it can't clash with a
+  ⌘ key. `presentCleanUp` now also sets the Move to Trash sheet (`ask`) and `windowOpened()`, so the app test gets
+  the app's own sheet. `CommandKeyWindow` passes no ⌘ key to the window's handler while a sheet is attached: under
+  the confirmation, ⌘⌫ or ⇧⌘A can't reach the list. The sheet's own ⌘⌫ guard (0.5 s, key repeat, only the alert's
+  window) is unchanged. `testTheShiftAlwaysPicksBetweenTheTwoKeysOnALetterInNewWindows` now also sends, in each of
+  the 8 windows, ⌘Z, ⌘. on a running check, and ⌘⌫ on a real check's list: the confirmation sheet opens with Cancel
+  as the default, keys under it do nothing, and Cancel moves nothing (no confirm: the real Trash).
 
 ## Verification
 - 2026-11-28 (ticket 01): `SCRATCH=.build/linux-cu-01 scripts/test-linux.sh` green, 857 tests; `scripts/lint.sh` ok.
@@ -318,3 +352,7 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
 - 2026-11-29 (ticket 04): `SCRATCH=.build/linux-cu-04 scripts/test-linux.sh` green, 875 tests; `scripts/lint.sh` ok.
 - 2026-11-29 (ticket 07): `SCRATCH=.build/linux-cu-07 scripts/test-linux.sh` green, 947 tests (1 skipped, as
   before); `scripts/lint.sh` ok (no new `trashItem` caller). `macos-app` CI: see PR 61.
+- 2026-11-29 (key routing fix, PR 60, ticket 06 merged in): `SCRATCH=.build/linux-cu-fix-cmd-a scripts/test-linux.sh`
+  green, 987 tests (2 skipped); `scripts/lint.sh` ok. `macos-app` CI: see PR 60.
+- 2026-11-29 (PR 60 merged into ticket 07): `SCRATCH=.build/linux-cu-07-km scripts/test-linux.sh` green, 1038 tests
+  (2 skipped); `scripts/lint.sh` ok. `macos-app` CI: see PR 61.
