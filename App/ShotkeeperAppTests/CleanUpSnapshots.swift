@@ -22,6 +22,7 @@ enum CleanUpSnapshots {
             UISnapshot("cleanup-list-many") { Fixtures.cleanUp(Fixtures.cleanUpManyPlan) },
             UISnapshot("cleanup-checking") { Fixtures.cleanUp(checking: .listing(files: 1_240)) },
             UISnapshot("cleanup-comparing") { Fixtures.cleanUp(checking: .comparing(done: 31, total: 86)) },
+            UISnapshot("cleanup-checking-opens") { Fixtures.cleanUp(checking: .checkingOpens(done: 31, total: 412)) },
             UISnapshot("cleanup-check-stopped") { Fixtures.cleanUp(stopped: true) },
             UISnapshot("cleanup-no-folders") {
                 Fixtures.cleanUp(Fixtures.cleanUpPlan(watched: .notSet, organized: .notSet), names: (nil, nil))

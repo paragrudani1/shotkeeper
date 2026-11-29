@@ -221,7 +221,7 @@ final class NeverOpenedPlanTests: XCTestCase {
     func testTheNoteDateComesFromTheSettings() throws {
         try indexed("Old.png", captured: monthsAgo(6))
         let since = Date(timeIntervalSince1970: 1_795_000_000)
-        let plan = try processor(opensRecordedSince: since).cleanUpPlan(scope: scope, calendar: calendar)
+        let plan = try processor(opensRecordedSince: since).cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates(), calendar: calendar)
         XCTAssertEqual(plan.opensRecordedSince, since)
         XCTAssertEqual(plan.age, .threeMonths, "the default age")
         XCTAssertNil(try makePlan().opensRecordedSince)
@@ -237,6 +237,49 @@ final class NeverOpenedPlanTests: XCTestCase {
 
         XCTAssertEqual(plan.neverOpened, [])
         XCTAssertEqual(plan.skipped.unreadable, 1)
+    }
+
+    func testACandidateWhoseSizeChangedAfterTheWalkIsNotListed() throws {
+        let growing = try indexed("Growing.png", captured: monthsAgo(6))
+        let kept = try indexed("Kept.png", captured: monthsAgo(7))
+        // macOS's date is read after the walk and before the fingerprint: the file grows in between.
+        struct GrowingFile: LastUsedDates {
+            let url: URL
+            func lastUsed(_ url: URL) -> LastUsedRecord {
+                if url.path == self.url.path { try? Data("Growing.png, but longer".utf8).write(to: url) }
+                return .noRecord
+            }
+        }
+
+        let plan = try processor().cleanUpPlan(scope: scope, age: .threeMonths, lastUsed: GrowingFile(url: growing),
+                                               calendar: calendar)
+
+        XCTAssertEqual(paths(plan.neverOpenedPool), [kept.path])
+        XCTAssertEqual(plan.skipped.unreadable, 0, "a changed file is not an unreadable one")
+    }
+
+    // MARK: Progress
+
+    func testProgressCountsTheCandidatesAfterTheCheapChecks() throws {
+        try indexed("Old.png", captured: monthsAgo(6))
+        try indexed("Opened by macOS.png", captured: monthsAgo(5))
+        try indexed("Older.png", captured: monthsAgo(8))
+        try indexed("Young.png", captured: monthsAgo(0, plus: -86_400))
+        try indexed("Opened.png", captured: monthsAgo(6)) { $0.lastOpenedAt = self.monthsAgo(1) }
+        try file("No row.png", "no row")
+        let openedByMacOS = organized.appendingPathComponent("Opened by macOS.png").path
+        var reports: [CleanUpProgress] = []
+
+        let plan = try processor().cleanUpPlan(scope: scope, age: .threeMonths,
+                                               lastUsed: FakeLastUsedDates(dates: [openedByMacOS: monthsAgo(1)]),
+                                               calendar: calendar, progress: { reports.append($0) })
+
+        XCTAssertEqual(plan.neverOpened.count, 2)
+        // Only the three old, unopened rows are checked; one with a macOS date is still counted as checked.
+        XCTAssertEqual(reports.filter { if case .checkingOpens = $0 { true } else { false } },
+                       [.checkingOpens(done: 1, total: 3), .checkingOpens(done: 2, total: 3),
+                        .checkingOpens(done: 3, total: 3)])
+        XCTAssertEqual(reports.last, .checkingOpens(done: 3, total: 3), "the last phase of the check")
     }
 
     // MARK: Read-only

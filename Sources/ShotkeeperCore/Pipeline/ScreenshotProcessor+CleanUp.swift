@@ -162,12 +162,16 @@ public struct CleanUpPlan: Hashable, Sendable {
     }
 }
 
-/// How far a check is (design §6 "Checking"): first the walk, then the byte digests of same-size files.
+/// How far a check is (design §6 "Checking"): first the walk, then the byte digests of same-size files, then
+/// macOS's date and the fingerprint of each never-opened candidate.
 public enum CleanUpProgress: Hashable, Sendable {
     /// "Looking through Desktop and Screenshots…", "1,240 files so far".
     case listing(files: Int)
     /// "Comparing 86 possible copies…", "31 of 86".
     case comparing(done: Int, total: Int)
+    /// "Checking 412 screenshots for opens…", "31 of 412": the Never opened pass (ticket 06; the design has a
+    /// second phase only, so this third one copies its wording).
+    case checkingOpens(done: Int, total: Int)
 }
 
 extension ScreenshotProcessor {
@@ -188,8 +192,8 @@ extension ScreenshotProcessor {
     ///    alphabetical.
     /// 5. Never opened: every walked file with a `done` row, not restored by Undo, with no `last_opened_at`, taken
     ///    (`captured_at`, else the file's creation date, then its modification date) before the shortest age's
-    ///    cutoff, not in a listed group, and for which `lastUsed` has no macOS record. Each is fingerprinted. That
-    ///    pool, oldest first, is `neverOpenedPool`; `neverOpened` is the part older than `age`. Files without a row
+    ///    cutoff, not in a listed group, and for which `lastUsed` has no macOS record. Each is fingerprinted; one
+    ///    whose fingerprinted size differs from the walk's changed after the walk and is left out. That pool, oldest first, is `neverOpenedPool`; `neverOpened` is the part older than `age`. Files without a row
     ///    are never in it.
     ///
     /// Runs on the caller's task (the app calls it off the main actor) and checks for cancellation between files:
@@ -199,9 +203,10 @@ extension ScreenshotProcessor {
     ///   - lastUsed: macOS's last-used dates (`MetadataLastUsedDates` in the app), asked only for pool candidates.
     ///   - calendar: for the age's calendar months.
     ///   - digest: the whole-content digest (`ContentDigest.compute`); tests inject one to force a collision.
-    ///   - progress: called on the caller's task while walking (every 100 files) and after each digest.
+    ///   - progress: called on the caller's task while walking (every 100 files), after each digest and after each
+    ///     never-opened candidate.
     public func cleanUpPlan(scope: CleanUpScope, age: CleanUpAge = .default,
-                            lastUsed: any LastUsedDates = NoLastUsedDates(), calendar: Calendar = .current,
+                            lastUsed: any LastUsedDates, calendar: Calendar = .current,
                             digest: (URL) throws -> UInt64 = ContentDigest.compute(for:),
                             progress: (CleanUpProgress) -> Void = { _ in }) throws -> CleanUpPlan {
         try cleanUpPlan(scope: scope, age: age, lastUsed: lastUsed, calendar: calendar, digest: digest,
@@ -210,7 +215,7 @@ extension ScreenshotProcessor {
 
     /// - Parameter isHiddenFolder: Finder's hidden flag (`CleanUpWalk.isHiddenFolder`, Darwin only); tests inject one
     ///   so the rule runs on Linux.
-    func cleanUpPlan(scope: CleanUpScope, age: CleanUpAge = .default, lastUsed: any LastUsedDates = NoLastUsedDates(),
+    func cleanUpPlan(scope: CleanUpScope, age: CleanUpAge = .default, lastUsed: any LastUsedDates,
                      calendar: Calendar = .current, digest: (URL) throws -> UInt64,
                      progress: (CleanUpProgress) -> Void, isHiddenFolder: (URL) -> Bool) throws -> CleanUpPlan {
         let checkedAt = now()
@@ -270,7 +275,7 @@ extension ScreenshotProcessor {
         let (pool, unreadable) = try Self.neverOpenedPool(walk.files, rows: rows, excluding: listedPaths,
                                                           cutoff: CleanUpAge.shortest.cutoff(before: checkedAt,
                                                                                              calendar: calendar),
-                                                          lastUsed: lastUsed)
+                                                          lastUsed: lastUsed, progress: progress)
         plan.skipped.unreadable += unreadable
         return CleanUpPlan(watched: plan.watched, organized: plan.organized, duplicateGroups: plan.duplicateGroups,
                            skipped: plan.skipped, filesChecked: plan.filesChecked,
@@ -280,22 +285,34 @@ extension ScreenshotProcessor {
     }
 
     /// Step 5 of `cleanUpPlan`: the never-opened screenshots taken before `cutoff`, oldest first, and how many could
-    /// not be fingerprinted. The cheap checks (row, open, age) come before macOS's date and the fingerprint.
+    /// not be fingerprinted. The cheap checks (row, open, age) come before macOS's date and the fingerprint; the files
+    /// that pass them are the `total` of `.checkingOpens`, reported after each.
     private static func neverOpenedPool(_ files: [CleanUpWalk.File], rows: CleanUpRows, excluding listed: Set<String>,
-                                        cutoff: Date, lastUsed: any LastUsedDates) throws
+                                        cutoff: Date, lastUsed: any LastUsedDates,
+                                        progress: (CleanUpProgress) -> Void) throws
         -> (pool: [CleanUpCandidate], unreadable: Int) {
+        let candidates = files.filter { file in
+            guard !listed.contains(file.path), let row = rows.row(file.rowPath) else { return false }
+            return row.status == .done && !row.restoredByUndo && row.lastOpenedAt == nil
+                && (row.capturedAt ?? file.created) < cutoff
+        }
         var pool: [CleanUpCandidate] = []
         var unreadable = 0
-        for file in files where !listed.contains(file.path) {
-            guard let row = rows.row(file.rowPath), row.status == .done, !row.restoredByUndo, row.lastOpenedAt == nil,
-                  (row.capturedAt ?? file.created) < cutoff else { continue }
+        for (offset, file) in candidates.enumerated() {
             try Task.checkCancellation()
-            guard lastUsed.lastUsed(file.url) == .noRecord else { continue }
-            do {
-                pool.append(rows.candidate(for: file, fingerprint: try ContentFingerprint.compute(for: file.url)))
-            } catch {
-                unreadable += 1
+            if lastUsed.lastUsed(file.url) == .noRecord {
+                do {
+                    // As in the duplicates pass: a size that differs from the walk's means the file changed after
+                    // the walk, so it is left out (Check Again lists it).
+                    let fingerprint = try ContentFingerprint.computeWithSize(for: file.url)
+                    if fingerprint.size == file.size {
+                        pool.append(rows.candidate(for: file, fingerprint: fingerprint.value))
+                    }
+                } catch {
+                    unreadable += 1
+                }
             }
+            progress(.checkingOpens(done: offset + 1, total: candidates.count))
         }
         pool.sort { ($0.capturedAt, $0.path) < ($1.capturedAt, $1.path) }
         return (pool, unreadable)

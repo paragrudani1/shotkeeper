@@ -304,7 +304,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       also after a restart and after the file changed.
     - Clean Up (`ScreenshotProcessor+CleanUp.swift`, clean-up tickets 05 and 06):
       `cleanUpPlan(scope:age:lastUsed:calendar:digest:progress:) throws -> CleanUpPlan` (`age` defaults to
-      `CleanUpAge.default`, `lastUsed` to `NoLastUsedDates()`, `calendar` to `.current`). Read-only (no
+      `CleanUpAge.default`, `calendar` to `.current`; `lastUsed` is required: the app passes `MetadataLastUsedDates`, Linux
+      and tests `NoLastUsedDates()`). Read-only (no
       file, row, undo line or setting written; no analyzer). Walks the `CleanUpScope` (no folder with a "." name or,
       on macOS, Finder's hidden flag; hard links to one file kept once), groups by size, fingerprints then digests
       only sizes seen twice with a `done` copy (`digest` defaults to `ContentDigest.compute`; tests inject one; a
@@ -317,7 +318,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       (`CleanUpScope.Location`), `rowState` (`.rowless`, `.indexed`, `.restoredByUndo`, `.stillBeingNamed`), `title`,
       `canBeTicked`, `isDone`. Default Keep: restored by Undo, `done` row, inside the organized folder, oldest, shortest
       path then alphabetical. `progress` gets `CleanUpProgress.listing(files:)` every 100 files and
-      `.comparing(done:total:)` per digest; a cancelled task throws `CancellationError` between files. Index read
+      `.comparing(done:total:)` per digest, then `.checkingOpens(done:total:)` per never-opened candidate (those past
+      the row, open and age checks; one whose size changed since the walk is left out); a cancelled task throws `CancellationError` between files. Index read
       errors are thrown.
     - Never opened (ticket 06): walked files with a `done` row, not `restoredByUndo`, no `lastOpenedAt`, taken
       (`captured_at`, else file creation, then modification date) before `CleanUpAge.shortest`'s cutoff from `now()`,

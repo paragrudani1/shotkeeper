@@ -177,6 +177,15 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   inline picker inside the pinned header, and how long `NSMetadataItem(url:)` takes over a few thousand candidates.
 - 2026-11-29 (verification): `SCRATCH=.build/linux-cu-06 scripts/test-linux.sh` green, 979 tests (2 skipped: the
   unreadable-file tests can't run as root in Docker); `scripts/lint.sh` ok. `macos-app` CI: see the PR.
+- 2026-11-29 (PR 62 review fixes): **the Never opened pass reports progress** as a third phase,
+  `CleanUpProgress.checkingOpens(done:total:)`: "Checking 412 screenshots for opens…", a bar, "31 of 412" (design §6
+  has two phases; this copies the second's wording; snapshot `cleanup-checking-opens`). `total` is the candidates
+  past the row, open and age checks, reported after each (macOS date, then fingerprint). The pass now uses
+  `ContentFingerprint.computeWithSize` like the duplicates pass: a candidate whose size changed since the walk is left
+  out, not counted unreadable. `cleanUpPlan`'s `lastUsed:` has no default any more (a forgotten one listed every old
+  screenshot as never opened); duplicates tests pass `NoLastUsedDates()`. `CleanUpAge.cutoff` force-unwraps the
+  calendar result (no reachable fallback). `SCRATCH=.build/linux-cu-06-fix scripts/test-linux.sh` green, 981 tests
+  (2 skipped, as above); `scripts/lint.sh` ok. `macos-app` CI: see the PR.
 
 ## Verification
 - 2026-11-28 (ticket 01): `SCRATCH=.build/linux-cu-01 scripts/test-linux.sh` green, 857 tests; `scripts/lint.sh` ok.

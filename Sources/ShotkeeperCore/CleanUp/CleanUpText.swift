@@ -145,6 +145,10 @@ public enum CleanUpText {
         "\(CleanUpFormat.count(done)) of \(CleanUpFormat.count(total))"
     }
 
+    public static func checkingOpens(total: Int) -> String {
+        "Checking \(CleanUpFormat.plural(total, "screenshot", "screenshots")) for opens…"
+    }
+
     public static let checkStoppedTitle = "Check stopped"
     public static let checkStoppedMessage = "Nothing is listed until a check finishes."
     public static let noFoldersTitle = "Choose a folder to clean up"

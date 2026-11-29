@@ -35,6 +35,8 @@ public enum CleanUpAge: String, Codable, CaseIterable, Hashable, Sendable {
 
     /// A screenshot taken before this date is old enough; one taken at it or after is not ("more than 3 months ago").
     public func cutoff(before now: Date, calendar: Calendar) -> Date {
-        calendar.date(byAdding: .month, value: -months, to: now) ?? now.addingTimeInterval(-Double(months) * 30 * 86_400)
+        // `!`: `date(byAdding:)` returns nil only when the calendar can't add the component; every Foundation
+        // calendar adds whole months (at most 12) to a real date, so there is no fallback to test.
+        calendar.date(byAdding: .month, value: -months, to: now)!
     }
 }
