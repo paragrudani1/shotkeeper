@@ -25,7 +25,7 @@ enum TrashAnswer: Equatable {
 /// Quick Look and Reveal in Finder here never count as opening a screenshot (spec story 22; ticket 04's
 /// `recordOpened` is not called from this window). Tickets 06–09 extend this file (Never opened, Move to Trash).
 ///
-/// Move to Trash (ticket 07, design §5.6, §7, §8, §10): the dry run (`moveToTrash(dryRun: true)`), the native sheet
+/// Move to Trash (ticket 07, design §5.6, §7, §8, §10): the dry run (`moveToTrashDryRun`), the native sheet
 /// alert, then the run off the main actor with progress and Stop. Core does every check and the only Trash call goes
 /// through `FileOrganizer.trash` (CODING_STANDARDS #1). Closing the window doesn't stop a run; the toast reports.
 ///
@@ -226,7 +226,7 @@ final class CleanUpCheck {
         }
         let scope = scopeNow, iCloud = isInICloud
         let dryRun = await Task.detached {
-            await processor.moveToTrash(selection, dryRun: true, scope: scope, isInICloud: iCloud)
+            await processor.moveToTrashDryRun(selection, scope: scope, isInICloud: iCloud)
         }.value
         line.cancel()
         showsCheckingLine = false
@@ -235,21 +235,23 @@ final class CleanUpCheck {
         let answer = await ask(question)
         state.endTrashCheck()
         switch (question, answer) {
-        case (.confirm, .moveToTrash): await move(selection)
+        case (.confirm, .moveToTrash): await move(selection, confirmed: dryRun)
         case (.nothingToMove, .checkAgain): await check()
         default: break
         }
     }
 
-    /// The run: one file at a time off the main actor, the list dimmed, progress in the footer and the menu.
-    private func move(_ selection: TrashSelection) async {
-        guard let processor, !selection.isEmpty else { return }
-        state.startMoving(total: selection.items.count)
+    /// The run: one file at a time off the main actor, the list dimmed, progress in the footer and the menu. Only the
+    /// files the confirmed dry run counted are tried (core `moveToTrash(_:confirmed:)`); the others are reported
+    /// with the reason the confirmation gave.
+    private func move(_ selection: TrashSelection, confirmed dryRun: TrashReport) async {
+        guard let processor, !dryRun.moved.isEmpty else { return }
+        state.startMoving(total: dryRun.moved.count)
         announce(TrashText.movingAnnouncement)
         let scope = scopeNow, iCloud = isInICloud
         // Off the main actor; `self` is held only until the run ends (the coordinator keeps it for the app's life).
         let task = Task.detached {
-            await processor.moveToTrash(selection, dryRun: false, scope: scope, isInICloud: iCloud) { progress in
+            await processor.moveToTrash(selection, confirmed: dryRun, scope: scope, isInICloud: iCloud) { progress in
                 Task { @MainActor in self.state.report(progress) }
             }
         }
@@ -307,6 +309,10 @@ final class CleanUpCheck {
         for left in report.left {
             guard let code = left.errorCode else { continue }
             log.notice("Move to Trash left a file: \(String(describing: left.reason), privacy: .public); error \(code, privacy: .public)")
+        }
+        // The file is in the Trash with its undo record; only its index row didn't follow (ticket 09's reconcile).
+        for code in report.indexErrors {
+            log.debug("Move to Trash: the index row didn't follow a file; error \(code, privacy: .public)")
         }
     }
 

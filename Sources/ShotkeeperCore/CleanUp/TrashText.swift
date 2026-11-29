@@ -84,8 +84,10 @@ public enum TrashText {
         case .noTrashOnVolume: return "its disk has no Trash"
         case .permission: return "Shotkeeper isn't allowed to move it"
         case .undoNotRecorded: return "Undo couldn't be recorded, so it was moved back"
-        case .undoNotRecordedStillInTrash: return "it's in the Trash, but Undo couldn't be recorded. Put it back from the Trash in Finder."
-        case .trashedWithoutLocation: return "it's in the Trash, but Undo can't find it. Put it back from the Trash in Finder."
+        // "Drag it out", not Finder's Put Back: Put Back is best-effort for batches (research §1, r. 23153124).
+        case .undoNotRecordedStillInTrash:
+            return "it's in the Trash, but Undo couldn't be recorded. Drag it out of the Trash in Finder."
+        case .trashedWithoutLocation: return "it's in the Trash, but Undo can't find it. Drag it out of the Trash in Finder."
         case .other(let problem): return "it couldn't be moved (\(problem))"
         }
     }
@@ -203,17 +205,27 @@ public enum TrashText {
         "Moving to the Trash: \(CleanUpFormat.count(progress.done)) of \(CleanUpFormat.count(progress.total))"
     }
 
-    /// "Moved 12 screenshots to the Trash." / "… 1 was left in place." / "… Stopped, 8 were not moved."
+    /// "Moved 12 screenshots to the Trash." / "… 1 was left in place." / "… Stopped, 8 were not moved." Every ticked
+    /// file is counted once: moved, left in place, in the Trash without Undo, or not moved because of Stop.
     public static func done(_ report: TrashReport) -> String {
         var line = "Moved \(MenuText.screenshots(report.moved.count)) to the Trash."
+        let leftInPlace = report.left.filter { !$0.reason.isInTrash }.count
+        let inTrash = report.left.count - leftInPlace
+        if leftInPlace > 0 {
+            line += " \(CleanUpFormat.count(leftInPlace)) \(leftInPlace == 1 ? "was" : "were") left in place."
+        }
+        if inTrash > 0 { line += " \(inTrashLine(inTrash))" }
         if report.stopped {
             let n = report.notTried.count
             line += " Stopped, \(CleanUpFormat.count(n)) \(n == 1 ? "was" : "were") not moved."
-        } else if !report.left.isEmpty {
-            let n = report.left.count
-            line += " \(CleanUpFormat.count(n)) \(n == 1 ? "was" : "were") left in place."
         }
         return line
+    }
+
+    /// "1 is in the Trash, but Undo can't find it. Drag it out of the Trash in Finder."
+    static func inTrashLine(_ n: Int) -> String {
+        "\(CleanUpFormat.count(n)) \(n == 1 ? "is" : "are") in the Trash, but Undo can't find \(n == 1 ? "it" : "them"). "
+            + "Drag \(n == 1 ? "it" : "them") out of the Trash in Finder."
     }
 
     /// After Undo All of a clean-up batch: "12 screenshots are back where they were."
@@ -246,6 +258,10 @@ public enum TrashText {
             let message: String
             if report.stopped, report.left.isEmpty {
                 message = "stopped before the first file"
+            } else if report.stopped {
+                let n = report.left.count, rest = report.notTried.count
+                message = "\(CleanUpFormat.count(n)) \(n == 1 ? "was" : "were") left in place, and Stop came before "
+                    + "the other \(CleanUpFormat.count(rest))"
             } else if counts.count == 1, let (reason, n) = counts.first {
                 message = reason == .noTrashOnVolume && n == report.left.count
                     ? "\(n == 1 ? "its" : "their") disk has no Trash"
@@ -256,7 +272,7 @@ public enum TrashText {
             return .error(ErrorToast(.trash, UserFacingProblem(message: message)))
         }
         let title: String
-        var subline: String
+        let subline: String
         if moved.count == 1, report.left.isEmpty, !report.stopped {
             let from = URL(fileURLWithPath: moved[0].from)
             let name = moved[0].title ?? from.deletingPathExtension().lastPathComponent
@@ -266,24 +282,24 @@ public enum TrashText {
             title = "Moved \(MenuText.screenshots(moved.count)) to the Trash"
             let inTrash = report.left.filter { $0.reason.isInTrash }
             let leftInPlace = report.left.filter { !$0.reason.isInTrash }
+            // Every ticked file is counted once: moved (the title), stopped, left in place, in the Trash without Undo.
+            var parts: [String] = []
             if report.stopped {
                 let n = report.notTried.count
-                subline = "Stopped. \(CleanUpFormat.count(n)) \(n == 1 ? "was" : "were") not moved."
-            } else if leftInPlace.isEmpty {
-                subline = moved.count == 1 ? "Undo puts it back where it was" : "Undo puts them back where they were"
-            } else {
+                parts.append("Stopped. \(CleanUpFormat.count(n)) \(n == 1 ? "was" : "were") not moved.")
+            }
+            if !leftInPlace.isEmpty {
                 let n = leftInPlace.count
                 let reasons = Set(leftInPlace.map(\.reason))
-                subline = reasons.count == 1
+                parts.append(reasons.count == 1
                     ? "\(CleanUpFormat.count(n)) \(n == 1 ? "was" : "were") left in place: \(TrashText.reason(reasons.first!))"
-                    : "\(CleanUpFormat.count(n)) were left in place. Clean Up shows why."
+                    : "\(CleanUpFormat.count(n)) were left in place. Clean Up shows why.")
             }
-            if !inTrash.isEmpty {
-                let n = inTrash.count
-                let line = "\(CleanUpFormat.count(n)) \(n == 1 ? "is" : "are") in the Trash, but Undo can't find "
-                    + "\(n == 1 ? "it" : "them"). Put \(n == 1 ? "it" : "them") back from the Trash in Finder."
-                subline = report.stopped || !leftInPlace.isEmpty ? subline + " " + line : line
-            }
+            if !inTrash.isEmpty { parts.append(inTrashLine(inTrash.count)) }
+            subline = parts.isEmpty
+                ? (moved.count == 1 ? "Undo puts it back where it was" : "Undo puts them back where they were")
+                : parts.enumerated().map { $0 < parts.count - 1 && !$1.hasSuffix(".") ? $1 + "." : $1 }
+                    .joined(separator: " ")
         }
         return .trashed(TrashToast(title: title, subline: subline, trashPaths: moved.compactMap(\.trashPath),
                                    undoRecordIDs: report.undoRecordIDs))

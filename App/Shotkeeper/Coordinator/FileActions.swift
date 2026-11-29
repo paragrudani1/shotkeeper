@@ -65,11 +65,12 @@ final class FileActions {
     /// Trash runs (`isRunGoing`; the menu disables the row then).
     func undoLast() {
         guard let processor, !isRunGoing else { return }
+        let fromTrash = processor.lastUndoAction()?.kind == .trash
         do {
             let result = try processor.undoLastAction()
             host?.refreshHistory()
             guard !result.restored.isEmpty else {
-                host?.lastMessage = "Cannot undo: the files were moved or renamed since."
+                host?.lastMessage = "Cannot undo: \(RestoredToast.nothingUndone(fromTrash: fromTrash))."
                 return
             }
             host?.clearMessageAfterSuccess()
@@ -95,9 +96,10 @@ final class FileActions {
                 return .error(ErrorToast(.undo, UserFacingError.problem(for: error)))
             }
         }
+        let fromTrash = processor.undoKinds(of: ids) == [.trash]
         let result = processor.undo(ids: ids)
         if result.restored.isEmpty {
-            return .error(ErrorToast(.undo, UserFacingProblem(message: "the files were moved or renamed since")))
+            return .error(ErrorToast(.undo, UserFacingProblem(message: RestoredToast.nothingUndone(fromTrash: fromTrash))))
         }
         host?.clearMessageAfterSuccess()
         noteMovedBack(result.restored)

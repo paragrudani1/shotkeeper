@@ -137,6 +137,9 @@ public struct TrashReport: Equatable, Sendable {
     public var notTried: [String] = []
     /// Shared by every undo record of this run (`UndoRecord.batch`); nil in a dry run.
     public var batch: UUID?
+    /// Index updates after a move that failed (`markTrashed`, `updatePath`): the error's domain and code each, never
+    /// its message or a path. The file is in the Trash with its undo record either way; the app logs these.
+    public var indexErrors: [String] = []
 
     public init(dryRun: Bool, moved: [Moved] = [], left: [Left] = [], stopped: Bool = false, notTried: [String] = [],
                 batch: UUID? = nil) {
@@ -147,6 +150,9 @@ public struct TrashReport: Equatable, Sendable {
         self.notTried = notTried
         self.batch = batch
     }
+
+    /// Every file of the selection is in exactly one of `moved`, `left` and `notTried`.
+    public var total: Int { moved.count + left.count + notTried.count }
 
     /// The undo records, in run order ("Undo All").
     public var undoRecordIDs: [UUID] { moved.compactMap(\.undoRecordID) }
@@ -159,8 +165,32 @@ public struct TrashReport: Equatable, Sendable {
 }
 
 extension ScreenshotProcessor {
+    /// The dry run before the confirmation (design §7): checks every ticked file as the run would and reports what
+    /// would move and what would be left, without moving or writing anything.
+    public func moveToTrashDryRun(_ selection: TrashSelection, scope: @Sendable () async -> CleanUpScope?,
+                                  isInICloud: @Sendable (URL) -> Bool = ScreenshotProcessor.isInICloudDrive)
+        async -> TrashReport {
+        await moveToTrash(selection, dryRun: true, scope: scope, isInICloud: isInICloud)
+    }
+
+    /// The run after the user confirmed `dryRun` (design §7: "the counts in the alert are what will move";
+    /// CODING_STANDARDS #1 (a): only a file the user confirmed). Tries exactly the files the dry run would have moved
+    /// (`dryRun.moved`), each checked again first. A file the dry run left is never tried, even if it has become
+    /// eligible since (Shotkeeper finished naming it, its kept copy came back): it goes to `left` with the dry run's
+    /// reason, in selection order, so the summaries count every ticked file (moved + left + not tried). A ticked file
+    /// the dry run has no word on is left as `changedSinceListed`. Progress counts only the files tried.
+    public func moveToTrash(_ selection: TrashSelection, confirmed dryRun: TrashReport,
+                            scope: @Sendable () async -> CleanUpScope?,
+                            isInICloud: @Sendable (URL) -> Bool = ScreenshotProcessor.isInICloudDrive,
+                            progress: (TrashProgress) -> Void = { _ in }) async -> TrashReport {
+        await run(selection, dryRun: false, confirmed: dryRun, scope: scope, isInICloud: isInICloud,
+                  progress: progress)
+    }
+
     /// Moves the ticked files to the Trash, one by one, or with `dryRun` checks them and reports what would happen
-    /// without moving or writing anything (clean-up spec "The run"; the confirmation and the dry-run test use it).
+    /// without moving or writing anything (clean-up spec "The run"). Internal: the app reaches the real run only
+    /// through `moveToTrash(_:confirmed:...)`, so it can't try a file the confirmation didn't count; tests call this
+    /// one to drive the checks directly.
     ///
     /// Per file, in order, with Stop (task cancellation) checked between files:
     /// 1. **Checks** against the scope at that moment (`scope()`, read per file) and the disk, first failure wins:
@@ -183,21 +213,40 @@ extension ScreenshotProcessor {
     ///     as outside the folders. Read once per file, so a folder changed during the run takes effect at once.
     ///   - isInICloud: whether a file is in iCloud Drive (the confirmation's 30-day line); `Self.isInICloudDrive`.
     ///   - progress: after each file, on the caller's task.
-    public func moveToTrash(_ selection: TrashSelection, dryRun: Bool,
-                            scope: @Sendable () async -> CleanUpScope?,
-                            isInICloud: @Sendable (URL) -> Bool = ScreenshotProcessor.isInICloudDrive,
-                            progress: (TrashProgress) -> Void = { _ in }) async -> TrashReport {
+    func moveToTrash(_ selection: TrashSelection, dryRun: Bool,
+                     scope: @Sendable () async -> CleanUpScope?,
+                     isInICloud: @Sendable (URL) -> Bool = ScreenshotProcessor.isInICloudDrive,
+                     progress: (TrashProgress) -> Void = { _ in }) async -> TrashReport {
+        await run(selection, dryRun: dryRun, confirmed: nil, scope: scope, isInICloud: isInICloud, progress: progress)
+    }
+
+    /// `confirmed`: the dry run the user confirmed; only its `moved` files are tried (nil: every file).
+    private func run(_ selection: TrashSelection, dryRun: Bool, confirmed: TrashReport?,
+                     scope: @Sendable () async -> CleanUpScope?, isInICloud: @Sendable (URL) -> Bool,
+                     progress: (TrashProgress) -> Void) async -> TrashReport {
         var report = TrashReport(dryRun: dryRun, batch: dryRun ? nil : UUID())
         let selected = Set(selection.items.map(\.candidate.path))
-        for (offset, item) in selection.items.enumerated() {
-            if Task.isCancelled {
+        let approved = confirmed.map { Set($0.moved.map(\.from)) }
+        let leftAtConfirmation = Dictionary((confirmed?.left ?? []).map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+        func path(_ item: TrashSelection.Item) -> String { item.candidate.url.standardizedFileURL.path }
+        let total = approved.map { approved in selection.items.filter { approved.contains(path($0)) }.count }
+            ?? selection.items.count
+        var done = 0
+        for item in selection.items {
+            if let approved, !approved.contains(path(item)) {
+                // Left at confirmation: never tried, whatever changed since.
+                report.left.append(leftAtConfirmation[path(item)] ?? .init(path: path(item), reason: .changedSinceListed))
+                continue
+            }
+            if report.stopped || Task.isCancelled {
                 report.stopped = true
-                report.notTried = selection.items[offset...].map(\.candidate.path)
-                break
+                report.notTried.append(item.candidate.path)
+                continue
             }
             let currentScope = await scope()
             trashOne(item, scope: currentScope, selected: selected, isInICloud: isInICloud, into: &report)
-            progress(TrashProgress(total: selection.items.count, done: offset + 1))
+            done += 1
+            progress(TrashProgress(total: total, done: done))
         }
         return report
     }
@@ -266,7 +315,7 @@ extension ScreenshotProcessor {
                 try organizer.putBackFromTrash(trashURL, to: url)
                 report.left.append(.init(path: url.path, reason: .undoNotRecorded))
             } catch {
-                if let row { _ = try? index.markTrashed(id: row.id, trashPath: trashURL.path) }  // the row follows it
+                if let row { updateIndex(&report) { _ = try index.markTrashed(id: row.id, trashPath: trashURL.path) } }
                 report.left.append(.init(path: url.path, reason: .undoNotRecordedStillInTrash, trashPath: trashURL.path))
             }
             return
@@ -276,9 +325,11 @@ extension ScreenshotProcessor {
             if case .duplicate(let keep) = item.reason, currentRow(of: keep) == nil {
                 // The user kept a rowless copy and this was the copy with the row: search keeps the screenshot at the
                 // kept path. Undo of this record puts the file back as a rowless copy, as it was.
-                _ = try? index.updatePath(id: row.id, from: row.path, to: keep.url.standardizedFileURL.path)
+                updateIndex(&report) {
+                    _ = try index.updatePath(id: row.id, from: row.path, to: keep.url.standardizedFileURL.path)
+                }
             } else {
-                _ = try? index.markTrashed(id: row.id, trashPath: trashURL.path)
+                updateIndex(&report) { _ = try index.markTrashed(id: row.id, trashPath: trashURL.path) }
             }
         }
         report.moved.append(.init(from: url.path, trashPath: trashURL.path, size: candidate.size,
@@ -304,13 +355,34 @@ extension ScreenshotProcessor {
         }
         if case .duplicate(let keep) = item.reason {
             let keepURL = keep.url.standardizedFileURL
-            guard keepURL.path != url.path, !selected.contains(keepURL.path), FileOrganizer.exists(keepURL) else {
+            guard keepURL.path != url.path, !selected.contains(keepURL.path), FileOrganizer.exists(keepURL),
+                  !Self.isSameFile(url, keepURL) else {
                 return .failure(.keptCopyMissing)
             }
             guard scope.location(of: keepURL, hasRow: currentRow(of: keep) != nil) != nil else { return .failure(.keptCopyMissing) }
             guard (try? ContentDigest.identical(url, keepURL)) == true else { return .failure(.keptCopyDiffers) }
         }
         return .success(row)
+    }
+
+    /// Whether two paths are the same file now: the same symlink-resolved path (a folder replaced by a link after
+    /// listing), or the same volume and file number (a hard link). Then the "kept copy" is the file being trashed.
+    static func isSameFile(_ a: URL, _ b: URL) -> Bool {
+        if CleanUpScope.resolved(a).path == CleanUpScope.resolved(b).path { return true }
+        func id(_ url: URL) -> [UInt64]? {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let volume = (attributes[.systemNumber] as? NSNumber)?.uint64Value,
+                  let file = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value else { return nil }
+            return [volume, file]
+        }
+        guard let left = id(a), let right = id(b) else { return false }
+        return left == right
+    }
+
+    /// An index update after a move: a failure leaves the file in the Trash with its undo record, so the run goes on;
+    /// the error's domain and code go to `indexErrors` for the app's log.
+    private func updateIndex(_ report: inout TrashReport, _ update: () throws -> Void) {
+        do { try update() } catch { report.indexErrors.append(FileOrganizer.errorCode(error)) }
     }
 
     /// The candidate's row now: the listed row by id while it is still at the candidate's path (listing matched rows

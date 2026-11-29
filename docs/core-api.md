@@ -297,7 +297,8 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       rowless copy) and counts rows that came back in `UndoBatchResult.backInSearch`.
       `lastUndoAction() -> UndoAction?` and `undoLastAction()` (`ScreenshotProcessor+Sort.swift`): the menu's Undo, the
       newest record or, when it has a `batch`, every undoable record of that run (a sort, or a clean-up Move to Trash),
-      undone newest first in one action. `UndoAction.isBatch`, `.kind` (the newest record's).
+      undone newest first in one action. `UndoAction.isBatch`, `.kind` (the newest record's). `undoKinds(of:)`: the
+      kinds of the still-undoable records among some ids (read before an Undo, to word a failure).
       `MenuText.undoItem(action:)` labels it: "Undo Move to Trash: 12 screenshots" (one left: "Undo Move to Trash:
       <title>"), "Undo Sort: 180 screenshots", else `undoItem(for:)` ("Undo: <title>", "Undo Move: <title>",
       "Undo Move to Trash: <title>" for a trash record).
@@ -327,15 +328,19 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       `.comparing(done:total:)` per digest; a cancelled task throws `CancellationError` between files. Index read
       errors are thrown.
     - Move to Trash (`ScreenshotProcessor+MoveToTrash.swift`, clean-up ticket 07):
-      `moveToTrash(_ selection: TrashSelection, dryRun:scope:isInICloud:progress:) async -> TrashReport`.
-      `TrashSelection.items`: `Item(candidate:reason:)`, `TrashReason` `.duplicate(keep:)` / `.neverOpened`. Per file,
+      `moveToTrashDryRun(_ selection: TrashSelection, scope:isInICloud:) async -> TrashReport` (checks only, writes
+      nothing) and `moveToTrash(_ selection:, confirmed dryRun: TrashReport, scope:isInICloud:progress:) async ->
+      TrashReport`, which tries only `dryRun.moved` and reports the dry run's `left` files with their reasons, never
+      trying them (design §7). The unconfirmed `moveToTrash(_:dryRun:...)` is internal (tests). `TrashSelection.items`: `Item(candidate:reason:)`, `TrashReason` `.duplicate(keep:)` / `.neverOpened`. Per file,
       Stop checked between files: still at its path, in `scope()` (read per file; `lstat`, so a symbolic link is
       refused), fingerprint as listed, listed row still there, `done`, not restored, for a duplicate the Keep copy
-      present, a regular file in scope, not in the selection and byte-identical; then `organizer.trash`,
+      present, a regular file in scope, not in the selection, not the same file (`isSameFile`: resolved path or volume
+      and file number) and byte-identical; then `organizer.trash`,
       `appendTrash` (one `batch`; on failure `putBackFromTrash`), `markTrashed`, or `updatePath` to the Keep copy when
       it has no row. `dryRun` checks only and writes nothing. `TrashReport`: `moved` (`from`, `trashPath`, `size`,
       `title`, `undoRecordID`, `inICloud`), `left` (`path`, `TrashLeftReason`, `errorCode`, `trashPath`), `stopped`,
-      `notTried`, `batch`, `undoRecordIDs`, `bytesMoved`, `iCloudCount`, `leftCounts`. `TrashLeftReason`: the skips
+      `notTried`, `batch`, `indexErrors` (domain and code of a failed `markTrashed`/`updatePath`), `undoRecordIDs`,
+      `bytesMoved`, `iCloudCount`, `leftCounts`, `total` (moved + left + not tried). `TrashLeftReason`: the skips
       `changedSinceListed`, `missing`, `outsideFolders`, `keptCopyMissing`, `keptCopyDiffers`, `stillProcessing`,
       `restoredByUndo` (`isSkip`), and `noTrashOnVolume`, `permission`, `undoNotRecorded`,
       `undoNotRecordedStillInTrash`, `trashedWithoutLocation` (`isInTrash`), `other(String)`. `TrashProgress`
@@ -386,6 +391,7 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     "Moved back"), `.batch(BatchToast)`, `.trashed(TrashToast)` (clean-up 07), `.error(ErrorToast)`, each
     with its label/title/subline/button text; `announcement` (VoiceOver: "Moved back", a finished sort's title).
     `RestoredToast(restored:failedCount:)` says "Moved back" for records of one sort batch (`fromSort`) or when no undone record changed a name.
+    `RestoredToast.nothingUndone(fromTrash:)`: the reason when every record of an Undo failed, by kind.
     `ToastContent.showsWhenRenameToastsAreOff`: errors, a sort's toasts and Analyze Again's show even with rename toasts off.
     `ToastContent.analyzedAgain(rowID:_:time:now:)` (ticket 08, design §7): `RenamedToast.analyzedAgain`
     (`AnalyzedAgainToast`: `movedInto`, `kept`, `suggestedTitle`, `notSaved` ("Analysis not saved" with Undo);

@@ -174,7 +174,8 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   attempt, and record the code here; if it isn't Cocoa 3328 (`featureUnsupported`), change `trashFailure(for:)`.
 - 2026-11-29: **an undo record that can't be written** puts the file back with `putBackFromTrash`
   (`undoNotRecorded`). If that fails too, the file is in the Trash without a record: its row is marked trashed (so
-  search doesn't offer it) and the report says `undoNotRecordedStillInTrash`, "Put it back from the Trash in Finder".
+  search doesn't offer it) and the report says `undoNotRecordedStillInTrash`, "Drag it out of the Trash in Finder"
+  (corrected in the PR 61 review fixes from "Put it back from the Trash": Put Back is best-effort for batches).
   `trashedWithoutLocation` gets the same wording. Both count as not moved but leave the list.
 - 2026-11-29: **menu Undo is off during a run**, like wave 2's sort: `FileActions.isRunGoing` (sort or Move to Trash)
   disables the menu row and makes `undoLast()` (also ⌘Z in the window) do nothing. A toast's Undo stays available,
@@ -189,13 +190,34 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
 - 2026-11-29: **toasts**: the run's summary is a new `ToastContent.trashed(TrashToast)` (Undo All only, subline up to 2
   lines); nothing moved is an error toast ("No screenshots were moved to the Trash: …"). "Moved back" after a trash
   undo uses `RestoredToast.fromTrash`; "in search again" only when a row came back (`UndoBatchResult.backInSearch`).
-  The partial subline is generic ("2 couldn't be moved back: no longer in the Trash, or their place is taken.")
-  until ticket 09 gives each error its own words. Both show with rename toasts off.
+  The partial subline is generic ("2 couldn't be moved back; any still in the Trash stay there.", neutral since the
+  PR 61 review fixes because a `cannotMoveBack` file is still in the Trash) until ticket 09 gives each error its own
+  words. Both show with rename toasts off.
 - 2026-11-29: **departures**:
   1. The window's "Left in place: <reason>" rows stay tickable; ticket 08 locks changed rows.
   2. After a run, a row that followed a kept rowless copy still shows that copy's old note until Check Again.
   3. Not done here: the window-level test for ticked never-opened rows, which goes to whichever of 06 and 07 merges
      second (06 isn't merged).
+- 2026-11-29 (PR 61 review fixes): **the run tries only what the confirmation counted.** Core's public API is
+  `moveToTrashDryRun(_:scope:isInICloud:)` and `moveToTrash(_:confirmed:scope:isInICloud:progress:)`; the run takes
+  the confirmed dry run and tries only its `moved` files, each checked again. A file the dry run left ("still naming
+  it", a missing kept copy) is never tried even if it became eligible since; it is reported with the dry run's
+  reason, so moved + left + not tried = ticked. The unconfirmed `moveToTrash(_:dryRun:)` is internal (tests). This
+  departs from the spec's `moveToTrash(_:dryRun:)` signature to make the rule hold in core. Progress counts the files
+  tried. Test `testAFileLeftAtConfirmationIsNeverTrashedEvenIfItBecomesEligible`.
+- 2026-11-29 (PR 61 review fixes): **the kept copy must be another file**: `isSameFile` compares symlink-resolved
+  paths and `(systemNumber, systemFileNumber)`, so a folder swapped for a link, or a hard link, after listing can't
+  make the Keep copy the file being trashed (`keptCopyMissing`).
+- 2026-11-29 (PR 61 review fixes): **summaries count every ticked file**: the footer line and the toast name moved,
+  left in place, in the Trash without Undo and (after Stop) not moved, each when over 0. A failed `markTrashed` or
+  `updatePath` after a move goes to `TrashReport.indexErrors` (domain and code only); the app logs it at debug level.
+  When every record of an Undo fails, a Trash batch says "none could be moved back; any still in the Trash stay
+  there", not "moved or renamed since". The confirmation's ⌘⌫/Esc monitor acts only on the alert's own window.
+- 2026-11-29, for ticket 09's reconcile: **`.trashedWithoutLocation` leaves a `done` row with no file.** The Trash
+  call reported success without a URL, so the row is not marked trashed (there is no path to give it) and no undo
+  record exists: the row stays `done` at the old path, where nothing is. Reconcile should find and settle it.
+- 2026-11-29 (PR 61 review fixes): `SCRATCH=.build/linux-cu-07-fix scripts/test-linux.sh` green, 999 tests (1
+  skipped, as before); `scripts/lint.sh` ok. `macos-app` CI: see PR 61.
 - 2026-11-29: **real-Mac checks for ticket 07, not run** (no Mac here; they go to ticket 10's list):
   - **4 (SMB share), a SHIP GATE.** Clean-up doesn't ship until it passes: `trashItem` must throw, the file must still
     be at its path, and the logged code is recorded here.

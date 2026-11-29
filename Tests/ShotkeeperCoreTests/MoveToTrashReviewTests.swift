@@ -201,7 +201,9 @@ final class MoveToTrashReviewTests: XCTestCase {
             (.noTrashOnVolume, "its disk has no Trash"),
             (.permission, "Shotkeeper isn't allowed to move it"),
             (.undoNotRecorded, "Undo couldn't be recorded, so it was moved back"),
-            (.trashedWithoutLocation, "it's in the Trash, but Undo can't find it. Put it back from the Trash in Finder."),
+            (.undoNotRecordedStillInTrash,
+             "it's in the Trash, but Undo couldn't be recorded. Drag it out of the Trash in Finder."),
+            (.trashedWithoutLocation, "it's in the Trash, but Undo can't find it. Drag it out of the Trash in Finder."),
             (.other("the file system refused"), "it couldn't be moved (the file system refused)"),
         ]
         for (reason, text) in words { XCTAssertEqual(TrashText.reason(reason), text) }
@@ -247,7 +249,7 @@ final class MoveToTrashReviewTests: XCTestCase {
 
         let noLocation = try trashToast(TrashReport(dryRun: false, moved: twelve,
                                                     left: [.init(path: "/x", reason: .trashedWithoutLocation)]))
-        XCTAssertEqual(noLocation.subline, "1 is in the Trash, but Undo can't find it. Put it back from the Trash in Finder.")
+        XCTAssertEqual(noLocation.subline, "1 is in the Trash, but Undo can't find it. Drag it out of the Trash in Finder.")
 
         for toast in [all, one, leftOne, leftSeveral, stopped, noLocation] {
             XCTAssertFalse("\(toast.title) \(toast.subline)".contains("Put Back"), "Undo only, never Put Back")
@@ -255,6 +257,41 @@ final class MoveToTrashReviewTests: XCTestCase {
         }
         XCTAssertEqual(ToastContent.trashed(all).announcement, "Moved 12 screenshots to the Trash. Undo puts them back where they were")
         XCTAssertNil(TrashText.toast(TrashReport(dryRun: true, moved: twelve)), "a dry run shows no toast")
+    }
+
+    /// Every summary counts every ticked file once: moved + left in place + in the Trash without Undo + not moved
+    /// (review of PR 61: a stopped run used to drop the files left for a reason).
+    func testEverySummaryAddsUpToTheTickedFiles() throws {
+        let moved4 = (1...4).map { moved("/Users/ann/Desktop/s\($0).png", dry: false) }
+        let left2: [TrashReport.Left] = [.init(path: "/x", reason: .changedSinceListed),
+                                         .init(path: "/y", reason: .stillProcessing)]
+        let stopped = TrashReport(dryRun: false, moved: moved4, left: left2, stopped: true,
+                                  notTried: ["/a", "/b", "/c"], batch: UUID())
+        XCTAssertEqual(stopped.total, 9)
+        XCTAssertEqual(TrashText.done(stopped),
+                       "Moved 4 screenshots to the Trash. 2 were left in place. Stopped, 3 were not moved.")
+        XCTAssertEqual(try trashToast(stopped).subline,
+                       "Stopped. 3 were not moved. 2 were left in place. Clean Up shows why.")
+
+        let oneReason = TrashReport(dryRun: false, moved: moved4, left: [left2[0]], stopped: true, notTried: ["/a"])
+        XCTAssertEqual(try trashToast(oneReason).subline,
+                       "Stopped. 1 was not moved. 1 was left in place: changed since the list was made")
+
+        let inTrash = TrashReport(dryRun: false, moved: moved4, left: [left2[0], .init(path: "/z", reason: .trashedWithoutLocation)])
+        XCTAssertEqual(TrashText.done(inTrash), "Moved 4 screenshots to the Trash. 1 was left in place. "
+                       + "1 is in the Trash, but Undo can't find it. Drag it out of the Trash in Finder.")
+        XCTAssertEqual(try trashToast(inTrash).subline, "1 was left in place: changed since the list was made. "
+                       + "1 is in the Trash, but Undo can't find it. Drag it out of the Trash in Finder.")
+
+        let nothingMoved = TrashReport(dryRun: false, left: left2, stopped: true, notTried: ["/a", "/b", "/c"])
+        guard case .error(let error)? = TrashText.toast(nothingMoved) else { return XCTFail() }
+        XCTAssertEqual(error.title,
+                       "No screenshots were moved to the Trash: 2 were left in place, and Stop came before the other 3.")
+
+        for report in [stopped, oneReason, inTrash] {
+            let text = TrashText.done(report) + " " + (try trashToast(report).subline)
+            XCTAssertFalse(text.contains("Put"), "never promises Finder's Put Back: \(text)")
+        }
     }
 
     func testNothingMovedIsAnErrorToast() {
@@ -288,7 +325,12 @@ final class MoveToTrashReviewTests: XCTestCase {
 
         let partial = RestoredToast(restored: Array(records.prefix(10)), failedCount: 2, backInSearch: 10)
         XCTAssertEqual(partial.title, "10 of 12 screenshots are back")
-        XCTAssertTrue(partial.subline.hasPrefix("2 couldn't be moved back"))
+        XCTAssertEqual(partial.subline, "2 couldn't be moved back; any still in the Trash stay there.",
+                       "neutral: after cannotMoveBack the file is still in the Trash")
+
+        XCTAssertEqual(RestoredToast.nothingUndone(fromTrash: true),
+                       "none could be moved back; any still in the Trash stay there")
+        XCTAssertEqual(RestoredToast.nothingUndone(fromTrash: false), "the files were moved or renamed since")
     }
 
     func testTheMenusUndoLabelForARun() {

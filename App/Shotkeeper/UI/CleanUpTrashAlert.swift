@@ -49,7 +49,10 @@ enum CleanUpTrashAlert {
         if case .confirm = question, alert.buttons.count > 1 {
             let cancel = alert.buttons[0], move = alert.buttons[1]
             let shownAt = Date()
+            let sheet = alert.window
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                // Only keys aimed at this alert: another window of the app (a search panel) keeps its Esc and ⌘⌫.
+                guard event.window === sheet else { return event }
                 let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 if flags.isEmpty, event.keyCode == escapeKeyCode {  // Esc → Cancel (↩ is Cancel's key equivalent)
                     cancel.performClick(nil)

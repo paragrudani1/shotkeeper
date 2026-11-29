@@ -229,7 +229,8 @@ public struct RestoredToast: Equatable, Sendable {
         if fromTrash {
             if failedCount > 0 {
                 // Ticket 09 gives each reason its own words (emptied, name taken, folder gone, can't reach the Trash).
-                return "\(failedCount) couldn't be moved back: no longer in the Trash, or their place is taken."
+                // Neutral until then: after `cannotMoveBack` the file is still in the Trash.
+                return "\(failedCount) couldn't be moved back; any still in the Trash stay there."
             }
             if isSingle {
                 let folder = URL(fileURLWithPath: restoredPaths[0]).deletingLastPathComponent().lastPathComponent
@@ -247,6 +248,14 @@ public struct RestoredToast: Equatable, Sendable {
         }
         if failedCount > 0 { return "\(failedCount) could not be restored: moved, renamed or name taken" }
         return isSingle ? "Shotkeeper will not rename this file again" : "Shotkeeper will not rename these files again"
+    }
+}
+
+extension RestoredToast {
+    /// Every record of an Undo failed, so nothing came back: why, by the records' kind. A Trash record's file may still
+    /// be in the Trash (`UndoError.cannotMoveBack`), so it isn't "moved or renamed since"; ticket 09 splits the reasons.
+    public static func nothingUndone(fromTrash: Bool) -> String {
+        fromTrash ? "none could be moved back; any still in the Trash stay there" : "the files were moved or renamed since"
     }
 }
 

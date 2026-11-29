@@ -378,6 +378,163 @@ final class MoveToTrashTests: XCTestCase {
         XCTAssertEqual(try row(at: copy)?.status, .done, "the row never left")
     }
 
+    /// The undo record failed and putting the file back failed too (its old name was taken meanwhile): the file is
+    /// in the Trash without a record, its row follows it there, and the undo log stays empty.
+    func testAnUnrecordedMoveThatCannotBePutBackLeavesTheRowTrashed() async throws {
+        let keep = try indexed("Invoice.png", "invoice")
+        let copy = try indexed("Copies/Invoice 2.png", "invoice")
+        let blocked = dir.url.appendingPathComponent("blocked.jsonl", isDirectory: true)
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
+        let move = fakeTrash()
+        let organizer = FileOrganizer(trashPrimitive: { url in
+            let trashed = try move(url)
+            try Data("someone else's file".utf8).write(to: url)  // the old name is taken before the put-back
+            return trashed
+        })
+        let p = processor(organizer: organizer, undoLog: UndoLog(fileURL: blocked, organizer: organizer))
+        let rowID = try XCTUnwrap(try row(at: copy)?.id)
+
+        let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope)))
+
+        let inTrash = trash.appendingPathComponent("Invoice 2.png").path
+        XCTAssertEqual(report.moved, [])
+        XCTAssertEqual(report.left, [.init(path: copy.path, reason: .undoNotRecordedStillInTrash, trashPath: inTrash)])
+        XCTAssertTrue(report.left[0].reason.isInTrash)
+        XCTAssertEqual(report.undoRecordIDs, [])
+        XCTAssertEqual(read(URL(fileURLWithPath: inTrash)), "invoice", "in the Trash, never deleted")
+        XCTAssertEqual(read(copy), "someone else's file", "the other file is untouched")
+        XCTAssertEqual(read(keep), "invoice")
+        let trashedRow = try XCTUnwrap(try index.lookup(id: rowID))
+        XCTAssertEqual(trashedRow.status, .trashed, "the row followed the file (markTrashed)")
+        XCTAssertEqual(trashedRow.path, inTrash)
+        XCTAssertEqual(trashedRow.trashedFrom, copy.path)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: blocked.path), [], "no undo record anywhere")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: undoLogURL.path))
+        XCTAssertEqual(report.indexErrors, [])
+    }
+
+    // MARK: The confirmed run (design §7: the counts are what will move)
+
+    /// A file the dry run left is never tried by the confirmed run, even when it has become eligible by then; it is
+    /// reported with the confirmation's reason, and moved + left + not tried still counts every ticked file.
+    func testAFileLeftAtConfirmationIsNeverTrashedEvenIfItBecomesEligible() async throws {
+        let p = processor()
+        func listed(_ name: String) throws -> (keep: URL, copy: URL, item: TrashSelection.Item) {
+            let keep = try indexed("\(name).png", "\(name) bytes")
+            let copy = try indexed("Copies/\(name) 2.png", "\(name) bytes")
+            let g = try group(try p.cleanUpPlan(scope: scope), containing: keep)
+            return (keep, copy, .init(candidate: try self.copy(g, copy), reason: .duplicate(keep: try self.copy(g, keep))))
+        }
+        let naming = try listed("Naming")
+        let keptGone = try listed("KeptGone")
+        let fine = try listed("Fine")
+        let selection = TrashSelection(items: [naming.item, keptGone.item, fine.item])
+
+        var pending = try XCTUnwrap(try row(at: naming.copy))
+        pending.status = .pending
+        try index.save(pending)
+        let keptBytes = try Data(contentsOf: keptGone.keep)
+        try FileManager.default.removeItem(at: keptGone.keep)
+        let dryRun = await p.moveToTrashDryRun(selection, scope: { [scope] in scope }, isInICloud: { _ in false })
+        XCTAssertEqual(dryRun.moved.map(\.from), [fine.copy.path])
+        XCTAssertEqual(dryRun.left.map(\.reason), [.stillProcessing, .keptCopyMissing])
+
+        // Between the confirmation and the run, both become eligible.
+        pending.status = .done
+        try index.save(pending)
+        try keptBytes.write(to: keptGone.keep)
+        var progress: [TrashProgress] = []
+        let report = await p.moveToTrash(selection, confirmed: dryRun, scope: { [scope] in scope },
+                                         isInICloud: { _ in false }, progress: { progress.append($0) })
+
+        XCTAssertEqual(report.moved.map(\.from), [fine.copy.path])
+        XCTAssertEqual(report.left, dryRun.left, "left with the confirmation's reasons")
+        XCTAssertEqual(report.total, selection.items.count)
+        XCTAssertEqual(progress, [TrashProgress(total: 1, done: 1)], "progress counts the files tried")
+        XCTAssertEqual(read(naming.copy), "Naming bytes", "never trashed")
+        XCTAssertEqual(read(keptGone.copy), "KeptGone bytes", "never trashed")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: trash.path), ["Fine 2.png"])
+        XCTAssertEqual(try UndoLog(fileURL: undoLogURL).records().map(\.from), [fine.copy.path])
+        XCTAssertEqual(try row(at: naming.copy)?.status, .done)
+
+        let unknown = await p.moveToTrash(selection, confirmed: TrashReport(dryRun: true), scope: { [scope] in scope },
+                                          isInICloud: { _ in false })
+        XCTAssertEqual(unknown.moved, [], "a dry run that approved nothing moves nothing")
+        XCTAssertEqual(unknown.left.map(\.reason), Array(repeating: .changedSinceListed, count: 3))
+    }
+
+    /// Stop during a confirmed run: the files the confirmation left stay counted as left, the rest as not tried.
+    func testStopInAConfirmedRunStillCountsEveryTickedFile() async throws {
+        try indexed("A.png", "aaaa")
+        try file("Screenshot 2026-11-21 at 15.10.01.png", "aaaa", in: desktop)
+        try indexed("B.png", "bbbbb")
+        let b2 = try file("Screenshot 2026-11-21 at 15.10.02.png", "bbbbb", in: desktop)
+        try indexed("C.png", "cccccc")
+        try file("Screenshot 2026-11-21 at 15.10.03.png", "cccccc", in: desktop)
+        let p = processor()
+        let selection = allExtras(try p.cleanUpPlan(scope: scope))
+        XCTAssertEqual(selection.items.count, 3)
+        try Data("bbbbb edited".utf8).write(to: b2)
+        let dryRun = await p.moveToTrashDryRun(selection, scope: { [scope] in scope }, isInICloud: { _ in false })
+        XCTAssertEqual(dryRun.left.map(\.path), [b2.path])
+        let scope = self.scope
+
+        let report = await p.moveToTrash(selection, confirmed: dryRun, scope: {
+            withUnsafeCurrentTask { $0?.cancel() }  // Stop pressed while the first file is checked
+            return scope
+        }, isInICloud: { _ in false })
+
+        XCTAssertTrue(report.stopped)
+        XCTAssertEqual(report.moved.count, 1)
+        XCTAssertEqual(report.left.map(\.reason), [.changedSinceListed])
+        XCTAssertEqual(report.notTried, [selection.items[2].candidate.path])
+        XCTAssertEqual(report.total, 3)
+        XCTAssertEqual(TrashText.done(report),
+                       "Moved 1 screenshot to the Trash. 1 was left in place. Stopped, 1 was not moved.")
+    }
+
+    // MARK: The kept copy is another file
+
+    /// A folder replaced by a symbolic link after listing can make the "kept copy" the very file being trashed:
+    /// refused as `keptCopyMissing`, and the file stays.
+    func testAFolderReplacedByALinkCannotMakeTheKeptCopyTheTrashedFile() async throws {
+        let keep = try indexed("Receipts/Invoice.png", "invoice")
+        let copy = try file("Other/Invoice.png", "invoice")
+        let p = processor()
+        let g = try group(try p.cleanUpPlan(scope: scope), containing: keep)
+        var candidate = try self.copy(g, copy)
+        let item = TrashSelection.Item(candidate: candidate, reason: .duplicate(keep: try self.copy(g, keep)))
+
+        let other = organized.appendingPathComponent("Other")
+        try FileManager.default.removeItem(at: other)
+        try FileManager.default.createSymbolicLink(at: other, withDestinationURL: organized.appendingPathComponent("Receipts"))
+        candidate.fingerprint = try ContentFingerprint.compute(for: copy)  // as if listed now: only the Keep check is left
+        let report = await run(p, TrashSelection(items: [.init(candidate: candidate, reason: item.reason)]))
+
+        XCTAssertEqual(report.left.map(\.reason), [.keptCopyMissing])
+        XCTAssertEqual(read(keep), "invoice", "the only copy stays")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: trash.path), [])
+    }
+
+    /// A hard link put in a copy's place after listing is the Keep copy itself: refused too.
+    func testAHardLinkToTheKeptCopyIsRefused() async throws {
+        let keep = try indexed("Invoice.png", "invoice")
+        let copy = try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)
+        let p = processor()
+        let selection = allExtras(try p.cleanUpPlan(scope: scope))
+        try FileManager.default.removeItem(at: copy)
+        try FileManager.default.linkItem(at: keep, to: copy)
+        var item = selection.items[0]
+        item.candidate.fingerprint = try ContentFingerprint.compute(for: copy)
+
+        let report = await run(p, TrashSelection(items: [item]))
+
+        XCTAssertEqual(report.left.map(\.reason), [.keptCopyMissing])
+        XCTAssertEqual(read(keep), "invoice")
+        XCTAssertTrue(ScreenshotProcessor.isSameFile(copy, keep))
+        XCTAssertFalse(ScreenshotProcessor.isSameFile(copy, try file("Other.png", "invoice")))
+    }
+
     func testStopEndsTheRunBetweenFiles() async throws {
         try indexed("A.png", "aaaa")
         let a2 = try file("Screenshot 2026-11-21 at 15.10.01.png", "aaaa", in: desktop)
@@ -487,8 +644,12 @@ final class MoveToTrashTests: XCTestCase {
         let report = await run(p, allExtras(try p.cleanUpPlan(scope: scope)))
         XCTAssertEqual(report.moved.map(\.from), [copy.path])
 
+        let renamed = try p.rename(try file("Shot.png", "shot", in: desktop), to: "Receipt")
+        XCTAssertEqual(p.undoKinds(of: report.undoRecordIDs), [.trash], "read before an Undo, to word a failure")
+        XCTAssertEqual(p.undoKinds(of: report.undoRecordIDs + [try XCTUnwrap(renamed.undoRecordID)]), [.trash, .move])
         let record = try p.undo(id: report.undoRecordIDs[0])
 
+        XCTAssertEqual(p.undoKinds(of: report.undoRecordIDs), [], "undone records are no longer undoable")
         XCTAssertEqual(record.kind, .trash)
         XCTAssertEqual(read(copy), "invoice")
         XCTAssertEqual(try row(at: copy)?.status, .done)
