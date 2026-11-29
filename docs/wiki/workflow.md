@@ -990,3 +990,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
     set" instead of "Moving to the Trash: 8 left", so the test host has no backend and a settings problem outranks
     the run line. Real app behaviour or a test fixture? To settle with the fix agent's report.
   - `CleanUpKeyRoutingTests` ⌘A again, a second time. The ⌘A agent is on it.
+- 2026-11-29: PR 62 review (high): merge once green, no blockers. The five listing conditions hold, `NSMetadataItem`
+  is the only source, and it runs off the main thread and can be cancelled. Should-fixes: progress for the Never
+  opened pass, and `computeWithSize`. Nits: a required `lastUsed:` and a dead fallback. A fix agent started. Plan:
+  PR 62 merges first; PR 61 then merges the base and does the integration: `trashSelection` includes never-opened
+  rows; `finishMoving` removes paths from `neverOpenedPool` via a new mutator; `leftReasons` show on never-opened rows;
+  06's `selectedSection` and `candidate(_:)` are kept; plus a window-level test and an age-change-after-run test.
