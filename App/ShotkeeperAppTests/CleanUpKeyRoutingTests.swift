@@ -104,40 +104,19 @@ final class CleanUpKeyRoutingTests: XCTestCase {
         let (window, windows) = try show(model, close: {})
         defer { windows.close(id: CleanUpView.windowID) }
 
-        // [DEBUG-cmda] which route the key took, and whether a menu item sent an action.
-        func describe(_ menu: NSMenu, _ depth: Int = 0) -> [String] {
-            menu.items.flatMap { item -> [String] in
-                let line = String(repeating: "  ", count: depth)
-                    + "\(item.title) [\(item.keyEquivalent)|\(item.keyEquivalentModifierMask.rawValue)] "
-                    + "\(item.action.map(NSStringFromSelector) ?? "-") target=\(item.target.map { "\(type(of: $0))" } ?? "nil")"
-                return [line] + (item.submenu.map { describe($0, depth + 1) } ?? [])
-            }
-        }
-        final class Sent: @unchecked Sendable { var titles: [String] = [] }
-        let sent = Sent()
-        let menuObserver = NotificationCenter.default.addObserver(forName: NSMenu.didSendActionNotification, object: nil,
-                                                                  queue: nil) { note in
-            sent.titles.append((note.userInfo?["MenuItem"] as? NSMenuItem)?.title ?? "?")
-        }
-        defer { NotificationCenter.default.removeObserver(menuObserver) }
-        let before = "active=\(NSApp.isActive) keyIsWindow=\(NSApp.keyWindow === window) "
-            + "key=\(NSApp.keyWindow.map { "\(type(of: $0)) \($0.title)" } ?? "nil") "
-            + "windowIsKey=\(window.isKeyWindow) canBecomeKey=\(window.canBecomeKey) "
-            + "firstResponder=\(window.firstResponder.map { "\(type(of: $0))" } ?? "nil") "
-            + "selection=\(model.state.selection ?? "nil") section=\(String(describing: model.state.selectedSection))"
-        print("[DEBUG-cmda] before ⌘A: \(before)")
-        print("[DEBUG-cmda] main menu:\n" + (NSApp.mainMenu.map { describe($0).joined(separator: "\n") } ?? "nil"))
-
+        // [DEBUG-cmda] state is captured into values before the key and printed after it (no work in between).
+        let sent = SentByMenu()
+        defer { sent.stop() }
+        let before = debugState(window)
         let tookIt = sendCommandKey(try key("a", keyCode: 0, .command, in: window), to: window)
         spin()
-        print("[DEBUG-cmda] after ⌘A: tookIt=\(tookIt) ticked=\(model.state.tickedCount) menuSent=\(sent.titles) "
-              + "active=\(NSApp.isActive) keyIsWindow=\(NSApp.keyWindow === window)")
         let tickedByKey = model.state.tickedCount
+        print("[DEBUG-cmda] ⌘A before: \(before)")
+        print("[DEBUG-cmda] ⌘A after: tookIt=\(tookIt) ticked=\(tickedByKey) menuSent=\(sent.titles) \(debugState(window))")
         if tickedByKey == 0 {
-            RunLoop.main.run(until: Date().addingTimeInterval(1))
             let direct = window.performKeyEquivalent(with: try key("a", keyCode: 0, .command, in: window))
             spin()
-            print("[DEBUG-cmda] retry via window.performKeyEquivalent after 1 s: took=\(direct) "
+            print("[DEBUG-cmda] ⌘A retry via window.performKeyEquivalent: took=\(direct) "
                   + "ticked=\(model.state.tickedCount) menuSent=\(sent.titles)")
         }
 
@@ -176,5 +155,65 @@ final class CleanUpKeyRoutingTests: XCTestCase {
 
         XCTAssertEqual(ticked(), false, "Space unticked the selected row")
         XCTAssertNil(model.quickLookURL, "Space is not Quick Look")
+    }
+
+    // MARK: [DEBUG-cmda] probes, removed before merge
+
+    final class SentByMenu: @unchecked Sendable {
+        var titles: [String] = []
+        private var observer: (any NSObjectProtocol)?
+        init() {
+            observer = NotificationCenter.default.addObserver(forName: NSMenu.didSendActionNotification, object: nil,
+                                                              queue: nil) { [unowned self] note in
+                titles.append((note.userInfo?["MenuItem"] as? NSMenuItem)?.title ?? "?")
+            }
+        }
+        func stop() { observer.map(NotificationCenter.default.removeObserver) }
+    }
+
+    private func debugState(_ window: NSWindow) -> String {
+        "active=\(NSApp.isActive) keyIsWindow=\(NSApp.keyWindow === window) windowIsKey=\(window.isKeyWindow) "
+            + "mainIsWindow=\(NSApp.mainWindow === window) "
+            + "firstResponder=\(window.firstResponder.map { "\(type(of: $0))" } ?? "nil")"
+    }
+
+    /// The real-Mac route: the app active and the Clean Up window key, ⌘A and ⌘W through `NSApp.sendEvent`.
+    func testZZDebugKeyWindowRoute() throws {
+        let restoreMenu = ensureMenuCompetes()
+        defer { restoreMenu() }
+        let model = listedModel()
+        model.selectNone(.duplicates)
+        var closes = 0
+        let (window, windows) = try show(model, close: { closes += 1 })
+        defer { windows.close(id: CleanUpView.windowID) }
+        let deadline = Date().addingTimeInterval(5)
+        while NSApp.keyWindow !== window, Date() < deadline {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        }
+        print("[DEBUG-cmda] probe key state: \(debugState(window))")
+        let sent = SentByMenu()
+        defer { sent.stop() }
+
+        NSApp.sendEvent(try key("a", keyCode: 0, .command, in: window))
+        spin()
+        print("[DEBUG-cmda] probe ⌘A via NSApp.sendEvent: ticked=\(model.state.tickedCount) menuSent=\(sent.titles) "
+              + debugState(window))
+        model.selectNone(.duplicates)
+        let direct = window.performKeyEquivalent(with: try key("a", keyCode: 0, .command, in: window))
+        spin()
+        print("[DEBUG-cmda] probe ⌘A via window.performKeyEquivalent: took=\(direct) ticked=\(model.state.tickedCount) "
+              + "menuSent=\(sent.titles)")
+        model.selectNone(.duplicates)
+        let menuTook = NSApp.mainMenu?.performKeyEquivalent(with: try key("a", keyCode: 0, .command, in: window))
+        spin()
+        print("[DEBUG-cmda] probe ⌘A via mainMenu.performKeyEquivalent: took=\(String(describing: menuTook)) "
+              + "ticked=\(model.state.tickedCount) menuSent=\(sent.titles)")
+
+        NSApp.sendEvent(try key("w", keyCode: 13, .command, in: window))
+        spin()
+        print("[DEBUG-cmda] probe ⌘W via NSApp.sendEvent: closes=\(closes) visible=\(window.isVisible) "
+              + "menuSent=\(sent.titles)")
     }
 }
