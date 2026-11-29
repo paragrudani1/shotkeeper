@@ -113,6 +113,33 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   headers; scrolling 1,000 rows; both Keyboard navigation settings; VoiceOver. **Listing time on a few thousand
   files is not measured yet** (spec "Exact duplicates", "Further Notes"): add the numbers here when measured.
 
+## Ticket 04: record opens
+- 2026-11-29: **the rule is core's `ScreenshotAction.countsAsOpen`**, and the one entry point is
+  `ScreenshotProcessor.recordOpened(rowID:after:)`. It writes nothing for an action that doesn't count, so an extra
+  app call can't add an open. `recordOpened(at:after:)` (by file) only finds the row, for the toast's Edit name, which
+  holds a URL. `SearchKey.action` maps keys to actions. Space maps to nil (Quick Look or a typed space).
+- 2026-11-29: **where each open is recorded, always after the action succeeded:**
+  - `SearchResultActions`: Open, Reveal, Copy Image, Copy Text (only `.copy`; no text, failed or a dropped late copy
+    record nothing), Quick Look (when `openQuickLook` shows it), and drag out (`draggingSession(_:endedAt:operation:)`
+    with a non-empty operation; a refused or cancelled drop records nothing).
+  - The menu's Recent rows: Open, and ⌥ for Reveal.
+  - `FileActions`: Edit name (toast and search) and Use This Name, counted as renaming.
+  - The coordinator: Analyze Again on `.updated` only. `.notSaved`, refused and skipped are not successes.
+  - Clean Up (05–09) never calls it.
+- 2026-11-29: **a decision for review:** moving the selection while Quick Look shows is `select`, not an open. Only
+  opening Quick Look counts, for the row selected then. The spec counts "Quick Look (Space/⌘Y)", and arrowing through
+  previews is closer to browsing results.
+- 2026-11-29: **`opensRecordedSince`** is set in `AppCoordinator.openStorage()` once the index opens, through
+  `AppSettings.startCountingOpens(at:)` (only when nil). It is saved and also put in `settings` in memory, so a later
+  Settings change can't write it back as nil. If the index never opens, nothing can be recorded, and it stays unset.
+- 2026-11-29: **`process` and opens:** `process` can only meet an open of a `done` row when the file's content changed.
+  The same content is skipped as `.alreadyIndexed` before any save. 01's rule then drops the open, because it was of
+  the old image. An open after the new save survives stale saves (`RecordOpenedTests`). Analyze Again racing an open
+  keeps it.
+- 2026-11-29: **not done yet:** real-Mac check 8, for Shotkeeper rows only (`last_opened_at` and
+  `kMDItemLastUsedDate` after Shotkeeper's Open and Quick Look), and whether search results flicker on Quick Look's
+  `.updated`. No coalescing was added, because no flicker has been seen.
+
 ## Verification
 - 2026-11-28 (ticket 01): `SCRATCH=.build/linux-cu-01 scripts/test-linux.sh` green, 857 tests; `scripts/lint.sh` ok.
   `macos-app` CI: see the PR.
@@ -130,3 +157,4 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   tests (1 skipped); `scripts/lint.sh` ok, no bare test `for await`. **`macos-app` CI did not run** for the push
   (`8e7ef1d`): `ci.yml`'s push trigger lists `'t3/clean-up'`, but the branch is `t3/cleanup`, and no PR is open from
   it. Not worked around; to fix in `ci.yml` or by opening the integration PR.
+- 2026-11-29 (ticket 04): `SCRATCH=.build/linux-cu-04 scripts/test-linux.sh` green, 875 tests; `scripts/lint.sh` ok.

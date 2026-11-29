@@ -221,4 +221,42 @@ final class SearchKeyMapTests: XCTestCase {
         XCTAssertNil(SearchKeyMap.plain(keyCode: 51, modifiers: [.option]), "⌥⌫ deletes a word in the field")
         XCTAssertNil(SearchKeyMap.plain(keyCode: 51, modifiers: [.command]))
     }
+
+    // MARK: Which actions count as an open (clean-up ticket 04)
+
+    /// Spec "\"Never opened\"": open, Quick Look, reveal, copy image, copy text, drag out, edit name and Analyze Again
+    /// count; being selected or shown, a filter, an Undo and anything in the Clean Up window don't.
+    func testEachActionSaysWhetherItCountsAsAnOpen() {
+        let expected: [ScreenshotAction: Bool] = [
+            .open: true, .quickLook: true, .reveal: true, .copyImage: true, .copyText: true, .dragOut: true,
+            .editName: true, .analyzeAgain: true,
+            .select: false, .shown: false, .filter: false, .undo: false, .cleanUp: false,
+        ]
+        XCTAssertEqual(Set(expected.keys), Set(ScreenshotAction.allCases), "every action is decided here")
+        for action in ScreenshotAction.allCases {
+            XCTAssertEqual(action.countsAsOpen, expected[action], "\(action)")
+        }
+    }
+
+    /// Every bound key maps to its action; Space is left to the panel (Quick Look or a typed space), so it never
+    /// counts by itself, and nor do Esc and ⌫.
+    func testEachSearchKeyMapsToItsAction() {
+        let expected: [SearchKey: ScreenshotAction?] = [
+            .up: .select, .down: .select, .open: .open, .close: nil, .space: nil, .copyImage: .copyImage,
+            .reveal: .reveal, .quickLook: .quickLook, .dateFilter: .filter, .sourceFilter: .filter,
+            .deleteBackward: nil, .copyText: .copyText, .editName: .editName, .analyzeAgain: .analyzeAgain,
+        ]
+        for binding in SearchKeyMap.bindings {
+            if case .chip = binding.key {
+                XCTAssertEqual(binding.key.action, .filter)
+                XCTAssertFalse(binding.key.countsAsOpen)
+                continue
+            }
+            guard let action = expected[binding.key] else { return XCTFail("decide \(binding.key) here") }
+            XCTAssertEqual(binding.key.action, action, "\(binding.key)")
+            XCTAssertEqual(binding.key.countsAsOpen, action?.countsAsOpen ?? false, "\(binding.key)")
+        }
+        let counted = Set(SearchKeyMap.bindings.map(\.key).filter(\.countsAsOpen))
+        XCTAssertEqual(counted, [.open, .copyImage, .reveal, .quickLook, .copyText, .editName, .analyzeAgain])
+    }
 }

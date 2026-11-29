@@ -42,6 +42,7 @@ extension FileActions {
         }
         do {
             let result = try processor.rename(rowID: rowID, to: title, asSuggestedTitle: true)
+            processor.recordOpened(rowID: rowID, after: .editName)
             host?.clearMessageAfterSuccess()
             host?.refreshHistory()
             return .success(toast.edited(to: result.finalURL, undoRecordID: result.undoRecordID))
@@ -55,6 +56,7 @@ extension FileActions {
         let result = try await Task.detached {
             try processor.rename(rowID: rowID, to: name, asSuggestedTitle: asSuggestedTitle)
         }.value
+        processor.recordOpened(rowID: rowID, after: .editName)
         host?.clearMessageAfterSuccess()
         host?.refreshHistory()
         return result

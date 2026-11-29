@@ -45,7 +45,7 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
   `trashed_from`), the `trashed` status, the first per-column upsert rule, `recordOpened` / `markTrashed` /
   `markPutBack` / `remove`, and the rule that every entry point acting on a row requires `done` (2026-11-28); ticket
   05 the Clean Up window's duplicates plan, scope details and design departures (2026-11-28), and its review fixes:
-  closing stops the check, hard links, fingerprint order, hidden folders, key routing test (2026-11-29).
+  closing stops the check, hard links, fingerprint order, hidden folders, key routing test (2026-11-29); ticket 04: which actions count as an open (core `ScreenshotAction`), `recordOpened(rowID:after:)`, `opensRecordedSince` (2026-11-29).
 - [shortcuts-spotlight](shortcuts-spotlight.md): wave 3 (Shortcuts actions, Spotlight): Parag's D1 = macOS 15
   and D2 = rely on macOS Spotlight (no Core Spotlight), `[IntentFile]` not `FileEntity`, the privacy rules (on the
   Mac, no `UploadConsent`, counts and timings only in logs); ticket 02's core `FindScreenshotsRequest`, the

@@ -89,11 +89,19 @@ final class FileActions {
         guard let processor else { return .failure(Self.indexNotOpen) }
         do {
             let result = try processor.rename(toast.currentURL, to: name)
+            processor.recordOpened(at: result.finalURL, after: .editName)
             host?.clearMessageAfterSuccess()
             host?.refreshHistory()
             return .success(toast.edited(to: result.finalURL, undoRecordID: result.undoRecordID))
         } catch {
             return .failure(UserFacingError.problem(for: error))
         }
+    }
+
+    /// The user did `action` with row `rowID` and it succeeded: records an open when the action counts as one
+    /// (core `ScreenshotProcessor.recordOpened(rowID:after:)`, clean-up ticket 04). The search panel, the menu's
+    /// Recent rows and Analyze Again's result come here; Edit name and Use This Name record in this type.
+    func recordOpened(rowID: Int64, after action: ScreenshotAction) {
+        processor?.recordOpened(rowID: rowID, after: action)
     }
 }
