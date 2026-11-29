@@ -1042,3 +1042,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   six owed items: error order, put-back before hash lookup, `markPutBack` caller check, split "Moved back" wording,
   `.trashedWithoutLocation` rows, and no listing of the Trash. Next: ticket 10 integration, the final review, and the
   release as 0.4.0.
+- 2026-11-29: The clean-up 09 agent opened PR 63 (head `e609c36`, 1063 Linux tests; macos-app green at `f7e4b43`).
+  All six owed items are done. It found and fixed a real bug: `UndoLog` checked the Trash path with `fileExists`,
+  which returns false on EPERM, so a TCC-blocked Trash looked emptied. Its decisions to review: a hand put-back also
+  gets a `gone` line, Finder's "keep both" name is assumed to be "Invoice 2.png" (undocumented; real-Mac check 1), and
+  it wrote its own wording for cases design §8 doesn't cover. A high-effort review started.
