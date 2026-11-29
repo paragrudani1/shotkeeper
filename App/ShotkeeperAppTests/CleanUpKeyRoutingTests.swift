@@ -113,7 +113,8 @@ final class CleanUpKeyRoutingTests: XCTestCase {
         XCTAssertGreaterThan(model.state.tickedCount, 0, "⌘A ticked every extra copy in the selected section")
     }
 
-    /// [DEBUG-cmda] the same scenario 15 times, to measure how often ⌘A ticks nothing.
+    /// [DEBUG-cmda] 15 Clean Up windows with every copy ticked: does ⌘A ever untick (⇧⌘A's Select None)?
+    /// Then ⇧⌘A (characters "A", ⌘⇧) with nothing ticked: does it ever tick (⌘A's Select All)?
     func testCommandAZDebugRepeat() throws {
         let restoreMenu = ensureMenuCompetes()
         defer { restoreMenu() }
@@ -122,23 +123,48 @@ final class CleanUpKeyRoutingTests: XCTestCase {
             let model = listedModel()
             var beeps = 0
             model.beep = { beeps += 1 }
-            model.selectNone(.duplicates)
+            model.selectAll(.duplicates)
+            let all = model.state.tickedCount
             let (window, windows) = try show(model, close: {})
-            let tookIt = sendCommandKey(try key("a", keyCode: 0, .command, in: window), to: window)
+            _ = sendCommandKey(try key("a", keyCode: 0, .command, in: window), to: window)
             spin()
-            let ticked = model.state.tickedCount
-            var line = "tookIt=\(tookIt) ticked=\(ticked) beeps=\(beeps)"
-            if ticked == 0 {
-                line += " selection=\(model.state.selection ?? "nil") \(debugState(window))"
-                let again = window.performKeyEquivalent(with: try key("a", keyCode: 0, .command, in: window))
-                spin()
-                line += " again: took=\(again) ticked=\(model.state.tickedCount) beeps=\(beeps)"
-            }
-            outcomes.append(line)
+            let afterA = model.state.tickedCount
+            model.selectNone(.duplicates)
+            _ = sendCommandKey(try key("A", keyCode: 0, [.command, .shift], in: window), to: window)
+            spin()
+            outcomes.append("all=\(all) after⌘A=\(afterA) after⇧⌘A(from 0)=\(model.state.tickedCount) beeps=\(beeps)")
             windows.close(id: CleanUpView.windowID)
         }
-        let failed = outcomes.filter { $0.contains("ticked=0 ") }.count
-        print("[DEBUG-cmda] repeat: \(failed)/15 ticked nothing\n" + outcomes.joined(separator: "\n"))
+        let flipped = outcomes.filter { !$0.contains("after⌘A=4 ") }.count
+        print("[DEBUG-cmda] repeat: \(flipped)/15 windows where ⌘A did not keep 4 ticked\n"
+              + outcomes.joined(separator: "\n"))
+    }
+
+    /// [DEBUG-cmda] SwiftUI alone: two hidden buttons on "a", ⌘ and ⇧⌘, in 20 fresh windows; which runs for ⌘A?
+    func testCommandAZDebugSwiftUIOnly() throws {
+        final class Hits { var plain = 0, shifted = 0 }
+        var lines: [String] = []
+        for _ in 0..<20 {
+            let hits = Hits()
+            let windows = WindowPresenter()
+            windows.show(id: "probe", title: "Probe", size: NSSize(width: 200, height: 100)) {
+                ZStack {
+                    Button("") { hits.plain += 1 }.keyboardShortcut("a", modifiers: .command)
+                    Button("") { hits.shifted += 1 }.keyboardShortcut("a", modifiers: [.command, .shift])
+                }
+                .frame(width: 0, height: 0).opacity(0)
+            }
+            let window = try XCTUnwrap(windows.window(id: "probe"))
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            let took = window.performKeyEquivalent(with: try key("a", keyCode: 0, .command, in: window))
+            spin()
+            lines.append("took=\(took) plain=\(hits.plain) shifted=\(hits.shifted)")
+            windows.close(id: "probe")
+        }
+        let wrong = lines.filter { $0.contains("shifted=1") }.count
+        print("[DEBUG-cmda] SwiftUI-only: \(wrong)/20 windows ran the ⇧⌘A button for ⌘A\n" + lines.joined(separator: "\n"))
     }
 
     func testCommandWIsTheWindowsCloseNotTheMenus() throws {
