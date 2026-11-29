@@ -171,7 +171,7 @@ struct CleanUpCopyRow: View {
             if let note = copy.note {
                 Text(note.text)
                     .font(.system(size: 11, weight: note.isBrand ? .medium : .regular))
-                    .foregroundStyle(note.isBrand ? Brand.indigoText : Brand.secondaryText)
+                    .foregroundStyle(note.isBrand ? Brand.indigoText : note.isWarning ? Brand.warningText : Brand.secondaryText)
                     .lineLimit(1)
                     .fixedSize()
             }

@@ -233,6 +233,12 @@ extension ScreenshotProcessor {
         return UndoAction(records: active.filter { $0.batch == batch })
     }
 
+    /// The kinds of the undoable records among `ids` (read before an Undo, so a failure can be worded by kind).
+    public func undoKinds(of ids: [UUID]) -> Set<UndoKind> {
+        let wanted = Set(ids)
+        return Set(((try? undoLog.records()) ?? []).filter { wanted.contains($0.id) }.map(\.kind))
+    }
+
     /// The menu's Undo: the newest record (throws its `UndoError`, as `undoLast()`), or its whole batch newest first
     /// in one action (`undo(ids:)`: reads the log once, keeps going after a failure and returns the failed ids).
     /// The index side of a `.trash` record is clean-up ticket 07's (`undo` branches on kind there).

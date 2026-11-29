@@ -2,7 +2,7 @@ import Foundation
 
 /// A ⌘ key of the Clean Up window (design §11). The app performs it (`CleanUpCheck.perform(_:close:)`).
 public enum CleanUpKey: Hashable, Sendable, CaseIterable {
-    case keep, quickLook, reveal, selectAll, selectNone, showOnlyTicked, stop, moveToTrash, close, checkAgain
+    case keep, quickLook, reveal, selectAll, selectNone, showOnlyTicked, stop, moveToTrash, undo, close, checkAgain
 }
 
 /// The Clean Up window's ⌘ keys and their lookup. The window matches them in `performKeyEquivalent` with the exact
@@ -14,7 +14,8 @@ public enum CleanUpKey: Hashable, Sendable, CaseIterable {
 public enum CleanUpKeyMap {
     /// ⌘ plus a character (lower-case ASCII), and ⌘⌫ by key code (`moveToTrash`).
     public static let commandKeys: [Character: CleanUpKey] = [
-        "k": .keep, "y": .quickLook, "r": .reveal, "a": .selectAll, "t": .showOnlyTicked, ".": .stop, "w": .close,
+        "k": .keep, "y": .quickLook, "r": .reveal, "a": .selectAll, "t": .showOnlyTicked, ".": .stop, "z": .undo,
+        "w": .close,
     ]
     /// ⇧⌘ plus a lower-case ASCII letter.
     public static let shiftCommandKeys: [Character: CleanUpKey] = ["a": .selectNone, "r": .checkAgain]

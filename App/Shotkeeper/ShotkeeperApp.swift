@@ -233,6 +233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .processExisting: Task { _ = await coordinator.capture.processExistingScreenshots() }
         case .cleanUp: showCleanUp()
         case .stopSorting: coordinator.fileActions.sorting.stop()
+        case .stopMovingToTrash: coordinator.fileActions.cleanUp.stopMoving()
         case .readExistingText: confirmReadExistingText()
         case .stopReadingText: Task { await coordinator.existingText.stop() }
         case .search: showSearch()

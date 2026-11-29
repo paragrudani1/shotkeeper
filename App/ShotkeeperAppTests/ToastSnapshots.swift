@@ -34,6 +34,20 @@ enum ToastSnapshots {
                     timestamp: Fixtures.now, from: "/Users/parag/Pictures/Screenshots/Invoice from Acme.png",
                     to: "/Users/parag/Pictures/Screenshots/Receipts/Invoice from Acme.png", batch: UUID())])))
             },
+            // Clean-up ticket 07 (design §8): Move to Trash summaries and the "Moved back" toasts after Undo.
+            UISnapshot("toast-trash-batch") { Fixtures.trashToast(moved: 12) },
+            UISnapshot("toast-trash-one") { Fixtures.trashToast(moved: 1) },
+            UISnapshot("toast-trash-left") {
+                Fixtures.trashToast(moved: 11, left: [.init(path: "/x", reason: .changedSinceListed)])
+            },
+            UISnapshot("toast-trash-stopped") { Fixtures.trashToast(moved: 4, stoppedLeft: 8) },
+            UISnapshot("toast-trash-none") {
+                Fixtures.trashToast(moved: 0, left: (1...2).map { .init(path: "/\($0)", reason: .noTrashOnVolume) })
+            },
+            UISnapshot("toast-moved-back-trash") { Fixtures.toast(.restored(Fixtures.movedBackFromTrash(12))) },
+            UISnapshot("toast-moved-back-partial") {
+                Fixtures.toast(.restored(Fixtures.movedBackFromTrash(10, failed: 2)))
+            },
             UISnapshot("toast-batch-no-skipped") { Fixtures.toast(.batch(Fixtures.batch(excluded: 0))) },
             // Analyze Again finished while the search panel was hidden (wave 2 ticket 08, design §7).
             UISnapshot("toast-analyzed-again") { Fixtures.toast(Fixtures.analyzedAgain(.updated(
@@ -98,6 +112,30 @@ extension Fixtures {
     /// The sort's summary toast as the app shows it (`SortText.toast(for:)`).
     static func sortToast(_ report: SortReport) -> ToastContent {
         SortText.toast(for: report) ?? .error(ErrorToast(.sort, UserFacingProblem(message: "fixture has no toast")))
+    }
+
+    /// A Move to Trash run's toast as the app shows it (`TrashText.toast`).
+    static func trashToast(moved: Int, left: [TrashReport.Left] = [], stoppedLeft: Int? = nil) -> some View {
+        let names = ["Invoice from Acme Cloud Services", "Boarding pass for flight to Lisbon", "Slack thread about the launch plan"]
+        let files = (0..<moved).map { n in
+            TrashReport.Moved(from: "/Users/parag/Desktop/\(names[n % 3]) \(n).png",
+                              trashPath: "/Users/parag/.Trash/\(names[n % 3]) \(n).png", size: 2_400_000,
+                              title: names[n % 3], undoRecordID: UUID())
+        }
+        let report = TrashReport(dryRun: false, moved: files, left: left, stopped: stoppedLeft != nil,
+                                 notTried: (0..<(stoppedLeft ?? 0)).map { "/Users/parag/Desktop/left \($0).png" },
+                                 batch: UUID())
+        return toast(TrashText.toast(report) ?? .error(ErrorToast(.trash, UserFacingProblem(message: "no toast"))))
+    }
+
+    /// "Moved back" after Undo All of a clean-up run.
+    static func movedBackFromTrash(_ count: Int, failed: Int = 0) -> RestoredToast {
+        let batch = UUID()
+        let records = (0..<count).map { n in
+            UndoRecord(kind: .trash, timestamp: now, from: "/Users/parag/Desktop/Copy \(n).png",
+                       to: "/Users/parag/.Trash/Copy \(n).png", batch: batch)
+        }
+        return RestoredToast(restored: records, failedCount: failed, backInSearch: count)
     }
 
     static func batch(excluded: Int) -> BatchToast {

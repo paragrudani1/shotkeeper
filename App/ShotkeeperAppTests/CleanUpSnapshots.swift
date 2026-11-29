@@ -36,6 +36,22 @@ enum CleanUpSnapshots {
                 Fixtures.cleanUp(Fixtures.cleanUpPlan(groups: Fixtures.cleanUpTwoGroups, neverOpened: []))
             },
             UISnapshot("cleanup-empty-both") { Fixtures.cleanUp(Fixtures.cleanUpPlan(groups: [], neverOpened: [])) },
+            // Move to Trash (ticket 07, design §5.6, §6, §7).
+            UISnapshot("cleanup-moving") { Fixtures.cleanUpRun(.moving) },
+            UISnapshot("cleanup-finished") { Fixtures.cleanUpRun(.finished) },
+            UISnapshot("cleanup-finished-left") { Fixtures.cleanUpRun(.finishedLeft) },
+            // Tickets 06 and 07 together: ticked Never opened rows in a run, one moved and one left in place.
+            UISnapshot("cleanup-finished-never-opened") { Fixtures.cleanUpRun(.finishedNeverOpened) },
+            UISnapshot("cleanup-stopped") { Fixtures.cleanUpRun(.stopped) },
+            UISnapshot("cleanup-confirm") { Fixtures.cleanUpAlert(.confirm(Fixtures.cleanUpConfirmation(surprises: false))) },
+            UISnapshot("cleanup-confirm-surprises") {
+                Fixtures.cleanUpAlert(.confirm(Fixtures.cleanUpConfirmation(surprises: true)))
+            },
+            UISnapshot("cleanup-confirm-one") { Fixtures.cleanUpAlert(.confirm(Fixtures.cleanUpConfirmationOne)) },
+            UISnapshot("cleanup-nothing-can-move") {
+                Fixtures.cleanUpAlert(.nothingToMove(TrashText.nothingToMove(TrashReport(
+                    dryRun: true, left: (1...3).map { .init(path: "/\($0)", reason: .changedSinceListed) }))))
+            },
         ]
     }
 }
@@ -177,5 +193,126 @@ extension Fixtures {
         return CleanUpView(model: model)
             .frame(width: CleanUpView.size.width, height: CleanUpView.size.height)
             .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+/// A Move to Trash run in the window (ticket 07).
+enum CleanUpRunFixture {
+    case moving, finished, finishedLeft, stopped
+    /// Two duplicate copies and two Never opened rows ticked: three moved, the hotel booking left in place.
+    case finishedNeverOpened
+}
+
+@MainActor
+extension Fixtures {
+    static let cleanUpInvoice2 = cleanUpOrganized + "/Receipts/Invoice from Acme Cloud Services 2.png"
+    static let cleanUpConflict = cleanUpOrganized + "/Launch plan thread (conflicted copy).png"
+
+    static func cleanUpMoved(_ path: String, size: Int64 = 2_400_000, dry: Bool = false) -> TrashReport.Moved {
+        .init(from: path, trashPath: dry ? nil : "/Users/ann/.Trash/" + URL(fileURLWithPath: path).lastPathComponent,
+              size: size, undoRecordID: dry ? nil : UUID())
+    }
+
+    static func cleanUpRun(_ run: CleanUpRunFixture) -> some View {
+        var state = CleanUpReviewState(watchedName: "Desktop", organizedName: "Screenshots", format: cleanUpFormat)
+        state.startCheck()
+        state.finishCheck(run == .finishedNeverOpened ? cleanUpPlan(groups: cleanUpTwoGroups) : cleanUpPlan())
+        switch run {
+        case .moving:
+            state.startMoving(total: 12)
+            state.report(TrashProgress(total: 12, done: 4))
+        case .finished:
+            state.startMoving(total: 3)
+            state.finishMoving(TrashReport(dryRun: false, moved: [
+                cleanUpMoved(cleanUpInvoiceDesktop), cleanUpMoved(cleanUpInvoice2),
+                cleanUpMoved(cleanUpConflict, size: 845_000)], batch: UUID()))
+        case .finishedLeft:
+            state.startMoving(total: 3)
+            state.finishMoving(TrashReport(dryRun: false, moved: [cleanUpMoved(cleanUpInvoice2),
+                                                                  cleanUpMoved(cleanUpConflict, size: 845_000)],
+                                           left: [.init(path: cleanUpInvoiceDesktop, reason: .changedSinceListed)],
+                                           batch: UUID()))
+        case .finishedNeverOpened:
+            let hotel = cleanUpOrganized + "/Receipts/Hotel booking confirmation.png"
+            state.toggleTick(cleanUpBoardingPass)
+            state.toggleTick(hotel)
+            state.startMoving(total: 4)
+            state.finishMoving(TrashReport(dryRun: false, moved: [
+                cleanUpMoved(cleanUpInvoiceDesktop), cleanUpMoved(cleanUpInvoice2),
+                cleanUpMoved(cleanUpBoardingPass, size: 1_100_000)],
+                left: [.init(path: hotel, reason: .changedSinceListed)], batch: UUID()))
+        case .stopped:
+            state.startMoving(total: 3)
+            state.finishMoving(TrashReport(dryRun: false, moved: [cleanUpMoved(cleanUpInvoiceDesktop)], stopped: true,
+                                           notTried: [cleanUpInvoice2, cleanUpConflict], batch: UUID()))
+        }
+        let model = CleanUpCheck()
+        model.state = state
+        return CleanUpView(model: model)
+            .frame(width: CleanUpView.size.width, height: CleanUpView.size.height)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// The confirmation for the window's ticked copies (design §7), as the dry run would give it.
+    static func cleanUpConfirmation(surprises: Bool) -> TrashConfirmation {
+        // Typed steps: one long expression in this file timed out the type checker before (PR 54).
+        var moved: [TrashReport.Moved] = []
+        for n in 0..<9 {
+            let path: String = cleanUpOrganized + "/Copies/Copy \(n).png"
+            moved.append(cleanUpMoved(path, dry: true))
+        }
+        for n in 0..<3 {
+            let path: String = cleanUpDesktop + "/Old \(n).png"
+            moved.append(TrashReport.Moved(from: path, size: 1_100_000, inICloud: surprises))
+        }
+        moved[0].from = cleanUpInvoiceDesktop
+        moved[1].from = cleanUpInvoice2
+        moved[2].from = cleanUpConflict
+        let left: [TrashReport.Left] = surprises ? [.init(path: "/x", reason: .changedSinceListed),
+                                                    .init(path: "/y", reason: .keptCopyMissing)] : []
+        return TrashText.confirmation(TrashReport(dryRun: true, moved: moved, left: left), copies: 9, neverOpened: 3,
+                                      oneName: nil, oneKeptFolder: nil)
+    }
+
+    static var cleanUpConfirmationOne: TrashConfirmation {
+        TrashText.confirmation(TrashReport(dryRun: true, moved: [cleanUpMoved(cleanUpInvoiceDesktop, dry: true)]),
+                               copies: 1, neverOpened: 0, oneName: "Invoice from Acme Cloud Services",
+                               oneKeptFolder: "Screenshots › Receipts")
+    }
+
+    /// The native sheet alert (`CleanUpTrashAlert.make`), laid out and hosted for the snapshot.
+    static func cleanUpAlert(_ question: TrashQuestion) -> some View {
+        AlertSnapshotView(alert: CleanUpTrashAlert.make(question, thumbnail: { FakeThumbnails.image(for: $0, side: 64) }))
+    }
+}
+
+/// Hosts an `NSAlert`'s laid-out content view, so the CI snapshot shows the real alert the app builds.
+struct AlertSnapshotView: NSViewRepresentable {
+    let alert: NSAlert
+
+    func makeNSView(context: Context) -> NSView {
+        alert.layout()
+        let content = alert.window.contentView ?? NSView()
+        let size = alert.window.contentLayoutRect.size
+        content.removeFromSuperview()
+        let container = AlertBackdrop(frame: NSRect(origin: .zero, size: size))
+        content.frame = container.bounds
+        container.addSubview(content)
+        return container
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+        nsView.frame.size
+    }
+
+    /// The window background, resolved for the snapshot's appearance when it draws (the alert's own material
+    /// background doesn't render offscreen).
+    final class AlertBackdrop: NSView {
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.windowBackgroundColor.setFill()
+            bounds.fill()
+        }
     }
 }

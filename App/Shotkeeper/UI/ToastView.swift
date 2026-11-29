@@ -176,6 +176,29 @@ struct ToastView: View {
                         .help("Open Search")
                 }
             }
+        case .trashed(let toast):
+            // Clean-up's Move to Trash summary (design §8): the stack of moved files, a subline of up to two lines,
+            // and Undo All only: the files are gone from search, so there is no View in Search.
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    thumbnails(toast.thumbnailPaths, side: 52)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(toast.title).font(.system(size: 14, weight: .semibold)).lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.trailing, 22)
+                        Text(toast.subline).font(.system(size: 11)).foregroundStyle(Brand.secondaryText).lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                if toast.canUndo {
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        Button(toast.undoTitle, action: actions.undo).buttonStyle(PanelSecondaryButtonStyle())
+                            .help(toast.undoHelp)
+                    }
+                }
+            }
         case .error(let toast):
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 10) {

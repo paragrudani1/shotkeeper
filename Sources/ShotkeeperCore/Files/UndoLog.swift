@@ -1,8 +1,9 @@
 import Foundation
 
-/// What an `UndoRecord` did to its file. Until clean-up ticket 07, both are undone by the same no-replace move from `to`
-/// back to `from`; 07 gives `.trash` its own undo (`renameNoReplace` from the Trash URL: no folder recreation, no copy
-/// across volumes, `EXDEV` reported). Nothing writes a trash record before 07 (review of PR 53).
+/// What an `UndoRecord` did to its file, which decides how it is undone: a `.move` by the no-replace
+/// `FileOrganizer.move` from `to` back to `from`; a `.trash` by `FileOrganizer.putBackFromTrash`, one
+/// `renameNoReplace` from the stored Trash URL straight back to `from`: no folder is recreated, nothing is copied
+/// across volumes, and `EXDEV` is reported with the file left in the Trash (clean-up ticket 07, research §3).
 public enum UndoKind: String, Codable, Equatable, Sendable {
     /// A rename or move into a folder (every record before clean-up; the decode default for lines without a kind).
     case move
@@ -55,6 +56,10 @@ public enum UndoError: Error, Equatable, Sendable {
     case fileNotAtDestination(String)
     /// Something now exists at the original path; we will not replace it.
     case originalPathOccupied(String)
+    /// Only for a `.trash` record: the rename back from the Trash failed with `errno` (`EXDEV`: another volume;
+    /// `ENOENT`: the original folder is gone; `EPERM`: the Trash can't be reached). The file is still in the Trash and
+    /// the record stays undoable. Ticket 09 gives each errno its own message.
+    case cannotMoveBack(String, errno: Int32)
 }
 
 /// Append-only JSONL log of renames/moves. One line per event:
@@ -93,7 +98,7 @@ public final class UndoLog: @unchecked Sendable {
     }
 
     /// Logs a move to the Trash (`.trash`): `to` is the file's URL in the Trash (the trash primitive's resulting URL).
-    /// Undone like a move: the no-replace move from `to` back to `from`.
+    /// Undone by `FileOrganizer.putBackFromTrash` (`renameNoReplace` from `to` to `from`, nothing else).
     @discardableResult
     public func appendTrash(from: URL, to: URL, at timestamp: Date = Date(), batch: UUID? = nil) throws -> UndoRecord {
         try append(.trash, from: from, to: to, at: timestamp, batch: batch)
@@ -221,7 +226,8 @@ public final class UndoLog: @unchecked Sendable {
         try markUndone(record, at: timestamp, flush: true)
     }
 
-    /// The no-replace move from `to` back to `from`; nothing is written to the log.
+    /// The no-replace move from `to` back to `from` (for a `.trash` record: the rename back from the Trash); nothing
+    /// is written to the log.
     private func moveBack(_ record: UndoRecord, moves: [UndoRecord]) throws {
         // A later move put another file at the same path (ours was deleted or moved away in between): the file
         // there now is not the one this record moved, so it must not be "put back".
@@ -232,10 +238,18 @@ public final class UndoLog: @unchecked Sendable {
         let fm = FileManager.default
         guard fm.fileExists(atPath: record.to) else { throw UndoError.fileNotAtDestination(record.to) }
         guard !fm.fileExists(atPath: record.from) else { throw UndoError.originalPathOccupied(record.from) }
+        let to = URL(fileURLWithPath: record.to), from = URL(fileURLWithPath: record.from)
         do {
-            try organizer.move(URL(fileURLWithPath: record.to), to: URL(fileURLWithPath: record.from))
+            switch record.kind {
+            case .move: try organizer.move(to, to: from)
+            case .trash: try organizer.putBackFromTrash(to, to: from)
+            }
         } catch FileOrganizerError.destinationExists {
             throw UndoError.originalPathOccupied(record.from)  // appeared between the check and the rename
+        } catch FileOrganizerError.sourceMissing {
+            throw UndoError.fileNotAtDestination(record.to)
+        } catch FileOrganizerError.io(_, _, let errno) where record.kind == .trash {
+            throw UndoError.cannotMoveBack(record.from, errno: errno)
         }
     }
 

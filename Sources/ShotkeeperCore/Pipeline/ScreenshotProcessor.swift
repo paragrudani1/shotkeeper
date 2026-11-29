@@ -69,11 +69,15 @@ public struct UndoBatchResult: Equatable, Sendable {
     /// The undo log could not be written or flushed after files were put back (`UndoLog.BatchUndo.logError`). The
     /// files in `restored` are back and the index follows them either way; nil when the log was written.
     public var logProblem: String?
+    /// Restored `.trash` records whose index row came back (`markPutBack`): the "Moved back" toast says "in search
+    /// again" only when this is over 0. A rowless duplicate comes back without a row, as before.
+    public var backInSearch: Int
 
-    public init(restored: [UndoRecord], failed: [UUID], logProblem: String? = nil) {
+    public init(restored: [UndoRecord], failed: [UUID], logProblem: String? = nil, backInSearch: Int = 0) {
         self.restored = restored
         self.failed = failed
         self.logProblem = logProblem
+        self.backInSearch = backInSearch
     }
 }
 
@@ -301,25 +305,25 @@ public final class ScreenshotProcessor: Sendable {
     // MARK: Undo
 
     /// Undo the most recent rename/move, point the index back at the original path, and flag the file so it is
-    /// never processed again.
+    /// never processed again. A `.trash` record puts the row back instead, unflagged (`recordUndone`).
     @discardableResult
     public func undoLast() throws -> UndoRecord {
         let record = try undoLog.undoLast(at: now())
-        recordRestored(record)
+        recordUndone(record)
         return record
     }
 
     @discardableResult
     public func undo(id: UUID) throws -> UndoRecord {
         let record = try undoLog.undo(id: id, at: now())
-        recordRestored(record)
+        recordUndone(record)
         return record
     }
 
     /// Undoes `ids` newest first (the reverse of the given order), so a rename made on top of an earlier one is
     /// undone before it. Keeps going after a failure; the failed ids are returned.
     /// The log is read once for the whole list (`UndoLog.undo(ids:at:)`). Every file that is back gets its index
-    /// update (`recordRestored`), even when the log could not be written or flushed afterwards (`logProblem`).
+    /// update (`recordUndone`), even when the log could not be written or flushed afterwards (`logProblem`).
     public func undo(ids: [UUID]) -> UndoBatchResult {
         let batch: UndoLog.BatchUndo
         do {
@@ -327,9 +331,9 @@ public final class ScreenshotProcessor: Sendable {
         } catch {
             return UndoBatchResult(restored: [], failed: ids.reversed())  // the log could not be read: nothing moved
         }
-        batch.restored.forEach(recordRestored)
+        let backInSearch = batch.restored.filter { recordUndone($0) }.count
         return UndoBatchResult(restored: batch.restored, failed: batch.failed,
-                               logProblem: batch.logError.map { String(describing: $0) })
+                               logProblem: batch.logError.map { String(describing: $0) }, backInSearch: backInSearch)
     }
 
     // MARK: Opens (clean-up ticket 04)
@@ -417,6 +421,23 @@ public final class ScreenshotProcessor: Sendable {
     /// Stop of "Read Text in Existing Screenshots…" that happened meanwhile.
     private func recordTitle(_ title: String, source: TitleSource, note: String?, at path: String) {
         _ = try? index.recordTitle(path: path, title: title, source: source, note: note)
+    }
+
+    /// After an undo, by the record's kind (clean-up spec "`ScreenshotProcessor.undo` branches on kind"):
+    /// - `.move`: `recordRestored`, which flags the file `restored_by_undo`;
+    /// - `.trash`: `markPutBack` (status `done`, path back, `trashed_from` cleared, `.updated`). **Not** flagged:
+    ///   putting a file back means "as it was", and this record never renamed it. A rowless copy (or one whose row
+    ///   followed the kept copy) gets no row, as before.
+    /// - Returns: for `.trash`, whether a row came back.
+    @discardableResult
+    private func recordUndone(_ record: UndoRecord) -> Bool {
+        switch record.kind {
+        case .move:
+            recordRestored(record)
+            return false
+        case .trash:
+            return (try? index.markPutBack(trashPath: record.to, originalPath: record.from)) == true
+        }
     }
 
     /// After an undo: the index follows the file back, and the file is flagged so neither the watcher (which sees

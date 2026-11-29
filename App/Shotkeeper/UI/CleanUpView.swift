@@ -69,7 +69,11 @@ struct CleanUpView: View {
             CleanUpCenteredState(symbol: "exclamationmark.octagon.fill", tint: Brand.errorText,
                                  title: CleanUpText.indexErrorTitle, message: CleanUpText.indexErrorMessage)
         case .list:
+            // Moving: dimmed to 50% and disabled (design §6); the footer has the progress and Stop.
             CleanUpList(model: model)
+                .opacity(state.isMoving ? 0.5 : 1)
+                .disabled(state.isMoving)
+                .accessibilityHidden(state.isMoving)
         }
     }
 }
@@ -105,7 +109,9 @@ struct CleanUpHeader: View {
     }
 }
 
-/// Footer (design §5.6): the stack of ticked screenshots, the count and size, Show Only Ticked, Move to Trash….
+/// Footer (design §5.6): the stack of ticked screenshots, the count and size, Show Only Ticked, Move to Trash…; while
+/// the dry run takes over 0.3 s "Checking 12 files…"; while moving the progress and Stop; after a run its line and
+/// Undo All; after Undo All "12 screenshots are back where they were."
 struct CleanUpFooter: View {
     let model: CleanUpCheck
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -113,30 +119,69 @@ struct CleanUpFooter: View {
     var body: some View {
         let state = model.state
         HStack(spacing: 10) {
-            if state.tickedCount > 0 {
-                CleanUpStack(paths: state.stackPaths)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: state.stackPaths)
-            }
-            Text(state.footerText)
-                .font(.system(size: 13))
-                .foregroundStyle(state.tickedCount > 0 ? AnyShapeStyle(HierarchicalShapeStyle.primary) : AnyShapeStyle(Brand.secondaryText))
-                .monospacedDigit()
-            if state.showsTickedToggle {
-                Button(state.showOnlyTicked ? CleanUpText.showAll : CleanUpText.showOnlyTicked) {
-                    model.toggleShowOnlyTicked()
+            switch state.trashRun {
+            case .checking where model.showsCheckingLine:
+                ProgressView().controlSize(.small)
+                Text(state.footerStatus).font(.system(size: 13)).monospacedDigit()
+            case .moving(let progress):
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(state.footerStatus).font(.system(size: 13)).monospacedDigit()
+                    ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1)))
+                        .progressViewStyle(.linear)
+                        .frame(maxWidth: 260)
                 }
-                .buttonStyle(PanelSecondaryButtonStyle())
-                .help("\(state.showOnlyTicked ? CleanUpText.showAll : CleanUpText.showOnlyTicked) (⌘T)")
+                .accessibilityElement(children: .combine)
+            case .finished, .movedBack:
+                Text(state.footerStatus).font(.system(size: 13)).monospacedDigit()
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            case .none, .checking:
+                ticked(state)
             }
             Spacer(minLength: 8)
+            button(state)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 54)
+    }
+
+    @ViewBuilder private func ticked(_ state: CleanUpReviewState) -> some View {
+        if state.tickedCount > 0 {
+            CleanUpStack(paths: state.stackPaths)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: state.stackPaths)
+        }
+        Text(state.footerText)
+            .font(.system(size: 13))
+            .foregroundStyle(state.tickedCount > 0 ? AnyShapeStyle(HierarchicalShapeStyle.primary) : AnyShapeStyle(Brand.secondaryText))
+            .monospacedDigit()
+        if state.showsTickedToggle {
+            Button(state.showOnlyTicked ? CleanUpText.showAll : CleanUpText.showOnlyTicked) {
+                model.toggleShowOnlyTicked()
+            }
+            .buttonStyle(PanelSecondaryButtonStyle())
+            .help("\(state.showOnlyTicked ? CleanUpText.showAll : CleanUpText.showOnlyTicked) (⌘T)")
+        }
+    }
+
+    @ViewBuilder private func button(_ state: CleanUpReviewState) -> some View {
+        switch state.footerButton {
+        case .moveToTrash:
             Button(CleanUpText.moveToTrash) { model.moveToTrash() }
                 .buttonStyle(BrandPrimaryButtonStyle())
                 .disabled(!state.canMoveToTrash)
                 .help(CleanUpText.moveToTrashHelp)
                 .accessibilityLabel("Move to Trash, \(MenuText.screenshots(state.tickedCount))")
+        case .stop:
+            Button(TrashText.stop) { model.stopMoving() }
+                .buttonStyle(PanelSecondaryButtonStyle())
+                .keyboardShortcut(.cancelAction)
+                .help("Stop (Esc)")
+        case .undoAll:
+            Button(TrashText.undoAll) { model.undoAll() }
+                .buttonStyle(PanelSecondaryButtonStyle())
+                .help(TrashText.undoAllHelp)
+        case .none:
+            EmptyView()
         }
-        .padding(.horizontal, 16)
-        .frame(height: 54)
     }
 }
 
@@ -178,6 +223,7 @@ extension CleanUpCheck {
         case .showOnlyTicked: toggleShowOnlyTicked()
         case .stop: stop()
         case .moveToTrash: moveToTrash()
+        case .undo: undoLast()
         case .close: close()
         case .checkAgain:
             // The Check Again button is disabled while a check runs.
@@ -191,6 +237,8 @@ extension WindowPresenter {
     /// one forward doesn't. Closing the window any way (⌘W, the close button, the main menu's Close) stops a running
     /// check, so the walk never reads files for a window that is gone.
     /// - Returns: whether a check started.
+    /// Move to Trash's question is a native sheet on this window (`CleanUpTrashAlert`); a run goes on after the
+    /// window closes.
     @discardableResult
     func showCleanUp(check: CleanUpCheck, actions: CleanUpWindowActions) -> Bool {
         let wasShown = isShown(id: CleanUpView.windowID)
@@ -201,15 +249,21 @@ extension WindowPresenter {
     }
 
     /// Shows the Clean Up window, or brings it to the front, without starting a check (tests show a listed model).
+    /// Move to Trash's question is set up here too, so tests get the app's own sheet.
     func presentCleanUp(check: CleanUpCheck, actions: CleanUpWindowActions) {
         show(id: CleanUpView.windowID, title: CleanUpText.windowTitle, size: CleanUpView.size,
-             minSize: CleanUpView.minSize, frameAutosaveName: "CleanUp", onClose: { [weak check] in check?.stop() },
+             minSize: CleanUpView.minSize, frameAutosaveName: "CleanUp",
+             onClose: { [weak check] in check?.windowClosed() },
              commandKeys: { [weak check] event in
                  guard let check, let key = CleanUpKeyMap.command(event) else { return false }
                  check.perform(key, close: actions.close)
                  return true
              }) {
             CleanUpView(model: check, actions: actions)
+        }
+        check.windowOpened()
+        check.ask = { [weak self] question in
+            await CleanUpTrashAlert.ask(question, on: self?.window(id: CleanUpView.windowID))
         }
     }
 }

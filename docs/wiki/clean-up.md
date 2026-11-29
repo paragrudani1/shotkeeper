@@ -140,6 +140,14 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   `kMDItemLastUsedDate` after Shotkeeper's Open and Quick Look), and whether search results flicker on Quick Look's
   `.updated`. No coalescing was added, because no flicker has been seen.
 
+## Ticket 03: undo batches and trash records (lines from PR 53's body, added by ticket 07)
+- 2026-11-28 (ticket 03): **Undo record kinds.** `UndoRecord.kind` is `.move` or `.trash`; a line with no kind reads as a move, and 0.3.0's lines read unchanged (tested with the exact lines). `appendTrash` writes `{"kind":"trash",…,"batch"}`, undone by the same no-replace revert as a move. 0.3.0 reading a newer log skips `trash` and `gone` lines.
+  *Superseded 2026-11-29 (ticket 07):* a trash record is undone by `FileOrganizer.putBackFromTrash`, not the move's revert.
+- 2026-11-28 (ticket 03): **`gone` lines.** `UndoLog.markGone(id:)` hides a record like an undo, so the menu's Undo moves to the record before it. Undoing a gone record throws `fileNotAtDestination` without touching anything. No-op if already undone or gone; `notFound` for an unknown id.
+- 2026-11-28 (ticket 03): **Wave 2's sort menu changes.** The menu's Undo names the batch by its kind: "Undo Move to Trash: 12 screenshots" (one left: "Undo Move to Trash: <title>"), and "Undo Sort: N screenshots" only for a batch of move records. `RestoredToast.fromSort` also needs move records. Batch undo reuses wave 2's read-once `undo(ids:)`: 0.27 s for 1,000 records on the Linux box.
+- 2026-11-28 (ticket 03): **Open for 09 / 02.** `FileOrganizer.move` creates missing parent folders and copies across volumes on `EXDEV`; research §3 rules out both for putting a file back from the Trash. The trash undo still uses it, as the ticket says.
+  *Resolved 2026-11-29 (ticket 07):* see "Ticket 07" below.
+
 ## Ticket 06: Never opened
 - 2026-11-29: **`LastUsedDates` has one "no record" case** (`LastUsedRecord.date(Date)` / `.noRecord`), not the spec's
   `.never`/`.unknown`: the research shows the API returns nothing for both (README "Where the research wins"). The app
@@ -187,6 +195,118 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   calendar result (no reachable fallback). `SCRATCH=.build/linux-cu-06-fix scripts/test-linux.sh` green, 981 tests
   (2 skipped, as above); `scripts/lint.sh` ok. `macos-app` CI: see the PR.
 
+## Ticket 07: Move to Trash
+- 2026-11-29: **the run** is `ScreenshotProcessor.moveToTrash(_:dryRun:scope:isInICloud:progress:)` in its own file
+  `ScreenshotProcessor+MoveToTrash.swift` (the README puts it in `+CleanUp.swift`; a sibling file keeps ticket 06's
+  edits there conflict-free and still keeps it out of the main file). It is `async` like wave 2's `sort`, and the
+  scope is a closure read once per file, so a folder changed during the run takes effect at once (spec "Scope is
+  checked twice"). Check order, first failure wins: still at its path (`lstat`) → in scope → fingerprint → listed row
+  → `done` / not restored → Keep copy (present, regular file in scope, not itself ticked → `keptCopyMissing`; bytes →
+  `keptCopyDiffers`). A Keep copy out of scope reads "the kept copy is gone" (the spec has no reason for it). A listed
+  row that disappeared or moved to another file reads "changed since the list was made".
+- 2026-11-29: **symbolic links** (review of PR 49): `FileOrganizer.trash` on a link moves the link. The run's scope
+  check `lstat`s the file (`CleanUpScope.isRegularFile`), so a link put in a listed file's place is refused as
+  `outsideFolders`, and a link in place of the Keep copy doesn't count as kept (`keptCopyMissing`). Test
+  `testASymbolicLinkInPlaceOfAListedFileIsNeverTrashed`.
+- 2026-11-29: **undo of a trash record** (owed by PR 53's review): `FileOrganizer.putBackFromTrash` is one
+  `renameNoReplace` from the stored Trash URL to `from`: no `createDirectory`, no copy fallback. `EEXIST` →
+  `originalPathOccupied`; a missing source → `fileNotAtDestination`; any other errno (`ENOENT` folder gone, `EXDEV`,
+  `EPERM`) → new `UndoError.cannotMoveBack(path, errno:)`, the file stays in the Trash and the record stays undoable.
+  Ticket 09 splits those into its messages and owns the ENOENT order. `ScreenshotProcessor.undo` branches on kind:
+  `.trash` calls `markPutBack` only (no `restored_by_undo`, no minimal row for a rowless copy).
+- 2026-11-29: **the "no Trash" error code is logged**, not guessed further: `FileOrganizerError.trashFailed` gained
+  `code` ("<domain> <code> / <underlying domain> <code>", never the message). The app logs each failed Trash call
+  with `os.Logger` (subsystem `dev.shotkeeper.Shotkeeper`, category `clean-up`, public reason and code, no path).
+  Real-Mac checks 3 and 4: `log show --last 10m --predicate 'subsystem == "dev.shotkeeper.Shotkeeper"'` after the
+  attempt, and record the code here; if it isn't Cocoa 3328 (`featureUnsupported`), change `trashFailure(for:)`.
+- 2026-11-29: **an undo record that can't be written** puts the file back with `putBackFromTrash`
+  (`undoNotRecorded`). If that fails too, the file is in the Trash without a record: its row is marked trashed (so
+  search doesn't offer it) and the report says `undoNotRecordedStillInTrash`, "Drag it out of the Trash in Finder"
+  (corrected in the PR 61 review fixes from "Put it back from the Trash": Put Back is best-effort for batches).
+  `trashedWithoutLocation` gets the same wording. Both count as not moved but leave the list.
+- 2026-11-29: **menu Undo is off during a run**, like wave 2's sort: `FileActions.isRunGoing` (sort or Move to Trash)
+  disables the menu row and makes `undoLast()` (also ⌘Z in the window) do nothing. A toast's Undo stays available,
+  as in wave 2.
+- 2026-11-29: **the confirmation** is a native `NSAlert` sheet (`CleanUpTrashAlert`). Cancel is the first button
+  (↩); a local key monitor maps Esc to Cancel and ⌘⌫ to Move to Trash, ignoring ⌘⌫ for 0.5 s after the sheet opens
+  and on key repeat, and never passing ⌘⌫ on to the window under the sheet. Move to Trash has no key equivalent of
+  its own. The stack icon draws the first three files' images at 64 pt. The CI snapshots host the real alert's laid-out
+  content view on a window-background backdrop (the alert's material doesn't render offscreen).
+- 2026-11-29: **iCloud Drive** for the 30-day line is `URLResourceValues.isUbiquitousItem` (Darwin; false on Linux).
+  Whether it is true for a Desktop synced to iCloud is real-Mac check 5.
+- 2026-11-29: **toasts**: the run's summary is a new `ToastContent.trashed(TrashToast)` (Undo All only, subline up to 2
+  lines); nothing moved is an error toast ("No screenshots were moved to the Trash: …"). "Moved back" after a trash
+  undo uses `RestoredToast.fromTrash`; "in search again" only when a row came back (`UndoBatchResult.backInSearch`).
+  The partial subline is generic ("2 couldn't be moved back; any still in the Trash stay there.", neutral since the
+  PR 61 review fixes because a `cannotMoveBack` file is still in the Trash) until ticket 09 gives each error its own
+  words. Both show with rename toasts off.
+- 2026-11-29: **departures**:
+  1. The window's "Left in place: <reason>" rows stay tickable; ticket 08 locks changed rows.
+  2. After a run, a row that followed a kept rowless copy still shows that copy's old note until Check Again.
+  3. Not done here: the window-level test for ticked never-opened rows, which goes to whichever of 06 and 07 merges
+     second (06 isn't merged).
+     *Done 2026-11-29 (06/07 integration):* see "06 and 07 together" below.
+- 2026-11-29 (PR 61 review fixes): **the run tries only what the confirmation counted.** Core's public API is
+  `moveToTrashDryRun(_:scope:isInICloud:)` and `moveToTrash(_:confirmed:scope:isInICloud:progress:)`; the run takes
+  the confirmed dry run and tries only its `moved` files, each checked again. A file the dry run left ("still naming
+  it", a missing kept copy) is never tried even if it became eligible since; it is reported with the dry run's
+  reason, so moved + left + not tried = ticked. The unconfirmed `moveToTrash(_:dryRun:)` is internal (tests). This
+  departs from the spec's `moveToTrash(_:dryRun:)` signature to make the rule hold in core. Progress counts the files
+  tried. Test `testAFileLeftAtConfirmationIsNeverTrashedEvenIfItBecomesEligible`.
+- 2026-11-29 (PR 61 review fixes): **the kept copy must be another file**: `isSameFile` compares symlink-resolved
+  paths and `(systemNumber, systemFileNumber)`, so a folder swapped for a link, or a hard link, after listing can't
+  make the Keep copy the file being trashed (`keptCopyMissing`).
+- 2026-11-29 (PR 61 review fixes): **summaries count every ticked file**: the footer line and the toast name moved,
+  left in place, in the Trash without Undo and (after Stop) not moved, each when over 0. A failed `markTrashed` or
+  `updatePath` after a move goes to `TrashReport.indexErrors` (domain and code only); the app logs it at debug level.
+  When every record of an Undo fails, a Trash batch says "none could be moved back; any still in the Trash stay
+  there", not "moved or renamed since". The confirmation's ⌘⌫/Esc monitor acts only on the alert's own window.
+- 2026-11-29, for ticket 09's reconcile: **`.trashedWithoutLocation` leaves a `done` row with no file.** The Trash
+  call reported success without a URL, so the row is not marked trashed (there is no path to give it) and no undo
+  record exists: the row stays `done` at the old path, where nothing is. Reconcile should find and settle it.
+- 2026-11-29 (PR 61 review fixes): `SCRATCH=.build/linux-cu-07-fix scripts/test-linux.sh` green, 999 tests (1
+  skipped, as before); `scripts/lint.sh` ok. `macos-app` CI: see PR 61.
+- 2026-11-29 (06/07 integration, PR 62 merged first): **06 and 07 together.**
+  - `trashSelection` sends ticked Never opened rows with `.neverOpened`, after the duplicate copies, in list order.
+  - They go through the same dry run, confirmation and run. A never-opened file has no kept copy, so it gets the
+    checks before the kept-copy ones (path, scope, fingerprint, row `done` and not restored). It must also still have
+    its listed row: Never opened lists only indexed screenshots (spec "Old"), so an item without one is refused as
+    `changedSinceListed`.
+  - Not checked again: whether the file was opened since the list was made. The spec's list of checks and
+    CODING_STANDARDS #1 have no such check, and the user ticked the file and confirmed.
+  - `finishMoving` takes moved files (and ones in the Trash without a record) out of `neverOpened` and
+    `neverOpenedPool` through `CleanUpPlan.removeNeverOpened(paths:)`, so an age change after a run doesn't list
+    them again. It also unticks them.
+  - Never opened rows left in place show "Left in place: <reason>" (`NeverOpenedRow.note`, also read by VoiceOver).
+  - Snapshot `cleanup-finished-never-opened`.
+  - The window-level app test stops at the confirmation (Cancel), like 07's other app tests: the app's
+    `FileOrganizer` uses the real Trash. The run itself is covered in core.
+- 2026-11-29 (06/07 integration): **the menu status during a run, against a settings problem.** "Moving to the
+  Trash: 8 left" replaces "Idle" only, ranked like Sort Existing's line: a failure, "Not watching yet" (for example
+  "Cloudflare account ID is not set") and the consent line keep theirs, and Stop Moving to Trash stays in the menu.
+  `testUndoIsOffWhileARunMovesFiles` (CI run 46206217990) assumed a set-up backend. The fixture now sets one up, and
+  the test first checks that the backend problem wins. The app is unchanged.
+- 2026-11-29: **real-Mac checks for ticket 07, not run** (no Mac here; they go to ticket 10's list):
+  - **4 (SMB share), a SHIP GATE.** Clean-up doesn't ship until it passes: `trashItem` must throw, the file must still
+    be at its path, and the logged code is recorded here.
+  - **1:** Put Back after one file and after 20, with the Finder Trash window closed and then open.
+  - **2:** the resulting URL is non-nil every time.
+  - **3:** external APFS, HFS+, exFAT and FAT32 disks (first trash with no `.Trashes`, Undo back), logging the code.
+  - **5:** iCloud Desktop, a downloaded and an evicted file; whether `isUbiquitousItem` is true there.
+  - **6:** two files with the same name: both kept.
+  - **7:** without Full Disk Access: trash, `lstat`, rename back.
+  - **Design §13:** Cancel is the default with ↩ and Esc; the ⌘⌫ guard (held key, double tap); the stack as the
+    alert icon; toasts with the window in front; ⌘Z in the window against the app menu's Undo (`CleanUpKeyMap` since the
+    merge of PR 60, see "Key routing").
+- 2026-11-29 (PR 61, CI run 46211473760): **"Cancel is the default" failed in the test, not in the app.** The sheet
+  test read the open sheet's Cancel `keyEquivalent` and got "" in all 8 windows. Probe (CI run 46213014174, macOS
+  26.7.2): `make` leaves Cancel with "\r", and that makes Cancel `window.defaultButtonCell`. `beginSheetModal` then
+  clears the default button's "\r" but keeps `defaultButtonCell` (the same with a button titled "Keep"), and ↩ clicks
+  that cell (Apple docs `NSWindow.defaultButtonCell`). Without the explicit "\r", AppKit gives a first "Cancel" Esc and
+  no default button, so `make` keeps setting it. The sheet test now checks `sheet.defaultButtonCell === cancel.cell`.
+  The ⌘⌫/Esc rules had no test: they moved into `CleanUpTrashAlert.keyAnswer`, tested in `CleanUpTrashAlertTests`
+  (0.5 s guard, key repeat, only the alert's window, Esc, other modifiers). The CI host is never active, so ↩ on the
+  sheet can't be sent there: Design §13's real-Mac check above still covers ↩.
 ## Key routing (2026-11-29)
 - 2026-11-29: **the cause of the ⌘A failure on `t3/cleanup`** (`testCommandAIsTheWindowsSelectAllNotTheMenus`, CI runs
   46204139499 at `b84c300` and 46205183299 at `a087551`): not wave 3, and not the main menu. SwiftUI `keyboardShortcut`
@@ -210,6 +330,16 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
 - 2026-11-29: **real-Mac check, replacing ticket 05's "zero-size key-command buttons" item:** with the app active and
   the window key, ⌘A ticks and ⇧⌘A unticks the section (over several openings of the window), ⌘R reveals and ⇧⌘R
   checks again, ⌘W closes only Clean Up, and ⌘A doesn't reach Edit > Select All. CI can't run this route (above).
+- 2026-11-29 (PR 60 merged into ticket 07): **ticket 07's ⌘ keys go through `CleanUpKeyMap` too.** ⌘⌫ (Move to
+  Trash…) and ⌘. (Stop, which also ends a Move to Trash run) were already in PR 60's map; 07's hidden ⌘Z button
+  (Undo, the menu's) is now `CleanUpKey.undo` on "z", and ⇧⌘Z stays the menu's Redo. No hidden key buttons remain.
+  The footer's Stop keeps SwiftUI's `.cancelAction` (Esc): an unmodified key with no letter, so it can't clash with a
+  ⌘ key. `presentCleanUp` now also sets the Move to Trash sheet (`ask`) and `windowOpened()`, so the app test gets
+  the app's own sheet. `CommandKeyWindow` passes no ⌘ key to the window's handler while a sheet is attached: under
+  the confirmation, ⌘⌫ or ⇧⌘A can't reach the list. The sheet's own ⌘⌫ guard (0.5 s, key repeat, only the alert's
+  window) is unchanged. `testTheShiftAlwaysPicksBetweenTheTwoKeysOnALetterInNewWindows` now also sends, in each of
+  the 8 windows, ⌘Z, ⌘. on a running check, and ⌘⌫ on a real check's list: the confirmation sheet opens with Cancel
+  as the default, keys under it do nothing, and Cancel moves nothing (no confirm: the real Trash).
 
 ## Verification
 - 2026-11-28 (ticket 01): `SCRATCH=.build/linux-cu-01 scripts/test-linux.sh` green, 857 tests; `scripts/lint.sh` ok.
@@ -229,5 +359,9 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   (`8e7ef1d`): `ci.yml`'s push trigger lists `'t3/clean-up'`, but the branch is `t3/cleanup`, and no PR is open from
   it. Not worked around; to fix in `ci.yml` or by opening the integration PR.
 - 2026-11-29 (ticket 04): `SCRATCH=.build/linux-cu-04 scripts/test-linux.sh` green, 875 tests; `scripts/lint.sh` ok.
+- 2026-11-29 (ticket 07): `SCRATCH=.build/linux-cu-07 scripts/test-linux.sh` green, 947 tests (1 skipped, as
+  before); `scripts/lint.sh` ok (no new `trashItem` caller). `macos-app` CI: see PR 61.
 - 2026-11-29 (key routing fix, PR 60, ticket 06 merged in): `SCRATCH=.build/linux-cu-fix-cmd-a scripts/test-linux.sh`
   green, 987 tests (2 skipped); `scripts/lint.sh` ok. `macos-app` CI: see PR 60.
+- 2026-11-29 (PR 60 merged into ticket 07): `SCRATCH=.build/linux-cu-07-km scripts/test-linux.sh` green, 1038 tests
+  (2 skipped); `scripts/lint.sh` ok. `macos-app` CI: see PR 61.

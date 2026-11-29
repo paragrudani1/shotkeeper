@@ -1,7 +1,23 @@
 import AppKit
 import Foundation
 import Observation
+import os
 import ShotkeeperCore
+
+/// What the window asks after the dry run (design §7): the confirmation, or "Nothing can be moved to the Trash".
+enum TrashQuestion: Equatable {
+    case confirm(TrashConfirmation)
+    case nothingToMove(TrashNothingToMove)
+}
+
+/// The answer to a `TrashQuestion`.
+enum TrashAnswer: Equatable {
+    case cancel
+    /// Move to Trash (the confirmation's destructive button, or ⌘⌫ after the guard).
+    case moveToTrash
+    /// "Nothing can be moved"'s default button.
+    case checkAgain
+}
 
 /// The Clean Up window's check (wave 4 ticket 05, design §4–§6, §11): runs `ScreenshotProcessor.cleanUpPlan` off the
 /// main actor with progress and Stop, and applies the user's ticks, Keep choices and selection to core's
@@ -9,6 +25,10 @@ import ShotkeeperCore
 /// Quick Look and Reveal in Finder here never count as opening a screenshot (spec story 22; ticket 04's
 /// `recordOpened` is not called from this window). Ticket 06 adds Never opened (macOS's last-used dates and the
 /// remembered age); tickets 07–09 extend this file (Move to Trash).
+///
+/// Move to Trash (ticket 07, design §5.6, §7, §8, §10): the dry run (`moveToTrashDryRun`), the native sheet
+/// alert, then the run off the main actor with progress and Stop. Core does every check and the only Trash call goes
+/// through `FileOrganizer.trash` (CODING_STANDARDS #1). Closing the window doesn't stop a run; the toast reports.
 ///
 /// Observable: the window and the snapshots read `state`.
 @MainActor
@@ -38,6 +58,26 @@ final class CleanUpCheck {
     @ObservationIgnored var reveal: @MainActor (URL) -> Void = { WorkspaceActions.reveal($0) }
     @ObservationIgnored private var work: Task<Result<CleanUpPlan, any Error>, Never>?
     @ObservationIgnored private var generation = 0
+
+    /// The footer's "Checking 12 files…" shows only once the dry run has taken longer than `checkingLineDelay`.
+    private(set) var showsCheckingLine = false
+    /// The toast, the menu's last message and its Undo target (`FileActions.host`).
+    @ObservationIgnored weak var host: (any FileActionsHost)?
+    /// Shows the question as a sheet on the Clean Up window and returns the answer (`CleanUpTrashAlert`, set by
+    /// `WindowPresenter.showCleanUp`). Replaced in tests. Until the window sets it, nothing is confirmed.
+    @ObservationIgnored var ask: @MainActor (TrashQuestion) async -> TrashAnswer = { _ in .cancel }
+    /// Undo All of a run (the footer's): `FileActions` puts the files back and shows the "Moved back" toast.
+    @ObservationIgnored var undo: @MainActor ([UUID]) -> Void = { _ in }
+    /// ⌘Z in the window: the menu's Undo (design §10).
+    @ObservationIgnored var undoLast: @MainActor () -> Void = {}
+    /// Whether a file is in iCloud Drive (the confirmation's 30-day line).
+    @ObservationIgnored var isInICloud: @Sendable (URL) -> Bool = { ScreenshotProcessor.isInICloudDrive($0) }
+    @ObservationIgnored private var trashTask: Task<TrashReport, Never>?
+    /// The window is open: after Undo All of a run it checks again by itself (design §10).
+    @ObservationIgnored private(set) var isOpen = false
+
+    static let checkingLineDelay: Duration = .milliseconds(300)
+    private static let log = Logger(subsystem: "dev.shotkeeper.Shotkeeper", category: "clean-up")
 
     /// A row unticked while Show Only Ticked is on leaves the list after this long (design §5.4).
     static let lingerDelay: Duration = .milliseconds(500)
@@ -88,9 +128,22 @@ final class CleanUpCheck {
         }
     }
 
-    /// Stop (Esc, ⌘.) while checking, and closing the window (`WindowPresenter.showCleanUp`): cancels the walk, and
-    /// nothing is listed until a check finishes.
+    /// Stop (Esc, ⌘., the footer's Stop): ends a Move to Trash run before the next file, or the check.
     func stop() {
+        if state.isMoving { return stopMoving() }
+        stopCheck()
+    }
+
+    /// Closing the window (`WindowPresenter.showCleanUp`) cancels the walk, and nothing is listed until a check
+    /// finishes. A Move to Trash run goes on (design §6 "Moving"): its toast reports.
+    func windowClosed() {
+        isOpen = false
+        stopCheck()
+    }
+
+    func windowOpened() { isOpen = true }
+
+    private func stopCheck() {
         guard state.isChecking else { return }
         generation += 1
         work?.cancel()
@@ -171,9 +224,115 @@ final class CleanUpCheck {
         reveal(URL(fileURLWithPath: path))
     }
 
-    /// Move to Trash… (⌘⌫) is wired by ticket 07; until then it only beeps.
+    // MARK: Move to Trash
+
+    /// Move to Trash… (the footer's button, ⌘⌫; a beep at 0 ticked or while a run goes on).
     func moveToTrash() {
-        guard state.canMoveToTrash else { return beep() }
+        guard state.canMoveToTrash, processor != nil else { return beep() }
+        Task { await confirmAndMove() }
+    }
+
+    /// The dry run, the question, and on Move to Trash the run (design §7). Every ticked file is checked again by
+    /// the run itself, so a change between the question and the run is still caught.
+    func confirmAndMove() async {
+        guard state.canMoveToTrash, let processor else { return beep() }
+        let selection = state.trashSelection
+        state.beginTrashCheck()
+        let line = Task { [weak self] in
+            try? await Task.sleep(for: Self.checkingLineDelay)
+            guard !Task.isCancelled, let self, case .checking = self.state.trashRun else { return }
+            self.showsCheckingLine = true
+        }
+        let scope = scopeNow, iCloud = isInICloud
+        let dryRun = await Task.detached {
+            await processor.moveToTrashDryRun(selection, scope: scope, isInICloud: iCloud)
+        }.value
+        line.cancel()
+        showsCheckingLine = false
+        let question: TrashQuestion = state.confirmation(for: dryRun).map { .confirm($0) }
+            ?? .nothingToMove(state.nothingToMove(for: dryRun))
+        let answer = await ask(question)
+        state.endTrashCheck()
+        switch (question, answer) {
+        case (.confirm, .moveToTrash): await move(selection, confirmed: dryRun)
+        case (.nothingToMove, .checkAgain): await check()
+        default: break
+        }
+    }
+
+    /// The run: one file at a time off the main actor, the list dimmed, progress in the footer and the menu. Only the
+    /// files the confirmed dry run counted are tried (core `moveToTrash(_:confirmed:)`); the others are reported
+    /// with the reason the confirmation gave.
+    private func move(_ selection: TrashSelection, confirmed dryRun: TrashReport) async {
+        guard let processor, !dryRun.moved.isEmpty else { return }
+        state.startMoving(total: dryRun.moved.count)
+        announce(TrashText.movingAnnouncement)
+        let scope = scopeNow, iCloud = isInICloud
+        // Off the main actor; `self` is held only until the run ends (the coordinator keeps it for the app's life).
+        let task = Task.detached {
+            await processor.moveToTrash(selection, confirmed: dryRun, scope: scope, isInICloud: iCloud) { progress in
+                Task { @MainActor in self.state.report(progress) }
+            }
+        }
+        trashTask = task
+        let report = await task.value
+        trashTask = nil
+        state.finishMoving(report)
+        Self.logFailures(report)
+        host?.refreshHistory()
+        if let toast = TrashText.toast(report) {
+            host?.showToast(toast)
+            switch toast {
+            case .trashed(let trashed): host?.lastMessage = trashed.title
+            case .error(let error): host?.lastMessage = error.title
+            default: break
+            }
+        }
+    }
+
+    /// Stop Moving to Trash (the menu), Stop (the footer, Esc, ⌘.): the run ends before the next file. Every file is
+    /// then either in the Trash with its undo record, or untouched.
+    func stopMoving() {
+        trashTask?.cancel()
+    }
+
+    /// The footer's Undo All after a run.
+    func undoAll() {
+        let ids = state.finishedUndoRecordIDs
+        guard !ids.isEmpty else { return beep() }
+        undo(ids)
+    }
+
+    /// Files of a clean-up run are back (toast, footer, menu, ⌘Z). With the window open, the footer says so and the
+    /// window checks again by itself: the files belong in the list again (design §10).
+    func movedBack(count: Int) {
+        guard count > 0, isOpen, !state.isMoving else { return }
+        state.noteMovedBack(count: count)
+        Task { await check() }
+    }
+
+    /// The scope at the moment each file is checked (spec "Scope is checked twice"), read on the main actor.
+    private var scopeNow: @Sendable () async -> CleanUpScope? {
+        { [weak self] in
+            guard let self else { return nil }
+            return await self.currentScope()
+        }
+    }
+
+    private func currentScope() -> CleanUpScope? { scope() }
+
+    /// "No Trash on this volume" is assumed to arrive as Cocoa `featureUnsupported`; Apple documents no code. The
+    /// real domain and code of every failed Trash call go to the unified log (never the message or the path), so
+    /// real-Mac checks 3 and 4 can confirm it: `log show --predicate 'subsystem == "dev.shotkeeper.Shotkeeper"'`.
+    private static func logFailures(_ report: TrashReport) {
+        for left in report.left {
+            guard let code = left.errorCode else { continue }
+            log.notice("Move to Trash left a file: \(String(describing: left.reason), privacy: .public); error \(code, privacy: .public)")
+        }
+        // The file is in the Trash with its undo record; only its index row didn't follow (ticket 09's reconcile).
+        for code in report.indexErrors {
+            log.debug("Move to Trash: the index row didn't follow a file; error \(code, privacy: .public)")
+        }
     }
 
     // MARK: Private

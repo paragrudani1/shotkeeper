@@ -16,7 +16,10 @@ public enum FileOrganizerError: Error, Equatable, Sendable {
     case copyVerificationFailed(String)
     case io(operation: String, path: String, errno: Int32)
     /// Only from `trash(_:)`: the file was not moved to the Trash and is still at its path. Nothing was deleted.
-    case trashFailed(path: String, reason: TrashFailure)
+    /// `code` is the system error's domain and code ("NSCocoaErrorDomain 3328 / NSPOSIXErrorDomain 45": the error,
+    /// then its underlying error), never its message, which can hold a path. Clean Up logs it so real-Mac checks 3
+    /// and 4 can confirm which code a volume without a Trash really gives (ticket 07).
+    case trashFailed(path: String, reason: TrashFailure, code: String)
     /// Only from `trash(_:)`: the Trash call reported success but gave no location, so Undo can't find the file.
     /// It is probably in the Trash. Apple documents no such case; this is a defensive check
     /// (`docs/research/trash-and-last-used.md` §1 "Is `resultingItemURL` always filled in?").
@@ -58,6 +61,11 @@ public struct FileOrganizer: Sendable {
     }
     init(trashPrimitive: @escaping @Sendable (URL) throws -> URL?) {
         self.renameNoReplace = NoReplaceRename.rename
+        self.trashPrimitive = trashPrimitive
+    }
+    init(renameNoReplace: @escaping @Sendable (String, String) -> Int32,
+         trashPrimitive: @escaping @Sendable (URL) throws -> URL?) {
+        self.renameNoReplace = renameNoReplace
         self.trashPrimitive = trashPrimitive
     }
 
@@ -102,7 +110,10 @@ public struct FileOrganizer: Sendable {
         let resulting: URL?
         do { resulting = try trashPrimitive(url) }
         catch let error as FileOrganizerError { throw error }
-        catch { throw FileOrganizerError.trashFailed(path: url.path, reason: Self.trashFailure(for: error)) }
+        catch {
+            throw FileOrganizerError.trashFailed(path: url.path, reason: Self.trashFailure(for: error),
+                                                 code: Self.errorCode(error))
+        }
         guard let resulting else { throw FileOrganizerError.trashedWithoutLocation(url.path) }
         return resulting
     }
@@ -142,6 +153,40 @@ public struct FileOrganizer: Sendable {
             }
         }
         return .other("\(ns.domain) \(ns.code)")
+    }
+
+    /// "<domain> <code>" of `error`, then " / <domain> <code>" of its underlying error when it has one. Never the
+    /// message (it can hold a path).
+    static func errorCode(_ error: any Error) -> String {
+        let ns = error as NSError
+        var code = "\(ns.domain) \(ns.code)"
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+            code += " / \(underlying.domain) \(underlying.code)"
+        }
+        return code
+    }
+
+    /// Puts a file Clean Up moved to the Trash back at `original` (Undo of a `.trash` record, or a run whose undo
+    /// record could not be written). One `renameNoReplace` from the stored Trash URL straight to the original path:
+    /// atomic, fails rather than replaces, never creates a folder the user deleted and never copies across volumes
+    /// (research §3 "The move back": not `moveItem`, not `move(_:to:)`). Throws `.sourceMissing` when nothing is at
+    /// `trashURL`, `.destinationExists` when the name is taken (`EEXIST`), and `.io(operation: "rename", …)` with the
+    /// errno for anything else: `ENOENT` (the folder is gone), `EXDEV` (another volume: reported, the file stays in
+    /// the Trash), `EPERM`. The file stays in the Trash on every error.
+    public func putBackFromTrash(_ trashURL: URL, to original: URL) throws {
+        let source = trashURL.standardizedFileURL, destination = original.standardizedFileURL
+        guard Self.exists(source) else { throw FileOrganizerError.sourceMissing(source.path) }
+        let result = renameNoReplace(source.path, destination.path)
+        switch result {
+        case 0: return
+        case EEXIST, ENOTEMPTY: throw FileOrganizerError.destinationExists(destination.path)
+        default: throw FileOrganizerError.io(operation: "rename", path: destination.path, errno: result)
+        }
+    }
+
+    /// Something is at `url`, a symbolic link included (`lstat`, unlike `fileExists`).
+    static func exists(_ url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
     }
 
     /// "Title.png" for suffix 1, else "Title 2.png", "Title 3.png", ….

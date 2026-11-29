@@ -77,7 +77,9 @@ final class CommandKeyWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // The IME guard (appkit-gotchas): keys belong to an input method while it composes.
         let composing = (firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false
-        if event.type == .keyDown, !composing, commandKeyHandler?(event) == true { return true }
+        // With a sheet attached (Move to Trash's question), the keys are the sheet's: ⌘A or ⌘⌫ must not change the
+        // window under it.
+        if event.type == .keyDown, !composing, attachedSheet == nil, commandKeyHandler?(event) == true { return true }
         return super.performKeyEquivalent(with: event)
     }
 }

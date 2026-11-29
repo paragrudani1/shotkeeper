@@ -15,7 +15,7 @@ import XCTest
 /// `performKeyEquivalent`, the step that decides whether the menu ever sees the key. Space is an unmodified key and goes
 /// to the first responder through `NSWindow.sendEvent`.
 @MainActor
-final class CleanUpKeyRoutingTests: XCTestCase {
+final class CleanUpKeyRoutingTests: TempDirectoryTestCase {
 
     /// A model with Fixtures' four groups listed and the rowless Desktop copy (ticked by default) selected.
     private func listedModel() -> CleanUpCheck {
@@ -91,6 +91,51 @@ final class CleanUpKeyRoutingTests: XCTestCase {
 
     private func spin() { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
 
+    private func spin(until condition: () -> Bool, seconds: TimeInterval = 5) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition(), Date() < deadline { spin() }
+    }
+
+    /// An organized screenshot in the index and a byte-identical rowless copy in the watched folder, as
+    /// `CleanUpAppTests` sets up: a real check lists the copy ticked, and its dry run asks to move it.
+    private func coordinatorWithACopy() throws -> (AppCoordinator, copy: URL) {
+        let coordinator = AppCoordinator.forTesting(in: directory)
+        let organized = directory.appendingPathComponent("Screenshots", isDirectory: true)
+        let watched = directory.appendingPathComponent("Desktop", isDirectory: true)
+        for folder in [organized, watched] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        coordinator.updateSettings {
+            $0.organizedFolder = organized
+            $0.watchedFolderOverride = watched  // never the CI runner's own Desktop
+        }
+        try Data("invoice".utf8).write(to: organized.appendingPathComponent("Invoice.png"))
+        let copy = watched.appendingPathComponent("Screenshot 2026-11-21 at 15.10.02.png")
+        try Data("invoice".utf8).write(to: copy)
+        try XCTUnwrap(coordinator.index).save(ScreenshotRow.make("Invoice", folder: organized.path))
+        return (coordinator, copy)
+    }
+
+    /// A digest that waits until its walk is cancelled (Stop), so a check stays running for ⌘. to stop.
+    private final class WaitingDigest: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _waiting = true
+        var waiting: Bool {
+            get { lock.withLock { _waiting } }
+            set { lock.withLock { _waiting = newValue } }
+        }
+
+        func digest(_ url: URL) throws -> UInt64 {
+            let deadline = Date().addingTimeInterval(10)
+            while waiting, !Task.isCancelled, Date() < deadline { usleep(1_000) }
+            return try ContentDigest.compute(for: url)
+        }
+    }
+
+    private func buttons(in view: NSView) -> [NSButton] {
+        ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { buttons(in: $0) }
+    }
+
     func testCommandAIsTheWindowsSelectAllNotTheMenus() throws {
         let restoreMenu = ensureMenuCompetes()
         defer { restoreMenu() }
@@ -111,14 +156,25 @@ final class CleanUpKeyRoutingTests: XCTestCase {
     /// Select None for ⌘A in about a third of new windows (5 of 15 in run 46208483919), and Check Again's ⇧⌘R shared
     /// "r" with Reveal's ⌘R the same way. Each new window could pick differently, so several are opened: with the old
     /// buttons, all eight passing had a chance of about (2/3)^8, 4%.
+    ///
+    /// Ticket 07's keys go the same way in each window: ⌘Z (Undo), ⌘. (Stop) on a running check, and ⌘⌫ (Move to
+    /// Trash…) on a real check's list, which opens the app's own confirmation sheet with Cancel as the default. The
+    /// test then cancels: nothing confirms, because the app's organizer uses the real Trash.
     func testTheShiftAlwaysPicksBetweenTheTwoKeysOnALetterInNewWindows() throws {
         let restoreMenu = ensureMenuCompetes()
         defer { restoreMenu() }
+        let (coordinator, copy) = try coordinatorWithACopy()
         for attempt in 1...8 {
             let model = listedModel()
             model.selectNone(.duplicates)
             var revealed: [URL] = []
             model.reveal = { revealed.append($0) }
+            var undos = 0
+            model.undoLast = { undos += 1 }
+            model.processor = coordinator.fileActions.cleanUp.processor
+            model.scope = coordinator.fileActions.cleanUp.scope
+            let waiting = WaitingDigest()
+            model.digest = { try waiting.digest($0) }
             let (window, windows) = try show(model, close: {})
             defer { windows.close(id: CleanUpView.windowID) }
 
@@ -133,11 +189,61 @@ final class CleanUpKeyRoutingTests: XCTestCase {
             spin()
             XCTAssertEqual(revealed.count, 1, "window \(attempt): ⌘R revealed the selected copy")
             XCTAssertEqual(model.state.body, .list, "window \(attempt): ⌘R did not check again")
+
+            XCTAssertTrue(sendCommandKey(try key("z", keyCode: 6, .command, in: window), to: window))
+            spin()
+            XCTAssertEqual(undos, 1, "window \(attempt): ⌘Z is the menu's Undo")
+
             XCTAssertTrue(sendCommandKey(try key("R", keyCode: 15, [.command, .shift], in: window), to: window))
-            let deadline = Date().addingTimeInterval(2)
-            while model.state.body == .list, Date() < deadline { spin() }
-            XCTAssertNotEqual(model.state.body, .list, "window \(attempt): ⇧⌘R checked again (no index here)")
+            spin(until: { model.state.body != .list }, seconds: 2)
+            XCTAssertTrue(model.state.isChecking, "window \(attempt): ⇧⌘R checked again")
             XCTAssertEqual(revealed.count, 1, "window \(attempt): ⇧⌘R did not reveal")
+
+            // ⌘. stops the running check (the digest waits until it is cancelled).
+            XCTAssertTrue(sendCommandKey(try key(".", keyCode: 0x2F, .command, in: window), to: window))
+            spin(until: { model.state.body != .list && !model.state.isChecking }, seconds: 2)
+            XCTAssertEqual(model.state.body, .checkStopped, "window \(attempt): ⌘. stopped the check")
+
+            // A real check lists the copy, ticked; ⌘⌫ runs the dry run and asks with the app's sheet.
+            waiting.waiting = false
+            XCTAssertTrue(sendCommandKey(try key("R", keyCode: 15, [.command, .shift], in: window), to: window))
+            spin(until: { model.state.body == .list })
+            XCTAssertTrue(model.state.canMoveToTrash, "window \(attempt): the copy is listed and ticked")
+            let ask = model.ask
+            var asked: [TrashQuestion] = []
+            model.ask = { question in
+                asked.append(question)
+                return await ask(question)
+            }
+            XCTAssertTrue(sendCommandKey(try key("\u{7F}", keyCode: 51, .command, in: window), to: window))
+            spin(until: { window.attachedSheet != nil })
+            let sheet = try XCTUnwrap(window.attachedSheet, "window \(attempt): ⌘⌫ opened the confirmation sheet")
+            if case .confirm? = asked.first {} else { XCTFail("window \(attempt): the confirmation: \(asked)") }
+            let sheetButtons = buttons(in: try XCTUnwrap(sheet.contentView))
+            let cancel = try XCTUnwrap(sheetButtons.first { $0.title == TrashConfirmation.cancel })
+            let move = try XCTUnwrap(sheetButtons.first { $0.title == TrashConfirmation.confirm })
+            // An open sheet keeps its default in `defaultButtonCell`, not the button's "\r": AppKit clears the key
+            // equivalent of the default button when the sheet begins (CI run 46213014174). ↩ clicks that cell.
+            XCTAssertTrue(sheet.defaultButtonCell === cancel.cell, "window \(attempt): Cancel is the default (↩)")
+            XCTAssertEqual(move.keyEquivalent, "", "window \(attempt): Move to Trash answers only ⌘⌫, with its guard")
+
+            // Under the sheet the window's ⌘ keys do nothing: without the guard, ⌘⌫ and ⇧⌘A would reach the model and
+            // beep (a dry run is going on; no row is selected).
+            var beeps = 0
+            model.beep = { beeps += 1 }
+            let ticked = model.state.tickedCount
+            _ = window.performKeyEquivalent(with: try key("\u{7F}", keyCode: 51, .command, in: window))
+            _ = window.performKeyEquivalent(with: try key("A", keyCode: 0, [.command, .shift], in: window))
+            spin()
+            XCTAssertEqual(beeps, 0, "window \(attempt): the model saw no key under the sheet")
+            XCTAssertEqual(asked.count, 1, "window \(attempt): ⌘⌫ under the sheet asked nothing")
+            XCTAssertEqual(model.state.tickedCount, ticked, "window \(attempt): ⇧⌘A under the sheet unticked nothing")
+
+            cancel.performClick(nil)
+            spin(until: { window.attachedSheet == nil && model.state.trashRun == .none })
+            XCTAssertNil(window.attachedSheet, "window \(attempt): Cancel closed the sheet")
+            XCTAssertEqual(model.state.trashRun, .none, "window \(attempt): Cancel ended the dry run")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path), "window \(attempt): Cancel moved nothing")
         }
     }
 

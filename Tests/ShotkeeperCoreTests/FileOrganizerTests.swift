@@ -180,22 +180,25 @@ final class FileOrganizerTests: XCTestCase {
     }
 
     func testTrashErrorsLeaveTheFileInPlace() throws {
-        let cases: [(any Error, TrashFailure)] = [
-            (CocoaError(.fileWriteNoPermission), .permission),
-            (CocoaError(.fileReadNoPermission), .permission),
-            (POSIXError(.EPERM), .permission),
-            (NSError(domain: NSCocoaErrorDomain, code: CocoaError.Code.fileWriteUnknown.rawValue,
-                     userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))]), .permission),
-            (CocoaError(.featureUnsupported), .noTrashOnVolume),
-            (TrashFailure.noTrashOnVolume, .noTrashOnVolume),
+        let cocoa = NSCocoaErrorDomain
+        let cases: [(any Error, TrashFailure, String)] = [
+            (CocoaError(.fileWriteNoPermission), .permission, "\(cocoa) 513"),
+            (CocoaError(.fileReadNoPermission), .permission, "\(cocoa) 257"),
+            (NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM)), .permission, "\(NSPOSIXErrorDomain) \(EPERM)"),
+            (NSError(domain: cocoa, code: CocoaError.Code.fileWriteUnknown.rawValue,
+                     userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))]), .permission,
+             "\(cocoa) 512 / \(NSPOSIXErrorDomain) \(EACCES)"),
+            (CocoaError(.featureUnsupported), .noTrashOnVolume, "\(cocoa) 3328"),
+            (TrashFailure.noTrashOnVolume, .noTrashOnVolume, FileOrganizer.errorCode(TrashFailure.noTrashOnVolume)),
             (NSError(domain: "SomeDomain", code: 7, userInfo: [NSLocalizedDescriptionKey: "/Users/me/a.png failed"]),
-             .other("SomeDomain 7")),
+             .other("SomeDomain 7"), "SomeDomain 7"),
         ]
-        for (thrown, reason) in cases {
+        for (thrown, reason, code) in cases {
             let source = try dir.file("a.png", contents: "img")
             let failing = FileOrganizer(trashPrimitive: { _ in throw thrown })
             XCTAssertThrowsError(try failing.trash(source), "\(thrown)") {
-                XCTAssertEqual($0 as? FileOrganizerError, .trashFailed(path: source.path, reason: reason))
+                XCTAssertEqual($0 as? FileOrganizerError, .trashFailed(path: source.path, reason: reason, code: code),
+                               "the code is the domain and number, never the message")
             }
             XCTAssertEqual(read(source), "img", "never deleted, never moved")
         }
@@ -234,13 +237,55 @@ final class FileOrganizerTests: XCTestCase {
         XCTAssertEqual(calls.value, 0)
     }
 
+    // MARK: putBackFromTrash(_:to:)
+
+    func testPutBackFromTrashRenamesStraightBack() throws {
+        let trashed = try dir.file("a 2.png", contents: "img", in: "Trash")
+        let original = dir.url.appendingPathComponent("Desktop/a.png")
+        try FileManager.default.createDirectory(at: original.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileOrganizer().putBackFromTrash(trashed, to: original)
+        XCTAssertEqual(read(original), "img")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: trashed.path))
+    }
+
+    func testPutBackFromTrashNeverReplacesNeverMakesFoldersNeverCopies() throws {
+        let trashed = try dir.file("a.png", contents: "img", in: "Trash")
+        let taken = try dir.file("a.png", contents: "other", in: "Desktop")
+        XCTAssertThrowsError(try FileOrganizer().putBackFromTrash(trashed, to: taken)) {
+            XCTAssertEqual($0 as? FileOrganizerError, .destinationExists(taken.path))
+        }
+        XCTAssertEqual(read(taken), "other")
+
+        let goneFolder = dir.url.appendingPathComponent("Receipts/a.png")
+        XCTAssertThrowsError(try FileOrganizer().putBackFromTrash(trashed, to: goneFolder)) {
+            XCTAssertEqual($0 as? FileOrganizerError, .io(operation: "rename", path: goneFolder.path, errno: ENOENT))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: goneFolder.deletingLastPathComponent().path),
+                       "Undo never recreates a folder the user deleted")
+
+        let otherVolume = FileOrganizer(renameNoReplace: { _, _ in EXDEV })
+        XCTAssertThrowsError(try otherVolume.putBackFromTrash(trashed, to: dir.url.appendingPathComponent("b.png"))) {
+            XCTAssertEqual($0 as? FileOrganizerError,
+                           .io(operation: "rename", path: dir.url.appendingPathComponent("b.png").path, errno: EXDEV))
+        }
+        XCTAssertEqual(read(trashed), "img", "EXDEV: reported, the file stays in the Trash, nothing copied")
+        XCTAssertEqual(try dir.names().sorted(), ["Desktop", "Trash"])
+
+        let missing = dir.url.appendingPathComponent("Trash/gone.png")
+        XCTAssertThrowsError(try FileOrganizer().putBackFromTrash(missing, to: dir.url.appendingPathComponent("c.png"))) {
+            XCTAssertEqual($0 as? FileOrganizerError, .sourceMissing(missing.path))
+        }
+    }
+
     #if !canImport(Darwin)
     /// Linux only: the default primitive has no Trash to use, so it throws and touches nothing. On macOS the default
     /// is the real Trash call and no test calls it.
     func testLinuxDefaultHasNoTrash() throws {
         let source = try dir.file("a.png", contents: "img")
         XCTAssertThrowsError(try FileOrganizer().trash(source)) {
-            XCTAssertEqual($0 as? FileOrganizerError, .trashFailed(path: source.path, reason: .noTrashOnVolume))
+            guard case .trashFailed(source.path, .noTrashOnVolume, _)? = $0 as? FileOrganizerError else {
+                return XCTFail("\($0)")
+            }
         }
         XCTAssertEqual(read(source), "img")
     }

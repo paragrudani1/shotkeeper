@@ -32,6 +32,7 @@ final class CleanUpKeyMapTests: XCTestCase {
         XCTAssertEqual(command(0x2F, "."), .stop)
         XCTAssertEqual(command(KeyCode.w, "w"), .close)
         XCTAssertEqual(command(KeyCode.delete, "\u{7F}"), .moveToTrash)
+        XCTAssertEqual(command(KeyCode.z, "z"), .undo)
     }
 
     func testOtherModifiersAndUnusedKeysGoToTheMenu() {
@@ -41,6 +42,7 @@ final class CleanUpKeyMapTests: XCTestCase {
         XCTAssertNil(CleanUpKeyMap.command(keyCode: KeyCode.delete, modifiers: [.command, .shift], characters: "\u{7F}"))
         XCTAssertNil(command(KeyCode.c, "c"), "⌘C stays Copy")
         XCTAssertNil(shiftCommand(KeyCode.k, "K"))
+        XCTAssertNil(shiftCommand(KeyCode.z, "Z"), "⇧⌘Z stays the menu's Redo")
         XCTAssertNil(shiftCommand(0x2F, ">"), "⇧⌘. on US types >, not a Clean Up key")
     }
 
@@ -56,5 +58,6 @@ final class CleanUpKeyMapTests: XCTestCase {
         XCTAssertEqual(shiftCommand(KeyCode.a, "Ф"), .selectNone)
         XCTAssertEqual(shiftCommand(KeyCode.r, "К"), .checkAgain)
         XCTAssertEqual(command(0x2F, "ю"), .stop)
+        XCTAssertEqual(command(KeyCode.z, "я"), .undo)
     }
 }

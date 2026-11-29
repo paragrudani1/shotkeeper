@@ -582,8 +582,9 @@ final class AppCoordinator {
                 onRenameSound?()
             }
             if settings.showRenameToast { onToast?(content) }
-        case .error, .restored:
+        case .error, .restored, .trashed:
             // Errors are shown even with rename toasts off: the setting is about confirmations, not problems.
+            // (`.trashed` never comes from the pipeline; a Move to Trash run shows its toast through `showToast`.)
             onToast?(content)
         }
     }

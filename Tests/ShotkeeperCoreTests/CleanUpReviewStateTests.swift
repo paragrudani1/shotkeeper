@@ -181,7 +181,9 @@ final class CleanUpReviewStateTests: XCTestCase {
         XCTAssertEqual(Set(state.groups.flatMap(\.copies).filter(\.isTicked).map(\.path)),
                        [Self.invoiceDesktop, Self.invoice2])
         XCTAssertEqual(state.groups.flatMap(\.copies).filter(\.isKeep).count, 2)
-        XCTAssertFalse(state.canMoveToTrash)  // ticket 07 wires it
+        XCTAssertTrue(state.canMoveToTrash)
+        state.selectNone(.duplicates)
+        XCTAssertFalse(state.canMoveToTrash, "disabled at 0 ticked")
     }
 
     func testTheFooterStackShowsTheLastThreeTicked() {

@@ -86,9 +86,11 @@ public enum MenuText {
     ///     nil when none runs. Shown instead of "Idle" only: processing, Pause, offline and problems keep their line.
     ///   - sortingLeft: files left in a "Sort Existing Screenshots…" run (`SortProgress.left`), nil when none runs.
     ///     Shown instead of "Idle" only, like `readingTextLeft`, and before it: it is the run the user just started.
+    ///   - trashingLeft: files left in a clean-up Move to Trash run (`TrashProgress.left`), nil when none runs:
+    ///     "Moving to the Trash: 8 left" (clean-up design §9), instead of "Idle" only, before the other runs.
     public static func status(queue: QueueStatus, watchedFolderName: String?, indexedCount: Int?, failure: String? = nil,
                               notWatchingReason: String? = nil, skippingForConsent: Bool = false,
-                              readingTextLeft: Int? = nil, sortingLeft: Int? = nil,
+                              readingTextLeft: Int? = nil, sortingLeft: Int? = nil, trashingLeft: Int? = nil,
                               now: Date, time: TimeLabel = TimeLabel()) -> MenuStatusSummary {
         let headline = watchedFolderName.map { "Watching \($0)" } ?? "Watching for screenshots"
         if let failure { return MenuStatusSummary(dot: .red, headline: "Not working", detail: failure) }
@@ -100,6 +102,9 @@ public enum MenuText {
         }
         switch queue {
         case .idle:
+            if let trashingLeft {
+                return MenuStatusSummary(dot: .green, headline: headline, detail: TrashText.status(left: trashingLeft))
+            }
             if let sortingLeft {
                 return MenuStatusSummary(dot: .green, headline: headline, detail: SortText.status(left: sortingLeft))
             }
