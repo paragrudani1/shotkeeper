@@ -535,6 +535,7 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   in a subfolder doesn't count. `keepBothOriginal` is removed: everything it found, the folder rule finds.
   Reconcile keeps the "Invoice 2…9" names: it never lists a folder, so a name is its only way to find a Keep Both file
   outside the watched folder.
+  *Superseded 2026-11-29 (final review fixes, S1):* any folder, not only `trashed_from`'s.
 - 2026-11-29 (review of PR 63): **migration 6, a partial index** `screenshots_trashed_from ON screenshots(trashed_from)
   WHERE status = 'trashed'`, no columns (`shippedColumns` gets `(6, [])`). `trashedRows(inFolder:)` (replaces
   `trashedRows(trashedFrom:)`) is a range on `trashed_from` ("folder/" up to "folder0") with `status = 'trashed'`
@@ -670,6 +671,74 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
     Back into the watched folder with the window open shows "Files changed".
   - Ticket 04: whether search results flicker on Quick Look's `.updated`.
   - Ticket 10's migration on a real index: rows kept, `last_opened_at` and `trashed_from` NULL.
+
+## Final review fixes (2026-11-29)
+- 2026-11-29 (S1, stories 37 and 41): **`process`'s put-back rule matches by fingerprint from any folder.** Before,
+  it looked only at trashed rows from the file's own folder, so `Organized/X.png` dragged out of the Trash onto the
+  watched Desktop was analyzed and uploaded again. Now, before exclusions, Pause, consent and the hash lookup, a file
+  whose fingerprint is a trashed row's, while that row's Trash path no longer `lstat`s, gets the row back at its new
+  path (`markPutBack`) and `.alreadyIndexed`. It is not renamed or moved (story 41; spec "Watcher race" returns
+  `.alreadyIndexed`): it stays where the user put it, as a restored row does. Order: the row from that exact path,
+  then rows from its folder, then the rest, newest first; a row from another path only when the file's path has no
+  row. A copy made while the original is still in the Trash is analyzed as new (spec lines on `lookup(byHash:)` and
+  "Out of scope"). Cost per processed file: `hasTrashedRows()` on migration 6's partial index (the query plan is
+  tested), and a fingerprint plus `trashedRows(withHash:)` (the `content_hash` index) only when some row is trashed.
+  `trashedRows(inFolder:)` is gone.
+- 2026-11-29 (S1, a decision for review): **a rowless twin that comes out after its indexed twin left the Trash takes
+  the row.** Same fingerprint and the indexed file's Trash path empty: Shotkeeper can't tell the two apart. Taking
+  the row uploads nothing, and the analysis was of identical content. While the indexed twin is still in the Trash,
+  the twin is a fresh copy and is analyzed as new. Tests:
+  `TrashPutBackTests.testAFileDraggedOutOfTheTrashIntoAnotherFolderIsPutBackWithoutAnalysis`,
+  `testACopyInAnotherFolderOfAFileStillInTheTrashIsAnalyzedAsNew`, `testARowlessTwinComingBackAfterItsIndexedTwinWasTrashed`,
+  `testProcessPutsBackAnyNameInAnyFolder` (replaces the folder-only test).
+- 2026-11-29 (S2): **Undo runs off the main actor.** The menu's Undo, a toast's Undo and the Clean Up window's Undo
+  All, ⌘Z included, run `undoLastAction()` / `undo(ids:)` in a detached task (`FileActions.startUndoLast()`,
+  `startUndo(ids:)`; each file costs an `lstat`, a rename, a log line and an index transaction). The toast and the
+  menu message come back on the main actor. The design has no progress for an Undo, so this is a busy state:
+  `UndoActivity.isRunning` (observable, owned by `CleanUpCheck`). While it is set, `isRunGoing` is true, so the menu's
+  Undo row is off; `startUndo` and `startUndoLast` return nil (a second click does nothing); the window's Undo All and
+  Move to Trash… are disabled and beep. A toast's Undo stays available during a sort or a Move to Trash run, as in
+  wave 2. The toast handler is now `async -> ToastContent?`. App test
+  `ToastAndMenuTests.testOneUndoAtATimeAndQuitWaitsForIt`.
+- 2026-11-29 (S3): **a file gone for good takes its older undo records with it** (the first option in the review,
+  chosen because it matches ticket 03's `gone` meaning, "the file is no longer where the record put it"; the other
+  option would have changed what a `.move` record's `fileNotAtDestination` means). When reconcile removes a row
+  because its file is in neither the Trash nor where it was, `UndoLog.markGone(at:goneForGood:_:)` also marks
+  `.leftTrash` every older active record that brought that file there, walking the log back from its `.trash` record
+  by path. It stops at a record that took another file away from that path (a new screenshot reusing a name), or
+  at an undone record that moved the file away. A row removed because another row has the path (N2) keeps its older
+  records, because the file is still there. A file put back by hand keeps them too. Tests:
+  `testAFileGoneForGoodTakesItsOlderRecordsWithIt`, `testAFilePutBackKeepsItsOlderRecords`.
+- 2026-11-29 (S4): **quitting waits for files that are moving** (option (a)). The app had no `applicationShouldTerminate`.
+  Now, while a Move to Trash run, a sort or an Undo moves files, it returns `.terminateLater`.
+  `FileActions.finishForQuit()` then stops a run after the file in hand (an Undo can't stop mid-batch and runs to its
+  end), waits for it, and replies `true`. After that nothing new starts. A move and its record are one synchronous
+  step in core (`trashOne`, `sort`), and cancellation is checked only between files, so the app can't exit between
+  them. Core test: `MoveToTrashTests.testAStopDuringTheTrashCallStillWritesThatFilesRecordAndRow`.
+  - **Sparkle goes through this path.** In 2.10.1 its installer sends the app a quit Apple event
+    (`NSRunningApplication.terminate`, "which gives the application or user a chance to delay or cancel the request",
+    `Sparkle/InstallerProgress/InstallerProgressAppController.m` `sendTerminationSignal`). It installs only after
+    the process has exited (`Sparkle/Autoupdate/AppInstaller.m` `listenForTerminationWithCompletion:`). Logout and
+    restart send the same event.
+  - **Why not (b), a pending line before the move:** (a) covers every quit AppKit sees, Sparkle's included. (b) would
+    add a log line kind, an older-reader question and a reconcile rule. It would only add cover for a crash or a
+    force quit between two synchronous calls.
+  - **Real-Mac check:** quit during a 200-file Move to Trash. The app exits after the file in hand, and every file in
+    the Trash has a record. Also: AppKit runs the main run loop in the modal panel mode while the reply waits, and
+    main-actor tasks need the main queue served there. Same for an install-and-relaunch started mid-run.
+- 2026-11-29 (N2): **reconcile never puts back over another row.** A row found at `trashed_from` or a "keep both" name
+  whose path already has another row (e.g. a copy taken out while the original was in the Trash, analyzed as new) is
+  removed instead: that row indexes the file. Test `testReconcileNeverPutsBackOverAnotherRow`.
+- 2026-11-29 (N1, N3, N4): the CHANGELOG's put-back bullet now says when a put-back shows in search: at once in the
+  watched folder; at the next launch or Clean Up check back where it was elsewhere; not when put anywhere else.
+  `ScreenshotIndex.remove(id:)` is internal (tests only; reconcile uses `remove(id:ifTrashedAt:)`).
+  `FileOrganizer.trash` checks its source with `lstat` (`itemStatus`), like its callers: `ENOENT`/`ENOTDIR` →
+  `sourceMissing`, any other error goes to the primitive (test `testTrashChecksTheSourceWithLstat`).
+- 2026-11-29 (N5, not done): files on network disks are still pre-ticked in the list, and the run leaves them as
+  "on a network disk". Not ticking them would need the plan to read `volumeIsLocal` per candidate and a new per-row
+  note in the window, with its snapshot. That isn't simple for a release with no manual QA, so it is left for after 0.4.0.
+- 2026-11-29 (verification): `SCRATCH=.build/linux-cu-final scripts/test-linux.sh` green, 1109 tests (2 skipped:
+  the root-in-Docker permission tests); `scripts/lint.sh` ok. `macos-app` CI: see PR 65.
 
 ## Verification
 - 2026-11-28 (ticket 01): `SCRATCH=.build/linux-cu-01 scripts/test-linux.sh` green, 857 tests; `scripts/lint.sh` ok.
