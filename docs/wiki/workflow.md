@@ -960,3 +960,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   `CleanUpKeyRoutingTests.testCommandAIsTheWindowsSelectAllNotTheMenus` (⌘A ticked nothing). It passed on PR 54
   before main (wave 3) was merged in. It could be a real regression or test order/timing. A high-effort agent started
   (PR into `t3/cleanup`).
+- 2026-11-29: PR 59 (CI trigger fix) merged into main as `c1d216f`. PR 55 (clean-up 04) merged into `t3/cleanup` as
+  `a087551` at `5b17426`. Its PR run includes main's wave 3, and `testCommandAIsTheWindowsSelectAllNotTheMenus`
+  passed there, which points to order or timing rather than a regression; the ⌘A agent decides. Clean-up 06 (Never
+  opened) started from `a087551`, using the new own-heading wiki rule.
