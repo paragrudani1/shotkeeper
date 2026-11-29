@@ -1107,3 +1107,5 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   - S4: quitting mid-run, including Sparkle's relaunch, can lose the undo record.
 
   Nits N1–N5. A fix agent started.
+
+- 2026-11-29: PR 65 final-review fixes pushed to `t3/cleanup` (head `6c728fc`). S1–S4 and N1–N4 are fixed. N5 (don't pre-tick network-disk files) is deferred to after 0.4.0 and recorded in clean-up.md. The fix agent's first push failed `macos-app` on a compile error in a new test; it pushed the fix and handed back without waiting for CI. That was within the brief, but it means the push still needs checking. S4 relies on `.terminateLater`, and Sparkle 2.10.1's relaunch goes through it; whether queued background work keeps running while AppKit waits is on the real-Mac list. Decision accepted: a twin file with no index row that comes out of the Trash after its indexed twin has left the Trash takes that row and is not analyzed. This errs toward not uploading. A high-effort re-check of the diff `739242a..6c728fc` started, running alongside CI.
