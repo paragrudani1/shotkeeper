@@ -1001,3 +1001,5 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   internal and used only by tests. The kept copy is compared by resolved path and inode, summaries always add up, and
   the Put Back wording is gone. It reported that `test-linux.sh` might exit 0 on a failing test. I checked with a
   deliberate failing test on main: exit 1. The script is fine; the agent's own pipe probably hid the exit code.
+- 2026-11-29: PR 62 (clean-up 06) passed both checks at `5c7c08e`, including the ⌘A test this time, and merged into
+  `t3/cleanup` via merge-if-green. PR 61 now owes the 06/07 integration.
