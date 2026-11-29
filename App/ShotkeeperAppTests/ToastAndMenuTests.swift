@@ -30,7 +30,7 @@ final class ToastPanelTests: XCTestCase {
         XCTAssertNil(ToastPlacement.screenIndex(containing: NSPoint(x: -50, y: 10), screenFrames: frames))
     }
 
-    func testControllerShowsReplacesAndDismisses() {
+    func testControllerShowsReplacesAndDismisses() async {
         let controller = ToastController(handlers: .init(undo: { _ in .restored(RestoredToast(restoredPaths: ["/a.png"])) },
                                                          rename: { toast, _ in .success(toast) },
                                                          useSuggestedName: { toast in .success(toast) },
@@ -40,7 +40,7 @@ final class ToastPanelTests: XCTestCase {
         XCTAssertEqual(controller.model.countdown?.isRunning, true)
         controller.show(.batch(Fixtures.batch(excluded: 0)), on: nil)
         guard case .batch? = controller.model.content else { return XCTFail("a new toast replaces the old") }
-        controller.undo()
+        await controller.undo()?.value
         guard case .restored? = controller.model.content else { return XCTFail("undo shows the restored toast") }
         controller.dismiss()
         XCTAssertFalse(controller.isVisible)
@@ -246,7 +246,7 @@ final class CoordinatorFeedbackTests: TempDirectoryTestCase {
         XCTAssertNil(coordinator.lastMessage)
     }
 
-    func testRenameAndUndoFromTheToastGoThroughCore() throws {
+    func testRenameAndUndoFromTheToastGoThroughCore() async throws {
         let coordinator = makeCoordinator()
         let desktop = directory.appendingPathComponent("Desktop", isDirectory: true)
         try FileManager.default.createDirectory(at: desktop, withIntermediateDirectories: true)
@@ -266,13 +266,46 @@ final class CoordinatorFeedbackTests: TempDirectoryTestCase {
         XCTAssertEqual(coordinator.undoCandidate?.id, edited.undoRecordIDs.first)
         XCTAssertEqual(MenuText.undoItem(for: coordinator.undoCandidate), "Undo: Tweet - semiconductor flashcards")
 
-        guard case .restored(let restored) = coordinator.fileActions.undo(ids: edited.undoRecordIDs) else { return XCTFail() }
+        guard case .restored(let restored)? = await coordinator.fileActions.undo(ids: edited.undoRecordIDs) else { return XCTFail() }
         XCTAssertEqual(restored.title, "Tweet")
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
         XCTAssertNil(coordinator.undoCandidate)
 
-        guard case .error(let error) = coordinator.fileActions.undo(ids: edited.undoRecordIDs) else { return XCTFail() }
+        guard case .error(let error)? = await coordinator.fileActions.undo(ids: edited.undoRecordIDs) else { return XCTFail() }
         XCTAssertEqual(error.title, "Could not undo: that rename was already undone")
+    }
+
+    /// Undo runs off the main actor (final review of PR 65, S2): while its files move, no second Undo starts (toast,
+    /// menu, the Clean Up window's Undo All) and the menu's Undo is off. Quitting then waits for it to end (S4), and
+    /// nothing starts after.
+    func testOneUndoAtATimeAndQuitWaitsForIt() async throws {
+        let coordinator = makeCoordinator()
+        let actions = coordinator.fileActions
+        let desktop = directory.appendingPathComponent("Desktop", isDirectory: true)
+        try FileManager.default.createDirectory(at: desktop, withIntermediateDirectories: true)
+        let file = desktop.appendingPathComponent("Tweet.png")
+        try Data("png".utf8).write(to: file)
+        let toast = RenamedToast(originalURL: desktop.appendingPathComponent("Screenshot 1.png"), currentURL: file,
+                                 undoRecordIDs: [])
+        guard case .success(let edited) = actions.rename(toast, to: "Flashcards") else { return XCTFail() }
+
+        let first = try XCTUnwrap(actions.startUndo(ids: edited.undoRecordIDs))
+        XCTAssertTrue(actions.undoActivity.isRunning)
+        XCTAssertTrue(actions.isMovingFiles, "quitting now waits")
+        XCTAssertNil(actions.startUndo(ids: edited.undoRecordIDs), "a second Undo starts nothing")
+        XCTAssertNil(actions.startUndoLast())
+        XCTAssertFalse(MenuViewState.make(from: coordinator).canUndo)
+        var beeps = 0
+        actions.cleanUp.beep = { beeps += 1 }
+        actions.cleanUp.undo(edited.undoRecordIDs)
+        XCTAssertEqual(beeps, 1, "the window's Undo All beeps")
+
+        await actions.finishForQuit()
+        XCTAssertFalse(actions.undoActivity.isRunning)
+        XCTAssertFalse(actions.isMovingFiles)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "the Undo ran to its end before the quit")
+        guard case .restored? = await first.value else { return XCTFail("the toast") }
+        XCTAssertNil(actions.startUndo(ids: [UUID()]), "nothing starts while quitting")
     }
 
     func testMenuStateFromCoordinator() {

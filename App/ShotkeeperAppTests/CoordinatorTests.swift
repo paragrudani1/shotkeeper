@@ -359,9 +359,9 @@ final class AppCoordinatorTests: TempDirectoryTestCase {
         XCTAssertEqual(coordinator.analyzeAgain.jobs, [:])
     }
 
-    func testUndoWithNothingToUndoReportsInsteadOfThrowing() {
+    func testUndoWithNothingToUndoReportsInsteadOfThrowing() async {
         let coordinator = makeCoordinator()
-        coordinator.fileActions.undoLast()
+        await coordinator.fileActions.undoLast()
         XCTAssertNotNil(coordinator.lastMessage)
     }
 
@@ -460,16 +460,16 @@ final class CoordinatorPartsTests: TempDirectoryTestCase {
         func showToast(_ content: ToastContent) { toasts.append(content) }
     }
 
-    func testFileActionsWithoutAnIndexSayWhy() {
+    func testFileActionsWithoutAnIndexSayWhy() async {
         let host = FakeHost()
         let actions = FileActions()
         actions.host = host
-        guard case .error(let error) = actions.undo(ids: [UUID()]) else { return XCTFail() }
+        guard case .error(let error)? = await actions.undo(ids: [UUID()]) else { return XCTFail() }
         XCTAssertEqual(error.problem, FileActions.indexNotOpen)
         let toast = RenamedToast(originalURL: URL(fileURLWithPath: "/d/a.png"), currentURL: URL(fileURLWithPath: "/d/b.png"),
                                  undoRecordIDs: [UUID()])
         XCTAssertEqual(actions.rename(toast, to: "c"), .failure(FileActions.indexNotOpen))
-        actions.undoLast()
+        await actions.undoLast()
         XCTAssertEqual(host.cleared, 0)
         XCTAssertEqual(host.toasts, [])
     }

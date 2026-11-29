@@ -119,9 +119,12 @@ public struct FileOrganizer: Sendable {
     /// The only code in the repository that puts a user file in the Trash (CODING_STANDARDS #1); only Clean Up may
     /// call it, after the user ticked the file and confirmed. It never deletes and never falls back to deleting:
     /// a volume without a Trash, a permission error or any other error throws `.trashFailed` and the file stays at
-    /// its path. A success with no resulting URL throws `.trashedWithoutLocation`.
+    /// its path. A success with no resulting URL throws `.trashedWithoutLocation`. Nothing at `url` (`lstat`, so a
+    /// dangling symbolic link counts as there, as its callers check it: final review of PR 65, N4) throws
+    /// `.sourceMissing` without calling the primitive; another `lstat` error is left to the primitive to report.
     public func trash(_ url: URL) throws -> URL {
-        guard FileManager.default.fileExists(atPath: url.path) else { throw FileOrganizerError.sourceMissing(url.path) }
+        let status = itemStatus(atPath: url.path)
+        guard status != ENOENT, status != ENOTDIR else { throw FileOrganizerError.sourceMissing(url.path) }
         let resulting: URL?
         do { resulting = try trashPrimitive(url) }
         catch let error as FileOrganizerError { throw error }

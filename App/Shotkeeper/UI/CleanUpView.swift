@@ -172,7 +172,7 @@ struct CleanUpFooter: View {
         case .moveToTrash:
             Button(CleanUpText.moveToTrash) { model.moveToTrash() }
                 .buttonStyle(BrandPrimaryButtonStyle())
-                .disabled(!state.canMoveToTrash)
+                .disabled(!state.canMoveToTrash || model.undoActivity.isRunning)
                 .help(CleanUpText.moveToTrashHelp)
                 .accessibilityLabel("Move to Trash, \(MenuText.screenshots(state.tickedCount))")
         case .stop:
@@ -183,6 +183,7 @@ struct CleanUpFooter: View {
         case .undoAll:
             Button(TrashText.undoAll) { model.undoAll() }
                 .buttonStyle(PanelSecondaryButtonStyle())
+                .disabled(model.undoActivity.isRunning)  // an Undo is putting files back (S2)
                 .help(TrashText.undoAllHelp)
         case .none:
             EmptyView()

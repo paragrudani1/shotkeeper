@@ -80,6 +80,10 @@ final class CleanUpCheck {
     /// Whether a file's disk is local; files on network disks are left in place (core `isOnLocalVolume`, ticket 10).
     @ObservationIgnored var isOnLocalVolume: @Sendable (URL) -> Bool = { ScreenshotProcessor.isOnLocalVolume($0) }
     @ObservationIgnored private var trashTask: Task<TrashReport, Never>?
+    /// An Undo is putting files back (`FileActions`): Undo All and Move to Trash… are off meanwhile (S2).
+    let undoActivity = UndoActivity()
+    /// The app is quitting (`finishForQuit`): no run starts.
+    @ObservationIgnored private var isQuitting = false
     /// The window is open: after Undo All of a run it checks again by itself (design §10).
     @ObservationIgnored private(set) var isOpen = false
 
@@ -245,7 +249,7 @@ final class CleanUpCheck {
 
     /// Move to Trash… (the footer's button, ⌘⌫; a beep at 0 ticked or while a run goes on).
     func moveToTrash() {
-        guard state.canMoveToTrash, processor != nil else { return beep() }
+        guard state.canMoveToTrash, processor != nil, !undoActivity.isRunning else { return beep() }
         Task { await confirmAndMove() }
     }
 
@@ -253,7 +257,7 @@ final class CleanUpCheck {
     /// the run itself, so a change between the question and the run is still caught. A row the feed locked while the
     /// dry run or the question was open is dropped before the run (core `startMoving(_:confirmed:)`, ticket 08).
     func confirmAndMove() async {
-        guard state.canMoveToTrash, let processor else { return beep() }
+        guard state.canMoveToTrash, let processor, !undoActivity.isRunning else { return beep() }
         let selection = state.trashSelection
         state.beginTrashCheck()
         let line = Task { [weak self] in
@@ -285,6 +289,8 @@ final class CleanUpCheck {
     /// `startMoving(_:confirmed:)` and `moveToTrash(_ run:...)`); the others the dry run left are reported with the
     /// reason the confirmation gave.
     private func move(_ selection: TrashSelection, confirmed dryRun: TrashReport) async {
+        // Not after the confirmation if an Undo started or the app began quitting while the question was open.
+        guard !isQuitting, !undoActivity.isRunning else { return }
         guard let processor, let run = state.startMoving(selection, confirmed: dryRun) else { return }
         announce(TrashText.movingAnnouncement)
         let scope = scopeNow, iCloud = isInICloud, local = isOnLocalVolume
@@ -316,10 +322,18 @@ final class CleanUpCheck {
         trashTask?.cancel()
     }
 
-    /// The footer's Undo All after a run.
+    /// Quitting (final review of PR 65, S4): a run stops after the file in hand, which core gives its undo record in
+    /// the same synchronous step as the move, and this returns when the run has ended. No run starts afterwards.
+    func finishForQuit() async {
+        isQuitting = true
+        trashTask?.cancel()
+        _ = await trashTask?.value
+    }
+
+    /// The footer's Undo All after a run. Beeps while another Undo is putting files back.
     func undoAll() {
         let ids = state.finishedUndoRecordIDs
-        guard !ids.isEmpty else { return beep() }
+        guard !ids.isEmpty, !undoActivity.isRunning else { return beep() }
         undo(ids)
     }
 

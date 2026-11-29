@@ -29,8 +29,9 @@ Move to Trash:
   are in the Trash. Undo puts each screenshot back where it was, with its name, and search shows it again with its
   title, tags and text, without analyzing it again. If Undo can't put a file back (the Trash was emptied, another file
   has its name, its folder is gone), it says why and leaves the file where it is.
-- A screenshot you move back out of the Trash yourself, to the folder it came from, shows in search again without
-  being analyzed.
+- A screenshot you take back out of the Trash yourself shows in search again without being analyzed: right away if
+  you put it in your watched folder, and at the next launch or the next Clean Up check if you put it back where it
+  was in another folder. Put anywhere else, it isn't followed and stays out of search.
 
 ## 0.3.0 (2026-11-29)
 

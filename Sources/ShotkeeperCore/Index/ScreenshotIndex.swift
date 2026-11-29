@@ -535,10 +535,11 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
-    /// Deletes row `id` from the index (reconcile: the file is gone from the Trash and from where it was). Index data
-    /// only: never touches a file. Returns false when there is no such row; publishes `.removed` otherwise.
+    /// Deletes row `id` from the index. Index data only: never touches a file. Returns false when there is no such
+    /// row; publishes `.removed` otherwise. Internal (final review of PR 65): reconcile uses the conditional
+    /// `remove(id:ifTrashedAt:)`, so a row put back meanwhile is never dropped; only tests call this one.
     @discardableResult
-    public func remove(id: Int64) throws -> Bool {
+    func remove(id: Int64) throws -> Bool {
         try lock.withLock {
             var changes: [IndexChange] = []
             try db.query("DELETE FROM screenshots WHERE id = ? RETURNING path", [.int(id)]) {
@@ -565,20 +566,25 @@ public final class ScreenshotIndex: @unchecked Sendable {
         }
     }
 
-    /// `trashed` rows whose `trashed_from` is directly in `folder`, newest first (the put-back rule in `process`,
-    /// clean-up ticket 09). A range on `trashed_from` ("folder/" up to "folder0", '0' being the byte after '/') that
-    /// the partial index `screenshots_trashed_from` (migration 6) answers without a table scan, so it costs next to
-    /// nothing per processed file; files in subfolders are filtered out after. Reads only.
-    public func trashedRows(inFolder folder: String) throws -> [IndexedScreenshot] {
-        let prefix = folder.hasSuffix("/") ? folder : folder + "/"
-        return try select(Self.trashedInFolderClause, [.text(prefix), .text(String(prefix.dropLast()) + "0")])
-            .filter { ($0.trashedFrom?.dropFirst(prefix.count).contains("/")) == false }
+    /// Whether any row is `trashed` (the put-back rule in `process` reads a file's fingerprint only then). Answered
+    /// from the partial index `screenshots_trashed_from` (migration 6), which holds only trashed rows, so it costs
+    /// next to nothing per processed file. Reads only.
+    func hasTrashedRows() throws -> Bool {
+        var found = false
+        try lock.withLock { try db.query(Self.anyTrashedQuery, []) { _ in found = true } }
+        return found
     }
 
-    /// `trashedRows(inFolder:)`'s condition. `status` is a literal, not a parameter: SQLite uses a partial index only
-    /// when the query's WHERE contains the index's own (https://www.sqlite.org/partialindex.html, §2).
-    static let trashedInFolderClause =
-        "WHERE status = 'trashed' AND trashed_from >= ? AND trashed_from < ? ORDER BY id DESC"
+    /// `hasTrashedRows()`'s query. `status` is a literal, not a parameter: SQLite uses a partial index only when the
+    /// query's WHERE contains the index's own (https://www.sqlite.org/partialindex.html, §2).
+    static let anyTrashedQuery = "SELECT 1 FROM screenshots WHERE status = 'trashed' LIMIT 1"
+
+    /// `trashed` rows with fingerprint `hash`, whatever folder they came from, newest first (the put-back rule in
+    /// `process`; final review of PR 65: a file dragged out of the Trash into another folder is still a put-back).
+    /// On the `content_hash` index. Reads only.
+    func trashedRows(withHash hash: String) throws -> [IndexedScreenshot] {
+        try select("WHERE content_hash = ? AND status = 'trashed' ORDER BY id DESC", [.text(hash)])
+    }
 
     /// Columns Analyze Again writes (`saveAnalyzedAgain`): the analysis, its bookkeeping and the fingerprint. Not the
     /// text columns (the text runner's and "Read Text in Existing Screenshots…"'s), not `title_source` or
@@ -1106,9 +1112,10 @@ public final class ScreenshotIndex: @unchecked Sendable {
         // Clean-up (wave 4, spec "Index schema and change feed"): opens and the Trash. Existing rows get NULL for both
         // (never opened in Shotkeeper; not in the Trash). The `trashed` status is a value, not a column.
         SQLiteMigration(version: 5, statements: addColumns("last_opened_at", "trashed_from")),
-        // Clean-up ticket 09 (review of PR 63): `process` looks up trashed rows by `trashed_from`'s folder for every
-        // file it sees. Only trashed rows are in it, so it stays small (https://www.sqlite.org/partialindex.html).
-        // Its WHERE must stay the literal in `trashedInFolderClause`. No columns.
+        // Clean-up ticket 09 (review of PR 63): `process` asks whether any row is trashed for every file it sees
+        // (`hasTrashedRows()`; until the final review of PR 65 it looked them up by `trashed_from`'s folder). Only
+        // trashed rows are in it, so it stays small (https://www.sqlite.org/partialindex.html). Its WHERE must stay
+        // the literal in `anyTrashedQuery`. No columns.
         SQLiteMigration(version: 6, statements: [
             "CREATE INDEX screenshots_trashed_from ON screenshots(trashed_from) WHERE status = 'trashed'",
         ]),

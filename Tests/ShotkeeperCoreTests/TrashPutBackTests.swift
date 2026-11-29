@@ -467,31 +467,121 @@ final class TrashPutBackTests: XCTestCase {
         XCTAssertEqual(ScreenshotProcessor.keepBothNames(for: url).last, "/d/Invoice 9.png")
     }
 
-    /// The put-back rule in `process` takes any name in the folder `trashed_from` was in, so a "Keep Both" name other
-    /// than "Invoice 2.png" (Finder's naming is undocumented) isn't analyzed again. Not a file in a subfolder, and not
-    /// a path another row already has.
-    func testProcessPutsBackAnyNameInTheOriginalFolder() async throws {
+    /// The put-back rule in `process` takes any name in any folder (final review of PR 65): a "Keep Both" name other
+    /// than "Invoice 2.png" (Finder's naming is undocumented), and a subfolder. Not a path another row already has.
+    func testProcessPutsBackAnyNameInAnyFolder() async throws {
         let binned = try binned("Chat.png", "chat", in: desktop)
         try Data("someone else's".utf8).write(to: binned.original)
-        let sub = desktop.appendingPathComponent("Sub/Chat.png")
+        let sub = desktop.appendingPathComponent("Sub/Chat copy.png")
         try FileManager.default.createDirectory(at: sub.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let copy = desktop.appendingPathComponent("Chat copy.png")
-        putBackByHand(binned, to: copy)
-        try FileManager.default.copyItem(at: copy, to: sub)
+        putBackByHand(binned, to: sub)
         let p = processor()
 
-        _ = try await p.process(sub)
-        XCTAssertEqual(try index.lookup(id: binned.rowID)?.status, .trashed, "a subfolder isn't its folder")
-        XCTAssertEqual(analyzer.calls.get.count, 1, "the copy in the subfolder is analyzed as new")
-
-        let outcome = try await p.process(copy)
+        let outcome = try await p.process(sub)
         XCTAssertEqual(outcome, .skipped(.alreadyIndexed))
-        XCTAssertEqual(try index.lookup(id: binned.rowID)?.path, copy.path)
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.path, sub.path)
         XCTAssertEqual(try index.lookup(id: binned.rowID)?.status, .done)
         XCTAssertEqual(try index.lookup(id: binned.rowID)?.title, "Title of Chat")
-        XCTAssertEqual(analyzer.calls.get.count, 1, "nothing more analyzed")
-        XCTAssertEqual(records.filter { $0.kind == .trash }, [], "its trash record is gone (the copy's rename stays)")
+        XCTAssertEqual(analyzer.calls.get.count, 0, "nothing analyzed")
+        XCTAssertEqual(records, [], "its trash record is gone")
         XCTAssertEqual(read(binned.original), "someone else's")
+        XCTAssertEqual(read(sub), "chat", "left where the user put it")
+    }
+
+    // MARK: Out of the Trash into another folder (final review of PR 65, S1)
+
+    /// `Organized/Receipts/Invoice.png`, moved to the Trash by Clean Up, dragged out onto the watched Desktop: its row
+    /// comes back at the new path with its title and tags. Nothing is analyzed or uploaded, and the file is neither
+    /// renamed nor moved (story 41): it stays where the user put it.
+    func testAFileDraggedOutOfTheTrashIntoAnotherFolderIsPutBackWithoutAnalysis() async throws {
+        let binned = try binned("Receipts/Invoice.png", "invoice")
+        let dropped = desktop.appendingPathComponent("Invoice.png")
+        putBackByHand(binned, to: dropped)
+        let p = processor()
+
+        let report = try await p.processWithReport(dropped)
+
+        XCTAssertEqual(report.outcome, .skipped(.alreadyIndexed))
+        XCTAssertTrue(report.putBackFromTrash)
+        XCTAssertEqual(analyzer.calls.get.count, 0, "nothing analyzed, nothing uploaded")
+        let row = try XCTUnwrap(try index.lookup(id: binned.rowID))
+        XCTAssertEqual(row.status, .done)
+        XCTAssertEqual(row.path, dropped.path)
+        XCTAssertNil(row.trashedFrom)
+        XCTAssertEqual(row.title, "Title of Invoice")
+        XCTAssertEqual(row.tags, ["receipt", "acme"])
+        XCTAssertEqual(read(dropped), "invoice", "not renamed or moved")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: binned.original.path))
+        XCTAssertEqual(records, [], "the trash record is gone: Undo can't take it back")
+        XCTAssertEqual(p.reconcileTrash(), TrashReconcileReport(), "nothing left to settle")
+
+        let again = try await p.processWithReport(dropped)
+        XCTAssertEqual(again.outcome, .skipped(.alreadyIndexed))
+        XCTAssertFalse(again.putBackFromTrash)
+        XCTAssertEqual(analyzer.calls.get.count, 0)
+    }
+
+    /// A fresh copy in another folder while the original is still in the Trash is analyzed as new (spec "Out of
+    /// scope": a binned screenshot's analysis is not reused for a copy). The trashed row stays as it was.
+    func testACopyInAnotherFolderOfAFileStillInTheTrashIsAnalyzedAsNew() async throws {
+        let binned = try binned("Receipts/Invoice.png", "invoice")
+        let copy = desktop.appendingPathComponent("Invoice.png")
+        try twin(of: binned.inTrash, at: copy)
+        XCTAssertEqual(try ContentFingerprint.compute(for: copy), try index.lookup(id: binned.rowID)?.contentHash)
+
+        let report = try await processor().processWithReport(copy)
+
+        XCTAssertFalse(report.putBackFromTrash)
+        XCTAssertEqual(analyzer.calls.get.count, 1, "analyzed as new")
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.status, .trashed)
+        XCTAssertEqual(try index.lookup(id: binned.rowID)?.path, binned.inTrash.path)
+        XCTAssertEqual(records.filter { $0.kind == .trash }, [binned.record], "Undo still offers the original")
+    }
+
+    /// A rowless twin (same fingerprint, no row: a duplicate copy) that Clean Up moved to the Trash with its indexed
+    /// twin, then dragged out onto the Desktop:
+    /// - while the indexed twin is still in the Trash, it is a fresh copy and is analyzed as new;
+    /// - once the indexed twin has left the Trash and isn't anywhere Shotkeeper looks, the two can't be told apart, so
+    ///   the twin takes the trashed row: nothing is uploaded, and the analysis was of identical content.
+    func testARowlessTwinComingBackAfterItsIndexedTwinWasTrashed() async throws {
+        let p = processor()
+
+        let first = try binned("Receipts/First.png", "first")
+        let firstTwin = try rowlessTwinInTrash(of: first, named: "First twin.png")
+        let firstBack = desktop.appendingPathComponent("First twin.png")
+        XCTAssertEqual(NoReplaceRename.rename(firstTwin.path, firstBack.path), 0)
+        _ = try await p.process(firstBack)
+        XCTAssertEqual(analyzer.calls.get.count, 1, "the indexed twin is still in the Trash: analyzed as new")
+        XCTAssertEqual(try index.lookup(id: first.rowID)?.status, .trashed)
+
+        let second = try binned("Receipts/Second.png", "second")
+        let secondTwin = try rowlessTwinInTrash(of: second, named: "Second twin.png")
+        try FileManager.default.removeItem(at: second.inTrash)  // the indexed twin left the Trash for good
+        let secondBack = desktop.appendingPathComponent("Second twin.png")
+        XCTAssertEqual(NoReplaceRename.rename(secondTwin.path, secondBack.path), 0)
+        let outcome = try await p.process(secondBack)
+        XCTAssertEqual(outcome, .skipped(.alreadyIndexed))
+        XCTAssertEqual(analyzer.calls.get.count, 1, "nothing more analyzed")
+        XCTAssertEqual(try index.lookup(id: second.rowID)?.path, secondBack.path)
+        XCTAssertEqual(try index.lookup(id: second.rowID)?.status, .done)
+        XCTAssertEqual(try index.lookup(id: second.rowID)?.title, "Title of Second")
+    }
+
+    /// A file with `source`'s bytes and modification date at `url`: the same fingerprint.
+    func twin(of source: URL, at url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: source, to: url)
+        let date = try FileManager.default.attributesOfItem(atPath: source.path)[.modificationDate]
+        try FileManager.default.setAttributes([.modificationDate: try XCTUnwrap(date)], ofItemAtPath: url.path)
+    }
+
+    /// What a run does to a rowless duplicate of `binned`: a twin on the Desktop, the Trash call and its record.
+    func rowlessTwinInTrash(of binned: Binned, named name: String) throws -> URL {
+        let url = desktop.appendingPathComponent(name)
+        try twin(of: binned.inTrash, at: url)
+        let inTrash = try organizer.trash(url)
+        try UndoLog(fileURL: undoLogURL).appendTrash(from: url, to: inTrash, at: now, batch: binned.record.batch)
+        return inTrash
     }
 
     func testProcessNeverPutsBackOverAnotherRowsPath() async throws {
@@ -505,19 +595,101 @@ final class TrashPutBackTests: XCTestCase {
         XCTAssertNotEqual(try index.lookup(byPath: other.path)?.id, binned.rowID)
     }
 
-    /// The query behind the rule is answered from migration 6's partial index, not a table scan.
-    func testTrashedRowsInAFolderUseTheirIndex() throws {
+    /// The check `process` makes for every file is answered from migration 6's partial index, not a table scan, and
+    /// the lookup by fingerprint finds trashed rows from any folder.
+    func testTheTrashedRowsCheckUsesItsIndex() throws {
         let db = try SQLiteDatabase(path: ":memory:")
         try db.migrate(ScreenshotIndex.migrations)
         var plan: [String] = []
-        try db.query("EXPLAIN QUERY PLAN SELECT id FROM screenshots " + ScreenshotIndex.trashedInFolderClause,
-                     [.text("/d/"), .text("/d0")]) { plan.append($0.text(3) ?? "") }
+        try db.query("EXPLAIN QUERY PLAN " + ScreenshotIndex.anyTrashedQuery, []) { plan.append($0.text(3) ?? "") }
         XCTAssertTrue(plan.contains { $0.contains("screenshots_trashed_from") }, "\(plan)")
 
-        let a = try binned("A.png", "a", in: desktop), b = try binned("Sub/B.png", "b", in: desktop)
-        XCTAssertEqual(try index.trashedRows(inFolder: desktop.path).map(\.id), [a.rowID])
-        XCTAssertEqual(try index.trashedRows(inFolder: desktop.appendingPathComponent("Sub").path).map(\.id), [b.rowID])
-        XCTAssertTrue(try index.trashedRows(inFolder: desktop.path + "x").isEmpty)
+        XCTAssertFalse(try index.hasTrashedRows())
+        let a = try binned("A.png", "a", in: desktop), b = try binned("Sub/B.png", "b")
+        XCTAssertTrue(try index.hasTrashedRows())
+        let bHash = try XCTUnwrap(try index.lookup(id: b.rowID)?.contentHash)
+        XCTAssertEqual(try index.trashedRows(withHash: bHash).map(\.id), [b.rowID])
+        try index.save(.testRow(desktop.appendingPathComponent("Done.png").path) { $0.contentHash = bHash })
+        XCTAssertEqual(try index.trashedRows(withHash: bHash).map(\.id), [b.rowID], "only trashed rows")
+        _ = a
+    }
+
+    // MARK: Reconcile never puts back over another row (final review of PR 65, N2)
+
+    /// The original is in the Trash; a copy taken out to its old path is analyzed as new and gets its own row; then
+    /// the original leaves the Trash for good. Reconcile finds the original's fingerprint at `trashed_from`, but that
+    /// path has another row: the copy's row stays, and the trashed row is removed instead of replacing it. The same
+    /// for a "keep both" name.
+    func testReconcileNeverPutsBackOverAnotherRow() async throws {
+        let invoice = try binned("Receipts/Invoice.png", "invoice")
+        try twin(of: invoice.inTrash, at: invoice.original)
+        let copyRow = try index.save(.testRow(invoice.original.path) {
+            $0.title = "The copy's own analysis"
+            $0.contentHash = (try? ContentFingerprint.compute(for: invoice.original)) ?? ""
+        })
+        try FileManager.default.removeItem(at: invoice.inTrash)
+
+        let kept = try binned("Receipts/Chat.png", "chat")
+        try Data("someone else's".utf8).write(to: kept.original)
+        let keepBoth = organized.appendingPathComponent("Receipts/Chat 2.png")
+        try twin(of: kept.inTrash, at: keepBoth)
+        let keepBothRow = try index.save(.testRow(keepBoth.path) { $0.title = "Keep Both's own" })
+        try FileManager.default.removeItem(at: kept.inTrash)
+
+        let report = processor().reconcileTrash()
+
+        XCTAssertEqual(Set(report.removed), [invoice.rowID, kept.rowID])
+        XCTAssertEqual(report.putBack, [])
+        XCTAssertEqual(try index.lookup(id: copyRow)?.title, "The copy's own analysis")
+        XCTAssertEqual(try index.lookup(id: copyRow)?.path, invoice.original.path)
+        XCTAssertEqual(try index.lookup(id: keepBothRow)?.title, "Keep Both's own")
+        XCTAssertNil(try index.lookup(id: invoice.rowID))
+        XCTAssertNil(try index.lookup(id: kept.rowID))
+        XCTAssertEqual(records, [], "neither file is in the Trash: Undo no longer offers them")
+        XCTAssertEqual(analyzer.calls.get.count, 0)
+    }
+
+    // MARK: Older records of a file gone for good (final review of PR 65, S3)
+
+    /// Renamed twice, then moved to the Trash, then the Trash was emptied. Reconcile marks the trash record gone, and
+    /// also the renames that brought the file to where it was trashed from: Undo of one could only fail "moved or
+    /// renamed since" and would hide every record before it. The walk stops where another file left a path before
+    /// this one arrived without a record, so that file's records stay.
+    func testAFileGoneForGoodTakesItsOlderRecordsWithIt() throws {
+        let log = UndoLog(fileURL: undoLogURL)
+        let unrelated = try log.append(from: URL(fileURLWithPath: "/x/a.png"), to: URL(fileURLWithPath: "/x/b.png"), at: now)
+        let shot = desktop.appendingPathComponent("Screenshot.png")
+        // Another screenshot once had the same name: it came to Screenshot.png and left it, before ours arrived.
+        let otherCame = try log.append(from: desktop.appendingPathComponent("Old.png"), to: shot, at: now)
+        let otherLeft = try log.append(from: shot, to: organized.appendingPathComponent("Other.png"), at: now)
+        let renamed = desktop.appendingPathComponent("Renamed.png")
+        let firstRename = try log.append(from: shot, to: renamed, at: now)
+        let secondRename = try log.append(from: renamed, to: organized.appendingPathComponent("Title.png"), at: now)
+        let title = try binned("Title.png", "title")
+        XCTAssertEqual(records.map(\.id), [unrelated.id, otherCame.id, otherLeft.id, firstRename.id, secondRename.id,
+                                           title.record.id])
+        try FileManager.default.removeItem(at: title.inTrash)  // the Trash was emptied
+        let p = processor()
+
+        XCTAssertEqual(p.reconcileTrash().removed, [title.rowID])
+
+        XCTAssertEqual(records.map(\.id), [unrelated.id, otherCame.id, otherLeft.id],
+                       "the file's renames are gone with it; the other file's records stay")
+        XCTAssertEqual(p.lastUndoAction()?.records.map(\.id), [otherLeft.id], "the menu's Undo isn't stuck")
+        XCTAssertThrowsError(try log.undo(id: secondRename.id)) {
+            XCTAssertEqual($0 as? UndoError, .fileNotAtDestination(organized.appendingPathComponent("Title.png").path))
+        }
+    }
+
+    /// A file put back by hand keeps its older records: they can still be undone.
+    func testAFilePutBackKeepsItsOlderRecords() throws {
+        let original = organized.appendingPathComponent("Title.png")
+        let rename = try UndoLog(fileURL: undoLogURL).append(from: desktop.appendingPathComponent("Screenshot.png"),
+                                                             to: original, at: now)
+        let title = try binned("Title.png", "title")
+        putBackByHand(title)
+        XCTAssertEqual(processor().reconcileTrash().putBack, [title.rowID])
+        XCTAssertEqual(records.map(\.id), [rename.id])
     }
 
     // MARK: An unmounted disk (review of PR 63)

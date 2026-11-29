@@ -85,7 +85,7 @@ final class SearchEditNameAppTests: TempDirectoryTestCase {
 
         // The menu's "Undo: <new title>" undoes it with the ordinary rename record.
         XCTAssertEqual(MenuText.undoItem(for: coordinator.undoCandidate), "Undo: Invoice from Acme")
-        coordinator.fileActions.undoLast()
+        await coordinator.fileActions.undoLast()
         XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))
     }
 

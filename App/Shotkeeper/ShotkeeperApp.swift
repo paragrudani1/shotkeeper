@@ -77,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let isDefault = (notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool).map { String($0) } ?? "absent"
         Self.launchLog.info("Launch is default: \(isDefault, privacy: .public)")
         let coordinator = self.coordinator
-        let undo: ([UUID]) -> ToastContent = { ids in coordinator.fileActions.undo(ids: ids) }
+        let undo: @MainActor ([UUID]) async -> ToastContent? = { ids in await coordinator.fileActions.undo(ids: ids) }
         let rename: (RenamedToast, String) -> Result<RenamedToast, UserFacingProblem> = { toast, name in
             coordinator.fileActions.rename(toast, to: name)
         }
@@ -193,6 +193,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return String(bytes: bytes, encoding: .macOSRoman) ?? String(code)
     }
 
+    /// Quitting while files move (a Move to Trash run, a sort, an Undo) waits for them, so the app never exits between
+    /// a move and its undo record (final review of PR 65, S4): `.terminateLater`, then `FileActions.finishForQuit()`
+    /// stops a run after the file in hand (an Undo runs to its end), then `reply(toApplicationShouldTerminate: true)`
+    /// (Apple: https://developer.apple.com/documentation/appkit/nsapplicationdelegate/applicationshouldterminate(_:)).
+    /// Sparkle's install and relaunch comes through here too: its installer sends the app a quit Apple event
+    /// (`NSRunningApplication.terminate`, "which gives the application or user a chance to delay or cancel the
+    /// request": Sparkle 2.10.1 `Sparkle/InstallerProgress/InstallerProgressAppController.m`, `sendTerminationSignal`)
+    /// and installs once the process has exited (`Sparkle/Autoupdate/AppInstaller.m`,
+    /// `listenForTerminationWithCompletion:`). Logout and restart send the same event.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let fileActions = coordinator.fileActions
+        guard fileActions.isMovingFiles else { return .terminateNow }
+        Task { @MainActor in
+            await fileActions.finishForQuit()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         // A token typed in Settings and not yet saved is written now (synchronously), before the app exits.
         coordinator.commitAllSecretDrafts()
@@ -227,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let exists = FileManager.default.fileExists(atPath: url.path)
             if reveal { WorkspaceActions.reveal(url) } else { WorkspaceActions.open(url) }
             if exists { coordinator.fileActions.recordOpened(rowID: id, after: reveal ? .reveal : .open) }
-        case .undo: coordinator.fileActions.undoLast()
+        case .undo: coordinator.fileActions.startUndoLast()
         case .pause: coordinator.pause(minutes: 10)
         case .resume: coordinator.resume()
         case .processExisting: Task { _ = await coordinator.capture.processExistingScreenshots() }

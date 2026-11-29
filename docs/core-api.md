@@ -53,7 +53,7 @@ At launch, re-enqueue `index.entries(withStatus: .pending)` and `.failed` if you
 | Part | File | Owns |
 |---|---|---|
 | `FolderCapture` (`coordinator.capture`) | `App/Shotkeeper/Coordinator/FolderCapture.swift` | Folder watcher, `ScreenshotDetector`, re-queue of `pending` rows, Process Existing (a `UserUploadRequest` from `coordinator.userUploadRequests`). |
-| `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast()` (the menu's Undo: `undoLastAction()`, a whole sort or one record), `undo(ids:)`, `rename(_:to:)` through `ScreenshotProcessor`. `FileActions+Retitle.swift` (wave 2 tickets 07, 08): `renameFromSearch(rowID:to:)` (Edit name) and `useSuggestedName(rowID:title:)` (Use This Name), both `ScreenshotProcessor.rename(rowID:to:asSuggestedTitle:)` off the main actor, then the menu's Undo; `useSuggestedName(_ toast:)` for the hidden-panel toast; `analyzeAgain(rowID:) -> String?` (issues `UserUploadRequests.request(forSelectedIn:madeIn:)` only when ready and allowed now, enqueues `.reanalyze` at the front; nil = queued, else the reason; an enqueue the queue ignored is taken back; also called after the consent card's Allow granted through `AppCoordinator.allowUploads`, ticket 09), through `AnalyzeAgainHost` (the coordinator); `undoFromSearch(recordID:) -> URL` (the not-saved line's Undo). |
+| `FileActions` (`coordinator.fileActions`) | `App/Shotkeeper/Coordinator/FileActions.swift` | `undoLast() async` / `startUndoLast() -> Task?` (the menu's Undo: `undoLastAction()`, a whole sort or one record), `undo(ids:) async -> ToastContent?` / `startUndo(ids:) -> Task?` (nil: another Undo runs, or quitting), both off the main actor with `undoActivity.isRunning` set meanwhile (final review of PR 65, S2); `isMovingFiles` and `finishForQuit()` for `applicationShouldTerminate` (S4); `rename(_:to:)` through `ScreenshotProcessor`. `FileActions+Retitle.swift` (wave 2 tickets 07, 08): `renameFromSearch(rowID:to:)` (Edit name) and `useSuggestedName(rowID:title:)` (Use This Name), both `ScreenshotProcessor.rename(rowID:to:asSuggestedTitle:)` off the main actor, then the menu's Undo; `useSuggestedName(_ toast:)` for the hidden-panel toast; `analyzeAgain(rowID:) -> String?` (issues `UserUploadRequests.request(forSelectedIn:madeIn:)` only when ready and allowed now, enqueues `.reanalyze` at the front; nil = queued, else the reason; an enqueue the queue ignored is taken back; also called after the consent card's Allow granted through `AppCoordinator.allowUploads`, ticket 09), through `AnalyzeAgainHost` (the coordinator); `undoFromSearch(recordID:) -> URL` (the not-saved line's Undo). |
 | `SortExistingRun` (`coordinator.fileActions.sorting`) | `App/Shotkeeper/Coordinator/FileActions+Subfolders.swift` | "Sort Existing Screenshots…" (observable): `count(settings:folderName:)` (plan off the main actor, `showsSpinner` after 0.3 s, then `question` for the sheet alert), `start(_:)` (sort off the main actor, `phase`/`progress`, then the toast and last message), `stop()` (cancels the task; "Stop" and "Stop Sorting"). |
 | `ExistingTextReading` (`coordinator.existingText`) | `App/Shotkeeper/Coordinator/ExistingTextReading.swift` | "Read Text in Existing Screenshots…" / "Stop Reading Text" over core `ReadExistingText`: `progress`, `countToRead`, `start()`, `stop()` (hands the put-back ids to `onRowsPutBack`, wired to the search panel), `resume()` (in `startServices()`, before the runner starts). |
 | `textRunner` (private) | `App/Shotkeeper/Coordinator/AppCoordinator.swift` | `TextRecognitionRunner` with `VisionTextRecognizer`: `start()` in `startServices()`, `stop()` in `stopServices()`; `readTextNow(id:)` (ticket 07) calls `readNow(id:)` for the search panel. |
@@ -105,7 +105,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     back by hand, written `"back":true`), so the record leaves `records()` like an undone one and its undo throws
     `fileNotAtDestination`, or `alreadyBack(from)` for `.putBack` while something is at `from`; no-op when already
     undone or gone, `notFound` for an unknown id; moves nothing), `markGone(at:_:) -> [UUID]` (the same for every
-    record the closure gives a reason, one read and one flush: reconcile's pass). `UndoRecord.kind`: `.move` (renames
+    record the closure gives a reason, one read and one flush: reconcile's pass; `goneForGood:` also marks, `.leftTrash`,
+    every older active record that brought each of those files to where it was trashed from, followed back by path,
+    stopping where another file left that path or an undo took it away: final review of PR 65, S3). `UndoRecord.kind`: `.move` (renames
     and moves; the decode default for lines without a kind), undone by the no-replace `FileOrganizer.move`, or
     `.trash`, undone by `FileOrganizer.putBackFromTrash` (ticket 07, with no `fileExists` checks first: they answer
     false for `EPERM`); a missing folder throws `UndoError.folderGone(path)` (ticket 09), a Trash folder that can't be
@@ -132,10 +134,12 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     and `at`, `done` rows only. `markTrashed(id:trashPath:) -> Bool`: a `done` row gets `trashed_from` = its path,
     `path` = `trashPath`, `status` = `.trashed` in one statement. `markPutBack(trashPath:originalPath:) -> Bool`: the
     trashed row at `trashPath` goes back to `done` at `originalPath`, `trashed_from` cleared (call after the file is
-    back). Both replace a stale row at their target path, as `updatePath` does. `remove(id:) -> Bool` deletes the row
-    (index data only, never a file); `remove(id:ifTrashedAt:) -> Bool` only while it is still `trashed` at that path
-    (ticket 09's reconcile). `trashedRows(inFolder:)`: trashed rows whose `trashed_from` is directly in that folder,
-    newest first, on migration 6's partial index `screenshots_trashed_from` (`WHERE status = 'trashed'`). Each publishes `.updated` (`remove`: `.removed`; a replaced stale row: `.removed`
+    back). Both replace a stale row at their target path, as `updatePath` does. `remove(id:ifTrashedAt:) -> Bool`
+    deletes the row (index data only, never a file) only while it is still `trashed` at that path (ticket 09's
+    reconcile); the unconditional `remove(id:)` is internal (tests only, final review of PR 65). Internal, for
+    `process`'s put-back rule: `hasTrashedRows()` (on migration 6's partial index `screenshots_trashed_from`, `WHERE
+    status = 'trashed'`) and `trashedRows(withHash:)` (trashed rows with that fingerprint, any folder, newest first;
+    replaces `trashedRows(inFolder:)`). Each publishes `.updated` (`remove`: `.removed`; a replaced stale row: `.removed`
     first) only when it wrote. The upsert keeps the later of the stored and the saved `last_opened_at`, unless the
     content hash changed (then the saved value, nil for `process`'s fresh entry). Rule for every entry point that acts
     on a row: require `status == done` (trashed rows are out of search, counts, Recent, `lookup(byHash:)`,
@@ -323,13 +327,16 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       (`putBack`, `removed`, `kept`, `inTrash` row ids). Per `trashed` row, by `lstat` of stored paths only: still in
       the Trash → nothing; gone and the row's fingerprint at `trashed_from` (or a Finder "keep both" name, "Invoice
       2.png"…"Invoice 9.png", when another file has the name) → `markPutBack`; `ENOENT` at both (or only other files
-      there) → `remove(id:ifTrashedAt:)`; the Trash folder missing too (unmounted disk), `EPERM` or any other error →
-      kept. Put back or removed rows' records get `gone` lines (`.putBack` / `.leftTrash`), one log read per pass. A
+      there), or another row already at the path where it came back → `remove(id:ifTrashedAt:)`; the Trash folder
+      missing too (unmounted disk), `EPERM` or any other error → kept. Put back or removed rows' records get `gone`
+      lines (`.putBack` / `.leftTrash`), and a row removed because its file is gone for good also takes its older
+      records (renames, moves) with it, one log read per pass. A
       row whose Trash path is its `trashed_from` (a `.trashedWithoutLocation` move) is checked at that path only.
-      `process` runs the put-back rule first, before the exclusion, consent and hash checks: a file in the folder of a
-      trashed row's `trashed_from`, under any name (the row from that exact path first; another name only when the
-      path has no row), with the row's fingerprint, no longer at the Trash path, puts the row back and returns
-      `.alreadyIndexed` without analyzing.
+      `process` runs the put-back rule first, before the exclusion, consent and hash checks: a file with a trashed
+      row's fingerprint, in any folder under any name (the row from that exact path first, then rows from its folder,
+      then the rest; another path only when the file's path has no row), no longer at the row's Trash path, puts the
+      row back at the file's path and returns `.alreadyIndexed` without analyzing, renaming or moving it. A copy
+      while the original is still in the Trash is analyzed as new.
       `lastUndoAction() -> UndoAction?` and `undoLastAction()` (`ScreenshotProcessor+Sort.swift`): the menu's Undo, the
       newest record or, when it has a `batch`, every undoable record of that run (a sort, or a clean-up Move to Trash),
       undone newest first in one action. `UndoAction.isBatch`, `.kind` (the newest record's). `undoKinds(of:)`: the

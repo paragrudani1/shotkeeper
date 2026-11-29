@@ -176,19 +176,56 @@ public final class UndoLog: @unchecked Sendable {
     /// `markGone` for every record (undone and gone ones left out) for which `reason` answers non-nil, reading the
     /// log once and flushing once: reconcile settles all its rows in one pass this way (ticket 09: one read per row
     /// made a pass cost rows × log). Returns the ids it marked, in log order.
+    ///
+    /// - Parameter goneForGood: files that left the Trash and aren't where they were (reconcile removed their rows):
+    ///   `from` is where the file was before the Trash, `to` its Trash path (equal to `from` for a file trashed without
+    ///   a location). Every older record that put that file somewhere is marked `.leftTrash` too (`olderRecords`), so
+    ///   the menu's Undo doesn't stop on a rename it can never undo (final review of PR 65, S3).
     @discardableResult
-    public func markGone(at timestamp: Date = Date(), _ reason: (UndoRecord) -> UndoGoneReason?) throws -> [UUID] {
+    public func markGone(at timestamp: Date = Date(), goneForGood: [(from: String, to: String)] = [],
+                         _ reason: (UndoRecord) -> UndoGoneReason?) throws -> [UUID] {
         try lock.withLock {
             let state = try state()
+            var why: [UUID: UndoGoneReason] = [:]
+            for record in state.active { why[record.id] = reason(record) }
+            for file in goneForGood {
+                for id in Self.olderRecords(of: file, in: state) where why[id] == nil { why[id] = .leftTrash }
+            }
             var marked: [UUID] = []
             for record in state.active {
-                guard let why = reason(record) else { continue }
-                try write(gone(record.id, why, at: timestamp), flush: false)
+                guard let reason = why[record.id] else { continue }
+                try write(gone(record.id, reason, at: timestamp), flush: false)
                 marked.append(record.id)
             }
             if !marked.isEmpty { try flush() }
             return marked
         }
+    }
+
+    /// The active records that brought a file to `file.from` before it went to the Trash, newest first, following
+    /// its renames back by path. The walk starts at the file's `.trash` record (the newest one with these two paths;
+    /// the log's end when there is none) and goes back through every record in log order, `path` starting at `from`:
+    /// - `to == path`: this record put the file there. Not undone: it is the file's (taken when active) and the walk
+    ///   goes on from its `from`. Undone: the file left `path` by that undo, so the file found later came another way;
+    ///   the walk stops.
+    /// - `from == path`: a file left `path` here. Undone: it came back, the same file; go on. Not undone: another file
+    ///   left before ours arrived without a record (a new screenshot with a reused name); the walk stops.
+    private static func olderRecords(of file: (from: String, to: String), in state: State) -> [UUID] {
+        let moves = state.moves
+        let start = moves.lastIndex { $0.kind == .trash && $0.from == file.from && $0.to == file.to } ?? moves.count
+        let active = Set(state.active.map(\.id))
+        var path = file.from, found: [UUID] = []
+        for record in moves[..<start].reversed() {
+            let undone = state.undone.contains(record.id)
+            if record.to == path {
+                if undone { break }
+                if active.contains(record.id) { found.append(record.id) }
+                path = record.from
+            } else if record.from == path {
+                if !undone { break }
+            }
+        }
+        return found
     }
 
     /// What `undo(ids:at:)` did. `restored` and `failed` are what happened on disk; `logError` is a problem with the

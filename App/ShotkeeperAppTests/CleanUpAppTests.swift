@@ -312,7 +312,7 @@ final class CleanUpAppTests: TempDirectoryTestCase {
     /// Menu Undo is off while a Move to Trash run goes on, as wave 2 does for a sort; ⌘Z (the menu's Undo) does
     /// nothing then; the menu shows the run's status line and Stop Moving to Trash. Like a sort's line, it replaces
     /// "Idle" only: a backend problem ("Not watching yet") keeps its line, so the fixture sets a backend up.
-    func testUndoIsOffWhileARunMovesFiles() throws {
+    func testUndoIsOffWhileARunMovesFiles() async throws {
         let coordinator = AppCoordinator.forTesting(in: directory)
         coordinator.acceptPrivacyStep()
         let file = directory.appendingPathComponent("Shot.png")
@@ -338,7 +338,7 @@ final class CleanUpAppTests: TempDirectoryTestCase {
         XCTAssertEqual(menu.trashingLeft, 8)
         XCTAssertTrue(menu.rows.contains(.stopMovingToTrash))
         XCTAssertEqual(menu.status.detail, "Moving to the Trash: 8 left")
-        coordinator.fileActions.undoLast()
+        await coordinator.fileActions.undoLast()
         XCTAssertTrue(FileManager.default.fileExists(atPath: renamed.finalURL.path), "nothing was undone")
         coordinator.fileActions.cleanUp.undoLast()  // ⌘Z in the window
         XCTAssertTrue(FileManager.default.fileExists(atPath: renamed.finalURL.path))

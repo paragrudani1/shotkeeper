@@ -563,6 +563,45 @@ final class MoveToTrashTests: XCTestCase {
         XCTAssertEqual(try UndoLog(fileURL: undoLogURL).records().count, 1, "each file moved has its record")
     }
 
+    /// Quitting mid-run (final review of PR 65, S4): the app's `applicationShouldTerminate` stops the run and waits for
+    /// it. A Stop that arrives while a file is being moved to the Trash (here, inside the Trash call) never splits the
+    /// move from its record: that file gets its undo record and its row is marked trashed, and the run ends before
+    /// the next file.
+    func testAStopDuringTheTrashCallStillWritesThatFilesRecordAndRow() async throws {
+        let a = try indexed("A.png", "aaaa")
+        try indexed("Screenshot 2026-11-21 at 15.10.01.png", "aaaa", in: desktop)
+        let b = try indexed("B.png", "bbbbb")
+        try indexed("Screenshot 2026-11-21 at 15.10.02.png", "bbbbb", in: desktop)
+        let trashCalls = Counter()
+        let organizer = FileOrganizer(trashPrimitive: fakeTrash { _ in
+            trashCalls.increment()
+            withUnsafeCurrentTask { $0?.cancel() }  // Quit (or Stop) pressed while the file moves
+        })
+        let p = processor(organizer: organizer)
+        let plan = try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())
+        let ga = try group(plan, containing: a), gb = try group(plan, containing: b)
+        let aRow = try XCTUnwrap(try row(at: a)?.id)
+        // The organized copies are ticked; Keep = the indexed desktop copy, so the ticked copy's row is marked trashed.
+        let keepA = try XCTUnwrap(ga.copies.first { $0.path != a.path })
+        let keepB = try XCTUnwrap(gb.copies.first { $0.path != b.path })
+        let selection = TrashSelection(items: [.init(candidate: try copy(ga, a), reason: .duplicate(keep: keepA)),
+                                               .init(candidate: try copy(gb, b), reason: .duplicate(keep: keepB))])
+
+        let report = await run(p, selection)
+
+        XCTAssertEqual(trashCalls.value, 1, "the run ended before the next file")
+        XCTAssertTrue(report.stopped)
+        XCTAssertEqual(report.moved.map(\.from), [a.path])
+        XCTAssertEqual(report.notTried, [b.path])
+        let records = try UndoLog(fileURL: undoLogURL).records()
+        XCTAssertEqual(records.map(\.from), [a.path], "the file moved has its record")
+        XCTAssertEqual(records.first?.kind, .trash)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(records.first?.to)))
+        XCTAssertEqual(try index.lookup(id: aRow)?.status, .trashed, "not a done row at an empty path")
+        XCTAssertEqual(try index.lookup(id: aRow)?.path, records.first?.to)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: b.path), "untouched")
+    }
+
     func testTheRowFollowsAKeptRowlessCopy() async throws {
         let indexedCopy = try indexed("Receipts/Invoice.png", "invoice")
         let rowless = try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)

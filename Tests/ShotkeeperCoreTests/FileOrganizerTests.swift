@@ -237,6 +237,20 @@ final class FileOrganizerTests: XCTestCase {
         XCTAssertEqual(calls.value, 0)
     }
 
+    /// `lstat`, not `fileExists` (final review of PR 65, N4): a dangling symbolic link is there, and the primitive
+    /// gets it (it moves the link, which the run's scope check refuses earlier); `fileExists` follows the link and
+    /// said "missing".
+    func testTrashChecksTheSourceWithLstat() throws {
+        let calls = Counter()
+        let (organizer, trashDir) = try fakeTrash(calls)
+        let link = dir.url.appendingPathComponent("link.png")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: dir.url.appendingPathComponent("nowhere.png").path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: link.path))
+        let result = try organizer.trash(link)
+        XCTAssertEqual(calls.value, 1)
+        XCTAssertEqual(result.path, trashDir.appendingPathComponent("link.png").path)
+    }
+
     // MARK: putBackFromTrash(_:to:)
 
     func testPutBackFromTrashRenamesStraightBack() throws {
