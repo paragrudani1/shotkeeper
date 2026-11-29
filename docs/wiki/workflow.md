@@ -1072,3 +1072,5 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   only core can create, and the processor's only public run takes it, so the app can't skip the lock filter. Events
   during a run are held and judged by `finishMoving`. Accepted gap: a lock that arrives during a run waits until it
   ends, so the run's file checks are the only guard while it moves (the user confirmed the run).
+- 2026-11-29: PR 64 (clean-up 08) merged into `t3/cleanup` via merge-if-green at `7c27c51`. PR 63 (09) needs the base
+  merged and, at the integration, a call to `noteOtherChange()` from the put-back rule.
