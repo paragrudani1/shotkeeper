@@ -806,3 +806,315 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   clean-up integration branch `t3/cleanup` was cut from main at `08a677e` rather than from wave 2 as the tickets README
   says, because wave 2 is on main now. Four agents started: wave 3 integration (ticket 06), clean-up 01 (migration 5),
   02 (trash choke point) and 05 (duplicates window). 03 starts when a slot frees.
+- 2026-11-28: Clean-up 02 agent opened PR 49 (head `bb0edc2`, 850 Linux tests). `FileOrganizer.trash` is the only path
+  to the Trash: `trashItem` behind `#if canImport(Darwin)`, every error leaves the file in place, and there's a fake
+  Trash in tests. The exception wording in AGENTS.md and CODING_STANDARDS #1 comes from the spec's drafts. The lint
+  `trash` rule has no allow marker. Unverified: "no Trash on this volume" arriving as `featureUnsupported` (real-Mac
+  checks 3 and 4). A high-effort review started. I also merged main into the docs branch with no conflicts and opened
+  docs PR 51 → main, so specs and tickets reach main and the integration branches.
+- 2026-11-28: Clean-up 01 agent opened PR 50 (head `602fffa`, 857 Linux tests). Migration 5 adds `last_opened_at`
+  and `trashed_from`; `ProcessingStatus.trashed`; the column table gains an optional `upsert:` rule (keep the later
+  open date, reset when the hash changes); and there are `recordOpened`, `markTrashed`, `markPutBack` and `remove`.
+  Trashed rows are filtered from search, counts, Recent, hash lookup, OCR and Analyze Again. Both 01 and 02 create
+  `docs/wiki/clean-up.md`, so the second to merge appends. A high-effort review started, which also checks whether
+  wave 3's Shortcuts search needs the trashed filter.
+- 2026-11-28: PR 49 review (high): fix first. The rule text and `FileOrganizer.trash` are correct. Blocker: the `trash`
+  lint rule matched only `name(` on one line, so split calls, method references, `NSWorkspace.recycle` without a call,
+  backticked names and code after a leading `/* */` all passed. I fixed it myself in `ee570ea`: the rule matches the
+  bare words `trashItem`, `recycle` and `trashDirectory` on every line, comments included, with 6 new self-test cases
+  (49 violations). Nits for ticket 07: `trash` on a symlink moves the link, and the `featureUnsupported` wording.
+  Clean-up 03 (undo batches) started.
+- 2026-11-28: The wave 3 integration agent merged main into `t3/wave3` (`fe85426`) and added the ticket 06 checklist
+  plus the CHANGELOG Shortcuts lines (`f49e7de`). 871 Linux tests passed. It opened PR 52 (`t3/wave3` → main). Two
+  stories stay open: 19 (Shortcuts search must leave out `trashed` rows) is owed by whichever lands second of wave 3
+  and clean-up 01, and 31 (a Spotlight text claim) waits on the overnight check. `t3/probe-shortcuts` can be deleted
+  after the merge. T3 note: `pull_request_create` can't open a PR from a branch other than the worktree's, so the agent
+  used `gh` and sent feedback. A high-effort final review started.
+- 2026-11-28: PR 50 review (high): merge, no blockers. Migration 5 is safe; every read path filters on `done` or
+  excludes trashed rows explicitly. Story 19 needs nothing at the wave 3 merge, because Shortcuts uses
+  `search(ScreenshotQuery)`, which filters `status = 'done'`. I fixed the should-fixes myself in `e3b85ea`: the
+  downgrade note was wrong (an older build doesn't re-queue the row), `markPutBack` now says it trusts its caller, and
+  the `recordOpened` doc matches its return value. Ticket 09 must run the put-back rule before the hash lookup. Left:
+  the long doc lines in `+Reanalyze.swift` (several predate this PR).
+- 2026-11-28: PR 49 (clean-up 02) merged into `t3/cleanup` as `b444bc3` at `ee570ea`. Docs PR 51 merged into main as
+  `120b707` at `0c6caa9`. It touches only docs plus the AGENTS.md worktree rule, and has no CI checks because of the
+  paths filter, so I used a direct `--match-head-commit` merge instead of merge-if-green. PR 52 final review (high):
+  merge, no blockers. Launch, privacy and no-upload are clean. Should-fix: `show(typing:)` changes the query under an
+  open consent card. Nits: pin the `AppEnum` names in the CI metadata check, run the metadata check in the release
+  build, de-duplicate the timing code. Story 19 needs only a test at the clean-up integration
+  (`FindScreenshotsRequestTests`); `searchSQL`'s `s.status = 'done'` already filters. A fix agent started and merges
+  main (with the docs) into `t3/wave3` first. PR 53 (clean-up 03, undo batches) opened; a review started.
+- 2026-11-28: After PR 49 merged, PR 50 conflicted with `t3/cleanup` in `docs/wiki/clean-up.md` (both created it) and
+  the wiki index. I merged the base myself (`077806a`): PR 49's header and Decisions first, then a "Ticket 01"
+  section, and one combined index line. Lint ok.
+- 2026-11-28: PR 53 review (high): merge after doc and test fixes. 0.3.0 skips `trash` and `gone` lines, gone records
+  drop out of the menu's Undo, and the labels match design §9. I fixed the should-fixes myself in `69b558e`: the shared
+  move back is now marked temporary, the old-lines test gains a 0.3.0 sort line with `batch`, and the test name no
+  longer claims the contract (16 UndoLog tests pass). Owed by **ticket 07**: the `.trash` undo becomes
+  `renameNoReplace` from the Trash URL (no `mkdir`, no copy, `EXDEV` reported), and records stop setting
+  `restored_by_undo` (`ScreenshotProcessor.swift:308/315`). Owed by **ticket 09**: the error order (ENOENT on the
+  source, folder gone, EEXIST, EPERM). The PR body's wiki lines go into `clean-up.md` after the merge.
+- 2026-11-29: The clean-up 05 agent opened PR 54, the read-only duplicates window (head `ed3269b`, 885 Linux tests,
+  13 snapshots). Departures: a pinned-header `ScrollView` instead of `List`, rows restored by Undo can't be ticked, a
+  sixth Keep tooltip, the "N files checked" line shown from 1,000 files, and ⌘⌫ beeping until 07. Riskiest unrun
+  real-Mac check: the hidden ⌘ buttons against the app menu's Select All and Close. A high-effort review started.
+  Ticket 04 waits for PR 50.
+- 2026-11-29: PR 54 review (high): fix first. Two blockers: closing the window (⌘W or the red button) doesn't stop the
+  detached walk, and hard links are listed as duplicates because de-duplication is by path, not inode. Should-fixes:
+  an autorelease pool per hashed file, fingerprint before digest, skip `isHiddenKey` folders (`~/Library` can trigger
+  privacy prompts), and an app test for key routing against the main menu now rather than at ticket 10. A fix agent
+  started.
+- 2026-11-29: PR 50 (clean-up 01) merged into `t3/cleanup` as `e03dd3d` via merge-if-green at `077806a`. Clean-up 04
+  (record opens) started from `e03dd3d`.
+- 2026-11-29: The PR 52 fix agent pushed `635ac44` to `t3/wave3` (876 Linux tests). Changes:
+  - `SearchWindowState.searchFromShortcut` cancels an open consent card and drops a name edit.
+  - The App Intents check moved to `scripts/check-app-intents.sh`, which pins the `AppEnum` names. The enum layout is
+    cited from a third-party golden file; Apple doesn't document it.
+  - The release build job runs the same check.
+  - New `IntentTiming`.
+
+  The wiki commit `63796c4` is held until macos-app reports.
+- 2026-11-29: PR 53 macos-app run 46199183050 failed only at "Download the app artifact back": `download-artifact@v4`
+  reported "No artifacts found" for an artifact the same run had just uploaded. This is a GitHub flake, first seen
+  here. I re-ran the failed job; if it comes back, look into it (a retry or a delay is a workaround). PR 54's
+  macos-app failed to compile: `CleanUpSnapshots.swift:111` was too complex to type-check. Its fix agent should hit
+  that on its own push. PR 54 also conflicts with `t3/cleanup` after PR 50.
+- 2026-11-29: The artifact download-back failure is recurring, not a one-off. It hit 4 macos-app runs: 46185436563
+  (main at `f3a645b`; I had missed that main push failing), 46199183050, 46199821839 and 46199827968. About 20 runs
+  that day passed. I re-ran PR 52's macos-app to unblock 0.3.0, and started a high-effort root-cause agent (candidate
+  causes: v4 actions forced onto Node 24; download by name instead of artifact id). Lesson: merge-if-green covers PRs,
+  but nothing watches main's push runs. Check main's CI after every merge.
+- 2026-11-29: PR 53's re-run (46199183050, attempt 2) failed a different test:
+  `SearchDateFilterAppTests.testAnOpenPanelSearchesAgainAtLocalMidnight` (expected 23:00:01, got 22:59:30, at about
+  23:15 UTC). That looks clock-dependent. I re-ran it again and started a fix agent (PR into main) to make it
+  deterministic, or to fix the app if the midnight re-search is really wrong.
+- 2026-11-29: The PR 54 fix agent pushed `0734d0c` (904 Linux tests) after merging `t3/cleanup`. Changes:
+  - Every close path stops the check, with an app test.
+  - Hard links are de-duplicated by volume and file number, keeping the indexed path.
+  - Darwin gets an autorelease pool per chunk.
+  - The fingerprint is taken before the digest.
+  - `isHiddenKey` folders are skipped.
+  - `CleanUpKeyRoutingTests` runs in a real `NSWindow` with the main menu.
+  - The type-checker timeout in `CleanUpSnapshots` is fixed.
+
+  It started no CI while the branch conflicted. Waiting on CI.
+- 2026-11-29: The clean-up 04 agent opened PR 55 (head `42aa9e0`, 875 Linux tests). Core `ScreenshotAction` decides
+  which actions count as an open, with one entry point, `ScreenshotProcessor.recordOpened`. `opensRecordedSince` is
+  set once. Its docs commit `7876168` is held. It counts Quick Look and Reveal from the search panel, following the
+  spec. My brief had wrongly said they never count, carrying over ticket 05's Clean Up window decision. A high-effort
+  review is checking the spec wording. Lesson: quote the spec in briefs rather than paraphrasing another ticket's
+  decision.
+- 2026-11-29: PR 55 review (high): fix first. The spec's "Never opened" counts Quick Look and Reveal in the search
+  panel and Recent; only the Clean Up window is excluded (design §5.4 "here"). So the agent was right and my brief was
+  wrong. `opensRecordedSince`, recording only after success, and the races are all fine. I fixed it myself in
+  `fe3ccf8`: pushed the held docs commit `7876168`, and a Recent row now records an open only if the file still
+  exists. Nits left: `SearchKey.action` is used only by tests; a drag to the Trash counts as an open.
+- 2026-11-29: PR 52's pull-request run passed at `635ac44`, but merge-if-green refused because the push run
+  46199821839 had failed on the artifact flake. I re-ran that run's failed job.
+- 2026-11-29: The midnight-test agent opened PR 56 (into main, head `5935891`). Root cause: a race in the test, not
+  the clock. The fake midnight wait returned at once, so the first search and the midnight search ran concurrently and
+  the stand-in recorded them in completion order. The app has no midnight bug, because the midnight search cancels the
+  first one; a new app test forces that order. A new core test runs before and after local midnight in 6 time zones
+  and on DST and New Year days. Lesson: a delegate worktree starts from my docs-branch HEAD, so every brief must name
+  the base (`from origin/main`). This agent had to rebuild its branch, with one force-push before the PR existed.
+- 2026-11-29: PR 53 (clean-up 03) merged into `t3/cleanup` as `6756d40` via merge-if-green at `69b558e`. Its "Wiki
+  lines to add" are still owed to `docs/wiki/clean-up.md`; the ticket 07 brief carries them. Ticket 07 starts when
+  PR 54 (05) merges.
+- 2026-11-29: PR 54 (clean-up 05) merged into `t3/cleanup` as `0d5adf5` via merge-if-green at `0734d0c`. Clean-up 07
+  (Move to Trash, the critical path) started from `0d5adf5`. Its brief carries every owed item: the `.trash` undo via
+  `renameNoReplace`, no `restored_by_undo` on trash records, symlinks, logging the real "no Trash" error code, no menu
+  Undo during a run, PR 53's wiki lines, and real-Mac check 4 (SMB) as a ship gate. Ticket 06 waits for PR 55.
+- 2026-11-29: After PRs 53 and 54, PR 55 conflicted in the clean-up wiki and the index. I merged the base myself
+  (`d73587e`), keeping both sides.
+- 2026-11-29: The artifact-flake agent opened PR 57 (into main, head `80129b4`). Root cause: GitHub's artifact list
+  call sometimes comes back empty just after upload. That's upstream actions/download-artifact#505, open with no fix,
+  and it hits v4–v8 by name and by ID, within a job and between jobs. 5 of 39 download steps failed on 2026-11-28. No
+  documented wait window exists, so retrying is out (AGENTS.md). Fix: drop the download-back step and verify the exact
+  zip before upload, since GitHub's own digest covers the download. `release.yml` is still exposed between jobs; a
+  comment says to re-run all jobs, which is safe because the failure lands before signing. Evidence it's fixed: 39 clean
+  macos-app runs.
+- 2026-11-29: PR 52 (wave 3) merged into main as `3999e45` via merge-if-green at `635ac44`, after a re-run of the push
+  run's flaky job. Opened release PR 58 (docs only): it dates `## 0.3.0 (2026-11-29)`, fixes one wrap, and carries
+  the held wave 3 wiki commit (cherry-picked as `11759f0`). Docs-only PRs get no checks, so the gate is main's push
+  run 46202500417 at `3999e45`. Then PR 58 merges and `v0.3.0` is tagged on the merge.
+- 2026-11-29: Main's push run 46202500417 at `3999e45` passed. Release PR 58 merged into main as `a378d91`
+  (docs only, a direct `--match-head-commit` merge). I tagged `v0.3.0` (annotated) on `a378d91` and pushed it; the
+  release run started. PR 56 (midnight test fix) merged after the tag.
+- 2026-11-29: PR 57 (artifact flake fix) merged into main at `80129b4`. Integration branches (`t3/cleanup`) pick it
+  up at their next merge from main. Count clean macos-app runs from here (target: 39).
+- 2026-11-29: PR 55's macos-app hit the artifact flake again: `t3/cleanup` doesn't have PR 57 yet. I re-ran it, and
+  started an agent to merge main into `t3/cleanup`. That brings in wave 3, the docs, PR 56 and PR 57, and closes wave 3
+  story 19 with a test that trashed rows never reach Find Screenshots.
+- 2026-11-29: **0.3.0 released.** Release run 46203216336 succeeded. The release at
+  https://github.com/paragrudani1/shotkeeper/releases/tag/v0.3.0 is published with `Shotkeeper-0.3.0.zip`
+  (5,040,879 bytes) and `appcast.xml`. The live appcast has version 300 and short version 0.3.0, with an
+  `edSignature`. It's the first update an installed 0.2.0 can find through Check for Updates…, which makes it real-Mac
+  check P5 (0.2.0 → 0.3.0) when Parag updates. Waves 2 and 3 are in; Parag reports problems as feedback.
+- 2026-11-29: The merge agent merged main into `t3/cleanup` (`a720b4e`; lint self-test count 51) and closed wave 3
+  story 19 with a test (`8e7ef1d`). 946 Linux tests passed. CI never ran, because `ci.yml`'s push trigger listed
+  `t3/clean-up` while the branch is `t3/cleanup`. So every earlier merge into `t3/cleanup` also ran no push CI; only
+  the PR runs covered it. I fixed the trigger on `t3/cleanup` directly (`b84c300`, run 46204139499) and opened PR 59
+  for main. Lesson: when cutting an integration branch, check that `ci.yml`'s push trigger names it.
+- 2026-11-29: PR 55 conflicted with `t3/cleanup` for the third time, again only in `core-api.md`, `clean-up.md` and
+  the wiki index. I merged the base myself (`5b17426`), keeping both sides. Cause: every parallel ticket edits the same
+  index line and appends to the same Verification list. Rule for the remaining clean-up briefs (06–10): a ticket adds
+  lines only under its own `## Ticket NN` heading in `clean-up.md`, puts its verification line there too, and leaves
+  the wiki index alone. Ticket 10 rewrites the index line once.
+- 2026-11-29: The first push CI on `t3/cleanup` (run 46204139499, `b84c300`) failed one app test:
+  `CleanUpKeyRoutingTests.testCommandAIsTheWindowsSelectAllNotTheMenus` (⌘A ticked nothing). It passed on PR 54
+  before main (wave 3) was merged in. It could be a real regression or test order/timing. A high-effort agent started
+  (PR into `t3/cleanup`).
+- 2026-11-29: PR 59 (CI trigger fix) merged into main as `c1d216f`. PR 55 (clean-up 04) merged into `t3/cleanup` as
+  `a087551` at `5b17426`. Its PR run includes main's wave 3, and `testCommandAIsTheWindowsSelectAllNotTheMenus`
+  passed there, which points to order or timing rather than a regression; the ⌘A agent decides. Clean-up 06 (Never
+  opened) started from `a087551`, using the new own-heading wiki rule.
+- 2026-11-29: The clean-up 07 agent opened PR 61, Move to Trash (head `cba398b`, 993 Linux tests, 16 snapshots). All
+  six owed items are done. Undo is a single `renameNoReplace` from the Trash URL; on `EXDEV` or a missing folder the
+  file stays in the Trash. The run lives in `ScreenshotProcessor+MoveToTrash.swift`. No app test does a real Trash run
+  on CI; core tests cover it with a fake Trash. The first macos-app run failed to compile (a non-exhaustive switch),
+  fixed in `cba398b`. A high-effort review started.
+- 2026-11-29: PR 61 review (high): fix first. Blocker: the run passes the full ticked selection rather than the files
+  the dry run approved, so a file the confirmation said would stay could be trashed if it became eligible meanwhile.
+  Should-fixes:
+  - the kept-copy check compares unresolved paths, so a swapped-in symlink folder could make it the same file;
+  - the undo-record-failed branch has no test;
+  - copy pointing at Finder's Put Back;
+  - stopped counts that don't add up;
+  - a false "Moved back" subline.
+
+  Checked sound: only `FileOrganizer.trash` calls `trashItem`, the record is written right after the move, Undo is one
+  `renameNoReplace`, and logging is code-only. A fix agent started.
+- 2026-11-29: The clean-up 06 agent opened PR 62, the Never opened section (head `1a86af2`, 979 Linux tests). It adds a
+  core `LastUsedDates` port, read through `NSMetadataItem` only. A 1-month pool is cut by the chosen age (default 3
+  months), so changing the age reads no files. `cleanUpAge` decodes safely. Owed by whichever of 06 and 07 merges
+  second: the window test for ticked never-opened rows in a run, and removing trashed files from `neverOpenedPool`. A
+  high-effort review started.
+- 2026-11-29: PR 61's macos-app run at `cba398b` compiled but failed two app tests:
+  - the new `CleanUpAppTests.testUndoIsOffWhileARunMovesFiles`: the menu status showed "Cloudflare account ID is not
+    set" instead of "Moving to the Trash: 8 left", so the test host has no backend and a settings problem outranks
+    the run line. Real app behaviour or a test fixture? To settle with the fix agent's report.
+  - `CleanUpKeyRoutingTests` ⌘A again, a second time. The ⌘A agent is on it.
+- 2026-11-29: PR 62 review (high): merge once green, no blockers. The five listing conditions hold, `NSMetadataItem`
+  is the only source, and it runs off the main thread and can be cancelled. Should-fixes: progress for the Never
+  opened pass, and `computeWithSize`. Nits: a required `lastUsed:` and a dead fallback. A fix agent started. Plan:
+  PR 62 merges first; PR 61 then merges the base and does the integration: `trashSelection` includes never-opened
+  rows; `finishMoving` removes paths from `neverOpenedPool` via a new mutator; `leftReasons` show on never-opened rows;
+  06's `selectedSection` and `candidate(_:)` are kept; plus a window-level test and an age-change-after-run test.
+- 2026-11-29: The PR 61 fix agent pushed `4d15b31` (999 Linux tests). The app now calls `moveToTrashDryRun` then
+  `moveToTrash(_:confirmed:)`, which tries only the files approved at confirmation. The old selection-based run is
+  internal and used only by tests. The kept copy is compared by resolved path and inode, summaries always add up, and
+  the Put Back wording is gone. It reported that `test-linux.sh` might exit 0 on a failing test. I checked with a
+  deliberate failing test on main: exit 1. The script is fine; the agent's own pipe probably hid the exit code.
+- 2026-11-29: PR 62 (clean-up 06) passed both checks at `5c7c08e`, including the ⌘A test this time, and merged into
+  `t3/cleanup` via merge-if-green. PR 61 now owes the 06/07 integration.
+- 2026-11-29: The ⌘A failure was a real ticket 05 bug, not flakiness (PR 60, head `91c752d`). Two hidden SwiftUI
+  buttons on "a" (⌘A and ⇧⌘A): in about a third of new windows SwiftUI fires the ⇧⌘A one for a plain ⌘A, and ⌘R and
+  ⇧⌘R clash the same way. It reproduced in 5 of 15 Clean Up windows and in 7 of 20 bare SwiftUI windows. Fix: a core
+  `CleanUpKeyMap` with exact modifier matching, checked before SwiftUI and the menu, with the hidden buttons removed.
+  The new app test opens 8 fresh windows. The PR 54 review asked for exactly this CI test, which then caught the bug,
+  but it passed once by chance before merge. Lesson: "passed once" doesn't clear a test that opens windows; for
+  probabilistic UI behaviour, test over several fresh windows.
+- 2026-11-29: The PR 61 integration agent merged `t3/cleanup` with 06 (`e77da3a`) and integrated in `3d163e4` (1032
+  Linux tests). Never opened rows go through the same confirmed run without the kept-copy checks; a file with no
+  listed row is refused. Trashed files leave the pool via `CleanUpPlan.removeNeverOpened`, and left rows show a note.
+  It doesn't re-check "opened since listed", because the spec's check list doesn't include it. The menu test fix
+  changed the fixture: a backend problem outranks "Moving to the Trash: N left", the same as Sort Existing, and Stop
+  stays in the menu. A high-effort re-check of the fixes and integration started while CI runs.
+- 2026-11-29: PR 60 (⌘A fix, `CleanUpKeyMap`) merged into `t3/cleanup` via merge-if-green at `91c752d`. PR 61 will
+  conflict or need the base merged again.
+- 2026-11-29: PR 61 re-check (high) of the fixes and the integration: merge. The blocker is closed (the selection run
+  is internal; files left at confirmation are never tried). The identity check and the counts are right. Not
+  re-checking never-opened files is right per the spec's check list. Stop is always reachable. The merge resolution
+  dropped nothing. PR 61 then conflicted with PR 60 (`CleanUpView.swift` plus docs). An agent is merging and must route
+  07's ⌘ keys (⌘⌫, ⌘., ⌘Z) through `CleanUpKeyMap`, with no hidden key-equivalent buttons.
+- 2026-11-29: The merge agent merged PR 60 into PR 61 (`76387dc`, 1038 Linux tests). Changes:
+  - 07's hidden ⌘Z button is now `CleanUpKey.undo`.
+  - While a sheet is attached, no ⌘ key reaches the window under it.
+  - The 8-window test now also covers ⌘Z, ⌘., and ⌘⌫ opening the real sheet then Cancel.
+  - Esc stays SwiftUI `.cancelAction` (no letter, so no clash); accepted.
+
+  Waiting on macos-app run 46211473760. Then 08 and 09 start in parallel.
+- 2026-11-29: PR 61 macos-app at `76387dc` failed one new assertion in the extended 8-window test: the confirmation
+  sheet's Cancel button had `keyEquivalent` "" instead of "\r". That's either a real "Cancel isn't the default" bug or
+  the test reading before AppKit assigns it. A fix agent is checking which.
+- 2026-11-29: The PR 61 sheet test was a test bug (`4bd8cdc`). `beginSheetModal` clears the default button's "\r"
+  but keeps it as `defaultButtonCell`, which is what ↩ clicks. The test now asserts `defaultButtonCell === cancel.cell`.
+  The ⌘⌫ guard rules moved into a testable `CleanUpTrashAlert.keyAnswer` with new tests. Found along the way: the two
+  alert snapshots are 112×112 px, so they likely show nothing. That goes to ticket 10 (or a follow-up) to fix.
+- 2026-11-29: PR 61 (clean-up 07, Move to Trash) merged into `t3/cleanup` as `49b5211` via merge-if-green at
+  `4bd8cdc`. Clean-up 08 (out of date) and 09 (put back, reconcile) started in parallel from `49b5211`. 09 carries the
+  six owed items: error order, put-back before hash lookup, `markPutBack` caller check, split "Moved back" wording,
+  `.trashedWithoutLocation` rows, and no listing of the Trash. Next: ticket 10 integration, the final review, and the
+  release as 0.4.0.
+- 2026-11-29: The clean-up 09 agent opened PR 63 (head `e609c36`, 1063 Linux tests; macos-app green at `f7e4b43`).
+  All six owed items are done. It found and fixed a real bug: `UndoLog` checked the Trash path with `fileExists`,
+  which returns false on EPERM, so a TCC-blocked Trash looked emptied. Its decisions to review: a hand put-back also
+  gets a `gone` line, Finder's "keep both" name is assumed to be "Invoice 2.png" (undocumented; real-Mac check 1), and
+  it wrote its own wording for cases design §8 doesn't cover. A high-effort review started.
+- 2026-11-29: The clean-up 08 agent opened PR 64 (head `33454dd`, 1055 Linux tests). The window follows the change
+  feed, subscribing before the check. A real change to a listed row unticks and locks it (and its whole duplicate
+  group), and a banner offers Check Again. Departure: it locks on a real difference from the stored row, not on every
+  `.updated`, because the text reader publishes `.updated` for every row (spec story 43). Gaps: a Finder put-back
+  while the window is open isn't flagged (09 could call `noteOtherChange()`), and the unwatched organized folder
+  publishes no rename events, though the run still catches those. A high-effort review started.
+- 2026-11-29: PR 63 review (high): fix first. Blocker: an unmounted disk looks like an emptied Trash (source and
+  `trashed_from` both ENOENT), so reconcile drops the row and writes `gone`, and Undo says "emptied". The fix: ENOENT
+  counts as gone only if the Trash folder itself is reachable. Should-fixes:
+  - reconcile after a failed Undo runs on main at O(rows × log);
+  - the wording after a manual put-back is wrong;
+  - recognize put-backs by fingerprint and folder rather than guessing Finder's "Invoice 2" naming.
+
+  Checked sound: no deletes, overwrites or uploads; the EPERM fix is complete; reconcile never lists the Trash. A fix
+  agent started.
+- 2026-11-29: PR 64 review (high): fix first. Blocker: the trash selection is taken before the dry run and never
+  re-checked, so a row locked while the sheet is open (for example a Never opened file opened meanwhile) would still be
+  trashed. The run doesn't re-check opens or titles. Should-fixes: events during a run are dropped rather than held,
+  and a third known gap (a watcher rename of a rowless copy). The departure (lock only on a real difference) is
+  confirmed right. A fix agent started.
+- 2026-11-29: The PR 64 fix agent pushed `7c27c51` (1059 Linux tests); its first push failed on a test compile error.
+  The blocker fix lives in core: `CleanUpReviewState.startMoving(_:confirmed:)` returns a `ConfirmedTrashRun`, which
+  only core can create, and the processor's only public run takes it, so the app can't skip the lock filter. Events
+  during a run are held and judged by `finishMoving`. Accepted gap: a lock that arrives during a run waits until it
+  ends, so the run's file checks are the only guard while it moves (the user confirmed the run).
+- 2026-11-29: PR 64 (clean-up 08) merged into `t3/cleanup` via merge-if-green at `7c27c51`. PR 63 (09) needs the base
+  merged and, at the integration, a call to `noteOtherChange()` from the put-back rule.
+- 2026-11-29: The PR 63 fix agent pushed `5683a47` (1074 Linux tests). A file missing from the Trash counts as gone
+  only if its Trash folder still exists; otherwise it's "can't reach", with design §8's sentence, and the row is kept.
+  Reconcile reads the log once per pass, and a failed Undo settles only its own rows. New "already back" wording. Put
+  Back is recognized by fingerprint anywhere in the original folder, so the name guess is gone from `process`.
+  Migration 6 is index-only, for trashed rows. Unverified: does emptying the Trash keep `.Trashes/501`? (real-Mac
+  check 9).
+- 2026-11-29: PR 63 (clean-up 09) merged into `t3/cleanup` as `40e9bf3` via merge-if-green at `5683a47`. All nine
+  clean-up feature tickets are in. Ticket 10 started. **Decision (chief of staff):** research check 4 (SMB: `trashItem`
+  must throw) is a ship gate, but Parag chose no manual QA, so instead network volumes are excluded by construction:
+  Move to Trash leaves files on non-local volumes in place, using `volumeIsLocalKey` through a core seam, as a recorded
+  deviation. Ticket 10 also adds the 08→09 `noteOtherChange()` hook, fixes the 112-px alert snapshots, and adds the
+  CHANGELOG 0.4.0 section.
+- 2026-11-29: The clean-up 10 agent merged main into `t3/cleanup` (`98fca52`, no conflicts; migrations 1–6) and
+  opened PR 65 (`t3/cleanup` → main, head `739242a`, 1101 Linux tests). Changes:
+  - The 08→09 put-back hook (`putBackFromTrash` → "Files changed…").
+  - Network volumes are excluded via `volumeIsLocalKey`; an unreadable disk counts as not local.
+  - All four alert snapshots were 112 px and empty. They're now attached as offscreen sheets, with a backdrop that
+    grows to fit and a size test.
+  - Every story is ticked or given a dated deviation.
+  - One real-Mac list, marked not run.
+  - CHANGELOG `## 0.4.0 (unreleased)`.
+
+  A high-effort final review started.
+- 2026-11-29: PR 65 final review (high): merge, no blockers. Every #1 invariant holds: one path to the Trash through
+  `ConfirmedTrashRun`, network disks excluded per file, no-replace Undo, migrations in transactions, launch work
+  detached. Correction to my brief: per the spec, a fresh copy of a trashed file is analyzed as new; only put-backs
+  stay unanalyzed. Should-fixes, all being fixed before the 0.4.0 tag:
+  - S1: a re-upload when a file comes back from the Trash into a different folder;
+  - S2: Undo All on the main thread;
+  - S3: the menu's Undo stuck on an older rename after the Trash is emptied;
+  - S4: quitting mid-run, including Sparkle's relaunch, can lose the undo record.
+
+  Nits N1–N5. A fix agent started.
+
+- 2026-11-29: PR 65 final-review fixes pushed to `t3/cleanup` (head `6c728fc`). S1–S4 and N1–N4 are fixed. N5 (don't pre-tick network-disk files) is deferred to after 0.4.0 and recorded in clean-up.md. The fix agent's first push failed `macos-app` on a compile error in a new test; it pushed the fix and handed back without waiting for CI. That was within the brief, but it means the push still needs checking. S4 relies on `.terminateLater`, and Sparkle 2.10.1's relaunch goes through it; whether queued background work keeps running while AppKit waits is on the real-Mac list. Decision accepted: a twin file with no index row that comes out of the Trash after its indexed twin has left the Trash takes that row and is not analyzed. This errs toward not uploading. A high-effort re-check of the diff `739242a..6c728fc` started, running alongside CI.
+- 2026-11-29: CI passed on `6c728fc`. The high-effort re-check said "fix first", with one should-fix: an S1 put-back took an unreadable Trash path (an unplugged disk, or EPERM) as gone. I fixed it myself because it was small: `0130fa6` on `t3/cleanup` uses `trashItemStatus` and adds `.cannotTell`, with 2 tests. 1111 tests pass, lint is ok. Nits N-a to N-g are recorded in clean-up.md for after 0.4.0. Lesson: a fix that widens the set of candidates (from the same folder to any folder) needs every edge case of the old status reads checked again, here unmounted disks and EPERM. That's why re-checks of safety fixes stay.
+- 2026-11-29: PR 65 (`t3/cleanup` → main) merged as `ae72e69` with merge-if-green after CI passed on `0130fa6`. Main's push CI on `ae72e69` passed (run 46227700754). Release PR 66 (dates `## 0.4.0`, docs-only, no checks) merged as `273ed41`. I tagged `v0.4.0` (annotated) and pushed it through the "release tags" ruleset with admin bypass, as expected. Release run 46228591141 started.
+- 2026-11-29: **0.4.0 released.** Run 46228591141 passed (build with no secrets, then publish). The release is not a draft. Assets: `Shotkeeper-0.4.0.zip` (5,586,537 bytes) and `appcast.xml`. The live feed (`releases/latest/download/appcast.xml`) shows `sparkle:version` 400, `shortVersionString` 0.4.0, a length matching the zip, and an edSignature. The real-Mac checks were not run; they're covered by Parag's feedback. Must-tests to watch for in that feedback: Move to Trash and Undo on a real Trash, TCC `EPERM` inside `~/.Trash`, quit and Sparkle relaunch during a run (S4 `.terminateLater`), and the first auto-update 0.3.0 → 0.4.0. Next after 0.4.0: N5 and the re-check nits N-a to N-g (clean-up.md), and wave 3 ticket 05 (README Spotlight) after the overnight check.
+- 2026-11-29 (13:30 IST): **Overnight Spotlight check: Spotlight did NOT index the image text. The result is unclear, not a proven "no".** On Parag's Mac, in `build/spotlight-overnight/`, `mdfind qzovernightalpha` and `mdfind qzovernightbravo` returned no paths. `kMDItemTextContent` was `(null)` on both PNGs. The `grep -rl qzovernight .` guard came back empty (exit 1). But `_kMDItemIsInIndex` was also `(null)`, so the folder was probably never indexed (`build/` under ~/Projects); the run doesn't show whether Spotlight reads text in images. The Mac agent deleted the folder (README.txt, the two PNGs, render.swift) and the then-empty `build/`. `git status` was clean. For the README this is ticket 05's "Not found, or unclear" case: no claim that Spotlight finds text inside screenshots, as Parag decided 2026-11-28; it points to ⌥⌘S and the Find Screenshots action instead, and story 31 gets a deviation. No re-run in an indexed folder: the agent's allowed folders (the project and temp folders) give no indexed folder to test in.
+- 2026-11-29: Wave 3 ticket 05 (README Spotlight) is done in PR 67, merged directly to main as `23fa0c5` (docs only, no checks). It takes the "unclear" wording: file name, tags and comment, with no claim about image text, and points to ⌥⌘S and Find Screenshots. Story 31 is recorded as a deviation (not met). I also replaced the README status line "version 0.2.0", stale since 0.3.0, with a link to the latest release, so it no longer needs a bump each release. Wave 3 is now complete. The roadmap through 0.4.0 is finished. What's left is follow-ups (clean-up.md N5 and N-a to N-g, plus the list in this log) and Parag's feedback.
