@@ -327,7 +327,9 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   like any other write to an unlisted row, since there is no earlier snapshot to compare with. Ticket 09's put-back
   rule can call `CleanUpCheck.state.noteOtherChange()` if the window should say so. A file renamed or deleted in Finder
   inside the organized folder publishes nothing, because that folder isn't watched. The run's checks catch it there
-  (`missing`, which locks the row).
+  (`missing`, which locks the row). Third gap (review of PR 64): a rowless copy in the watched folder that the
+  watcher then renames comes back as `.inserted` at a new path. No listed row has that id or path, so its group
+  shows only "Files changed…" and doesn't lock. The run catches it as `missing`.
 - 2026-11-29: **a duplicate locks its whole group** (design §6): every copy is unticked, its checkbox and Keep This
   Copy are disabled, and it shows "Changed since the list was made". The Keep row shows it too. Keep is locked as well,
   because changing Keep would tick the old Keep copy. Never opened locks the row only. A Never opened file hidden by the
@@ -347,6 +349,19 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
 - 2026-11-29: **the run's own writes are not changes**: rows of the files a run tries are ignored while it moves, and
   rows of the files it moved after it ends (`markTrashed`, the row that follows a kept rowless copy). Without that, a run
   would lock the groups it just cleaned. Ticket 07's departure 2 (a kept rowless copy keeps its old note) stands.
+  Review of PR 64: while it moves, those events are **held, not dropped**, and `finishMoving` judges them after the
+  report. Only the moved files' events are dropped. A file the run left with a failed move (permission, no Trash) that
+  was renamed or analyzed again meanwhile is locked. Before this change it stayed tickable.
+- 2026-11-29 (review of PR 64, blocker): **a row locked while the dry run or the confirmation is open is never
+  trashed.** The selection is taken before the dry run. A feed event can lock a row before `ask` returns: an open of a
+  Never opened file, or a new title or analysis at the same path. The run's own checks see neither. After the answer,
+  `CleanUpReviewState.startMoving(_:confirmed:)` keeps only files still listed, ticked and not locked. It drops the
+  others from the selection and from the dry run's `moved` and `left`, and returns a `ConfirmedTrashRun`, or nil
+  (nothing starts) when no file is left. That type has an internal init. The app's only run,
+  `ScreenshotProcessor.moveToTrash(_ run: ConfirmedTrashRun, ...)`, takes it, so the app can't skip the rule.
+  `moveToTrash(_:confirmed:)` is now internal (tests). Dropped files are not in the report, because they are already
+  locked with "Changed since the list was made". Still open: a lock that comes during the run itself waits for its end
+  (above), so the run's own checks are the only guard while it moves.
 - 2026-11-29: **Check Again** clears the flags and remembers no tick or Keep for a file that changed itself, so it gets
   the new list's default (duplicate extras pre-ticked, Never opened not). The other copies in a locked group keep the
   ticks they had before the lock.

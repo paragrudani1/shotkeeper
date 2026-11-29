@@ -333,9 +333,12 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       errors are thrown.
     - Move to Trash (`ScreenshotProcessor+MoveToTrash.swift`, clean-up ticket 07):
       `moveToTrashDryRun(_ selection: TrashSelection, scope:isInICloud:) async -> TrashReport` (checks only, writes
-      nothing) and `moveToTrash(_ selection:, confirmed dryRun: TrashReport, scope:isInICloud:progress:) async ->
-      TrashReport`, which tries only `dryRun.moved` and reports the dry run's `left` files with their reasons, never
-      trying them (design §7). The unconfirmed `moveToTrash(_:dryRun:...)` is internal (tests). `TrashSelection.items`: `Item(candidate:reason:)`, `TrashReason` `.duplicate(keep:)` / `.neverOpened`. Per file,
+      nothing) and `moveToTrash(_ run: ConfirmedTrashRun, scope:isInICloud:progress:) async -> TrashReport`, which
+      tries only `run.dryRun.moved` and reports the dry run's `left` files with their reasons, never trying them
+      (design §7). A `ConfirmedTrashRun` (`selection`, `dryRun`, `total`) comes only from
+      `CleanUpReviewState.startMoving(_:confirmed:)`, which drops the files the list locked or unticked since the dry
+      run (ticket 08). `moveToTrash(_:confirmed:...)` and the unconfirmed `moveToTrash(_:dryRun:...)` are internal
+      (tests). `TrashSelection.items`: `Item(candidate:reason:)`, `TrashReason` `.duplicate(keep:)` / `.neverOpened`. Per file,
       Stop checked between files: still at its path, in `scope()` (read per file; `lstat`, so a symbolic link is
       refused), fingerprint as listed, listed row still there, `done`, not restored, for a duplicate the Keep copy
       present, a regular file in scope, not in the selection, not the same file (`isSameFile`: resolved path or volume
@@ -392,7 +395,10 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `.duplicate(keep:)`, then ticked Never opened rows with `.neverOpened`, in list order), `trashRun` (`TrashRun`:
     `.none`, `.checking(count:)`, `.moving(TrashProgress)`, `.finished(TrashReport)`, `.movedBack(count:)`),
     `beginTrashCheck()`, `endTrashCheck()`, `confirmation(for:) -> TrashConfirmation?`, `nothingToMove(for:)`,
-    `startMoving(total:)`, `report(_: TrashProgress)`, `finishMoving(_:)` (moved rows and groups left with one copy
+    `startMoving(_ selection:, confirmed dryRun:) -> ConfirmedTrashRun?` (after the question: keeps only files still
+    listed, ticked and not locked; nil and nothing starts when none is left), `startMoving(total:)` (footer only, for
+    snapshots), `report(_: TrashProgress)`, `finishMoving(_:)` (feed events held for the run's rows are judged then,
+    except the moved files' own; moved rows and groups left with one copy
     leave the list, moved never-opened files leave the plan's pool too; left rows in either section get
     `Note.leftInPlace(reason)`: `CopyRow.note`, `NeverOpenedRow.note`), `noteMovedBack(count:)` (survives the next check),
     `isMoving`, `trashProgress`, `footerStatus`, `footerButton`, `finishedUndoRecordIDs`.

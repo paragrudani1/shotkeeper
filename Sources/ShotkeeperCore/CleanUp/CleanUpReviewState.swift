@@ -222,6 +222,9 @@ public struct CleanUpReviewState: Equatable, Sendable {
     /// Rows of files the Move to Trash run tries (while moving) or moved: the run's own index writes (`markTrashed`,
     /// a row following its kept copy) are not changes made elsewhere.
     private var ownRunRowIDs: Set<Int64> = []
+    /// Feed events for the run's rows while it moves: held, then judged once the run says which files it moved. Only
+    /// the moved files' events are the run's own; a file it left may have changed elsewhere meanwhile.
+    private var heldRunChanges: [CleanUpRowChange] = []
 
     public init(watchedName: String?, organizedName: String?, sameFolder: Bool = false,
                 format: CleanUpFormat = CleanUpFormat(), age: CleanUpAge = .default) {
@@ -240,6 +243,7 @@ public struct CleanUpReviewState: Equatable, Sendable {
             && lhs.lingering == rhs.lingering && lhs.trashRun == rhs.trashRun && lhs.leftReasons == rhs.leftReasons
             && lhs.age == rhs.age && lhs.changedPaths == rhs.changedPaths && lhs.lockedGroups == rhs.lockedGroups
             && lhs.otherChanges == rhs.otherChanges && lhs.pendingChanges == rhs.pendingChanges
+            && lhs.heldRunChanges == rhs.heldRunChanges
     }
 
     public var plan: CleanUpPlan? {
@@ -283,6 +287,7 @@ public struct CleanUpReviewState: Equatable, Sendable {
         otherChanges = false
         pendingChanges = []
         ownRunRowIDs = []
+        heldRunChanges = []
         if case .movedBack = trashRun {} else { trashRun = .none }
     }
 
@@ -621,14 +626,19 @@ public struct CleanUpReviewState: Equatable, Sendable {
     ///   duplicate copy (whether it was opened decides nothing in Duplicates).
     /// - An event for no listed row sets the "other changes" flag only when it can add to a list: a new row, or a
     ///   `done` row analyzed since the check began (a screenshot named since, or named again). Nothing is unticked.
-    /// - The run's own writes (`ownRunRowIDs`) are ignored. During a check, events wait for its list.
+    /// - While a run moves, events for the rows it tries wait for its end (`finishMoving(_:)`): those of the files it
+    ///   moved are its own writes and are ignored, the others are judged then. During a check, events wait for its
+    ///   list.
     public mutating func noteIndexChange(_ change: CleanUpRowChange) {
         switch phase {
         case .checking:
             pendingChanges.append(change)
             return
         case .listed(let plan):
-            guard !ownRunRowIDs.contains(change.id) else { return }
+            if ownRunRowIDs.contains(change.id) {
+                if isMoving { heldRunChanges.append(change) }
+                return
+            }
             let touched = listedCandidates(for: change, in: plan)
             guard !touched.isEmpty else {
                 if Self.mayAddToList(change, checkedAt: plan.checkedAt) { otherChanges = true }
@@ -696,12 +706,35 @@ public struct CleanUpReviewState: Equatable, Sendable {
 
     public func nothingToMove(for report: TrashReport) -> TrashNothingToMove { TrashText.nothingToMove(report) }
 
-    /// Move to Trash confirmed: `total` files will be tried. The ticked rows' index writes during the run are the
-    /// run's own, not changes made elsewhere.
+    /// Move to Trash confirmed (`ask` returned): the run starts with the files of `selection` that are still listed,
+    /// ticked and not locked, and only those the confirmed dry run approved. A feed event can lock a row while the dry
+    /// run or the confirmation is open (an open of a never-opened file, a new title or analysis), and the run's own
+    /// checks don't see those: such a file is never tried (ticket 08, CODING_STANDARDS #1 (a)). Nil, and nothing
+    /// starts, when no file is left to try. The app gets its only run from here
+    /// (`ScreenshotProcessor.moveToTrash(_ run:...)`).
+    public mutating func startMoving(_ selection: TrashSelection, confirmed dryRun: TrashReport) -> ConfirmedTrashRun? {
+        guard case .listed = phase, !isMoving else { return nil }
+        func stillTicked(_ path: String) -> Bool { ticked.contains(path) && !isLocked(path) }
+        let items = selection.items.filter { stillTicked($0.candidate.path) }
+        let paths = Set(items.map { $0.candidate.url.standardizedFileURL.path })
+        var report = dryRun
+        report.moved = dryRun.moved.filter { paths.contains($0.from) }
+        report.left = dryRun.left.filter { paths.contains($0.path) }
+        guard !report.moved.isEmpty else { return nil }
+        let run = ConfirmedTrashRun(selection: TrashSelection(items: items), dryRun: report)
+        startMoving(total: run.total)
+        ownRunRowIDs = Set(items.compactMap(\.candidate.rowID))
+        return run
+    }
+
+    /// The run's footer and menu from now on: `total` files will be tried. The ticked rows' index writes during the
+    /// run are the run's own, not changes made elsewhere. The app starts a run with `startMoving(_:confirmed:)`;
+    /// snapshots call this one.
     public mutating func startMoving(total: Int) {
         trashRun = .moving(TrashProgress(total: total, done: 0))
         lingering = []
         ownRunRowIDs = Set(ticked.compactMap { candidate($0)?.rowID })
+        heldRunChanges = []
     }
 
     /// Progress from the run; never goes back.
@@ -714,6 +747,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
     /// leaves too. A moved never-opened file leaves Never opened at every age (`CleanUpPlan.removeNeverOpened`), so
     /// changing the age after the run doesn't list it again. Files left in place stay, unticked, with "Left in place:
     /// <reason>"; those a check refused because they changed (`noteChanged(by:)`) are also locked until Check Again.
+    /// Feed events held during the run are judged last, except the moved files' own: a file the run left (a failed
+    /// move) that was renamed or analyzed again meanwhile is locked too.
     public mutating func finishMoving(_ report: TrashReport) {
         trashRun = .finished(report)
         // A file in the Trash without an undo record is gone from its folder too: it leaves the list like a moved one.
@@ -724,7 +759,12 @@ public struct CleanUpReviewState: Equatable, Sendable {
             leftReasons[left.path] = left.reason
             untick(left.path)
         }
-        defer { noteChanged(by: report) }
+        defer {
+            noteChanged(by: report)
+            let held = heldRunChanges
+            heldRunChanges = []
+            for change in held { noteIndexChange(change) }
+        }
         guard let plan, !moved.isEmpty else { return }
         var next = plan
         next.duplicateGroups = plan.duplicateGroups.compactMap { group in

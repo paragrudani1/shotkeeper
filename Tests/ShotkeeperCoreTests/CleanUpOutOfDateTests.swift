@@ -295,6 +295,89 @@ final class CleanUpOutOfDateTests: XCTestCase {
         XCTAssertTrue(state.isLocked(Self.boarding))
     }
 
+    /// Review of PR 64: a row locked while the dry run or the confirmation is open is dropped from the run, from
+    /// both the selection and the dry run's approved and left files.
+    func testTheConfirmedRunDropsRowsLockedSinceTheDryRun() throws {
+        var state = listed()
+        state.toggleTick(Self.boarding)
+        state.toggleTick(Self.receipt)
+        let selection = state.trashSelection
+        XCTAssertEqual(Set(selection.items.map(\.candidate.path)),
+                       [Self.invoiceDesktop, Self.invoice2, Self.chatCopy, Self.boarding, Self.receipt])
+        state.beginTrashCheck()
+        let dryRun = TrashReport(dryRun: true, moved: [
+            .init(from: Self.invoiceDesktop, size: 2_400_000), .init(from: Self.invoice2, size: 2_400_000),
+            .init(from: Self.boarding, size: 1_000_000), .init(from: Self.receipt, size: 1_100_000),
+        ], left: [.init(path: Self.chatCopy, reason: .keptCopyDiffers)])
+        state.noteChanged(by: dryRun)
+        // While the sheet is open: the kept invoice gets a new title, and Boarding pass is opened. The run's own
+        // checks see neither.
+        state.noteIndexChange(updated(1, Self.invoice, title: "Acme invoice"))
+        state.noteIndexChange(updated(10, Self.boarding, title: "Boarding pass") { $0.lastOpenedAt = Self.checkedAt })
+        state.endTrashCheck()
+
+        let run = try XCTUnwrap(state.startMoving(selection, confirmed: dryRun))
+        XCTAssertEqual(run.selection.items.map(\.candidate.path), [Self.receipt])
+        XCTAssertEqual(run.dryRun.moved.map(\.from), [Self.receipt])
+        XCTAssertEqual(run.dryRun.left, [], "a locked file's dry-run reason goes with it")
+        XCTAssertEqual(run.total, 1)
+        XCTAssertEqual(state.trashProgress, TrashProgress(total: 1, done: 0))
+    }
+
+    func testNoRunStartsWhenEveryConfirmedRowLockedOrTheListIsBeingMadeAgain() {
+        var state = listed()
+        state.selectNone(.duplicates)
+        state.toggleTick(Self.boarding)
+        let selection = state.trashSelection
+        let dryRun = TrashReport(dryRun: true, moved: [.init(from: Self.boarding, size: 1_000_000)])
+        state.beginTrashCheck()
+        state.noteIndexChange(updated(10, Self.boarding, title: "Boarding pass") { $0.title = "Gate change" })
+        state.endTrashCheck()
+        XCTAssertNil(state.startMoving(selection, confirmed: dryRun))
+        XCTAssertFalse(state.isMoving)
+
+        var checking = listed()
+        checking.selectNone(.duplicates)
+        checking.toggleTick(Self.boarding)
+        checking.startCheck()  // Check Again while the sheet was open
+        XCTAssertNil(checking.startMoving(selection, confirmed: dryRun))
+        XCTAssertFalse(checking.isMoving)
+    }
+
+    /// Review of PR 64: while a run moves, events for its rows are held, not dropped. Once it ends, the moved files'
+    /// events are its own; a file it left (a failed move) that was renamed or analyzed again meanwhile is locked.
+    func testEventsForTheRunsRowsAreHeldAndJudgedWhenItEnds() throws {
+        var state = listed()
+        state.selectNone(.duplicates)
+        state.toggleTick(Self.boarding)
+        state.toggleTick(Self.receipt)
+        state.toggleTick(Self.chatCopy)
+        let selection = state.trashSelection
+        let dryRun = TrashReport(dryRun: true, moved: [
+            .init(from: Self.chatCopy, size: 1_000_000), .init(from: Self.boarding, size: 1_000_000),
+            .init(from: Self.receipt, size: 1_100_000),
+        ])
+        state.beginTrashCheck()
+        state.endTrashCheck()
+        _ = try XCTUnwrap(state.startMoving(selection, confirmed: dryRun))
+        // The run's own write for Boarding pass, and a new analysis of Corner shop receipt elsewhere.
+        state.noteIndexChange(updated(10, Self.boarding, title: "Boarding pass") { $0.status = .trashed })
+        state.noteIndexChange(updated(11, Self.receipt, title: "Receipt, corner shop") {
+            $0.processedAt = Self.checkedAt.addingTimeInterval(60)
+        })
+        XCTAssertEqual(state.lockedCount, 0, "held while the run moves")
+
+        state.finishMoving(TrashReport(dryRun: false, moved: [
+            .init(from: Self.chatCopy, size: 1_000_000), .init(from: Self.boarding, size: 1_000_000),
+        ], left: [.init(path: Self.receipt, reason: .permission)]))
+
+        XCTAssertTrue(state.isLocked(Self.receipt), "renamed while the run tried it")
+        XCTAssertEqual(neverOpened(state, Self.receipt)?.canTick, false)
+        XCTAssertEqual(neverOpened(state, Self.receipt)?.note, .leftInPlace(.permission))
+        XCTAssertEqual(state.toggleTick(Self.receipt), .changedSinceListed)
+        XCTAssertEqual(state.lockedCount, 1, "the moved file's own write locks nothing")
+    }
+
     // MARK: Check Again, keys and announcements
 
     func testCheckAgainClearsTheFlagsAndKeepsTicksAndKeepOnUnchangedFiles() {

@@ -709,6 +709,58 @@ final class MoveToTrashTests: XCTestCase {
     }
 
     /// Duplicates and Never opened in one run: one batch, each file checked for its own reason.
+    /// Clean-up ticket 08 (review of PR 64): the feed locks rows while the confirmation is open, through changes the
+    /// run's own checks don't see (an open of a never-opened file, a new title for a kept copy). The confirmed run
+    /// the list hands out leaves them out, so they are never trashed.
+    func testRowsLockedWhileTheConfirmationIsOpenAreNeverTrashed() async throws {
+        let keep = try indexed("Invoice.png", "invoice")
+        let extra = try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)
+        let boarding = try neverOpened("Travel/Boarding pass.png", "boarding pass")
+        let hotel = try neverOpened("Hotel booking.png", "hotel", in: desktop)
+        let p = processor()
+        let plan = try p.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates())
+        var state = CleanUpReviewState(watchedName: "Desktop", organizedName: "Screenshots")
+        state.startCheck()
+        state.finishCheck(plan)
+        state.toggleTick(boarding.path)
+        state.toggleTick(hotel.path)
+        let selection = state.trashSelection
+        XCTAssertEqual(Set(selection.items.map(\.candidate.path)), [extra.path, boarding.path, hotel.path])
+        state.beginTrashCheck()
+        let dryRun = await p.moveToTrashDryRun(selection, scope: { [scope] in scope }, isInICloud: { _ in false })
+        state.noteChanged(by: dryRun)
+        XCTAssertEqual(dryRun.moved.count, 3)
+
+        // While the sheet is open: Boarding pass is opened, and the kept invoice gets a new name.
+        let feed = index.changes()
+        let boardingRow = try XCTUnwrap(try row(at: boarding))
+        XCTAssertTrue(try index.recordOpened(id: boardingRow.id, at: now))
+        XCTAssertTrue(try index.recordTitle(path: keep.path, title: "Acme invoice", source: .user, note: nil))
+        let events = try XCTUnwrap(await collectOrFail(feed, "the open and the new title") { $0.count == 2 })
+        for event in events {
+            state.noteIndexChange(CleanUpRowChange(event, row: try index.lookup(id: event.id)))
+        }
+        XCTAssertTrue(state.isLocked(boarding.path))
+        XCTAssertTrue(state.isLocked(extra.path))
+        state.endTrashCheck()
+
+        let run = try XCTUnwrap(state.startMoving(selection, confirmed: dryRun))
+        XCTAssertEqual(run.selection.items.map(\.candidate.path), [hotel.path])
+        XCTAssertEqual(run.dryRun.moved.map(\.from), [hotel.path])
+        XCTAssertEqual(state.trashProgress, TrashProgress(total: 1, done: 0))
+        let report = await p.moveToTrash(run, scope: { [scope] in scope }, isInICloud: { _ in false })
+
+        XCTAssertEqual(report.moved.map(\.from), [hotel.path])
+        XCTAssertEqual(report.total, 1, "the locked files are not part of the run")
+        XCTAssertEqual(read(extra), "invoice", "never trashed")
+        XCTAssertEqual(read(boarding), "boarding pass", "never trashed")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: trash.path), ["Hotel booking.png"])
+        XCTAssertEqual(try UndoLog(fileURL: undoLogURL).records().map(\.from), [hotel.path])
+        state.finishMoving(report)
+        XCTAssertTrue(state.isLocked(boarding.path))
+        XCTAssertTrue(state.isLocked(extra.path))
+    }
+
     func testOneRunTakesBothReasons() async throws {
         let kept = try indexed("Invoice.png", "invoice")
         let extra = try file("Screenshot 2026-11-21 at 15.10.02.png", "invoice", in: desktop)
