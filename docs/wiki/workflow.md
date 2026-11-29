@@ -1097,3 +1097,13 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   - CHANGELOG `## 0.4.0 (unreleased)`.
 
   A high-effort final review started.
+- 2026-11-29: PR 65 final review (high): merge, no blockers. Every #1 invariant holds: one path to the Trash through
+  `ConfirmedTrashRun`, network disks excluded per file, no-replace Undo, migrations in transactions, launch work
+  detached. Correction to my brief: per the spec, a fresh copy of a trashed file is analyzed as new; only put-backs
+  stay unanalyzed. Should-fixes, all being fixed before the 0.4.0 tag:
+  - S1: a re-upload when a file comes back from the Trash into a different folder;
+  - S2: Undo All on the main thread;
+  - S3: the menu's Undo stuck on an older rename after the Trash is emptied;
+  - S4: quitting mid-run, including Sparkle's relaunch, can lose the undo record.
+
+  Nits N1–N5. A fix agent started.
