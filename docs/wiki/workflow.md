@@ -1003,3 +1003,10 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   deliberate failing test on main: exit 1. The script is fine; the agent's own pipe probably hid the exit code.
 - 2026-11-29: PR 62 (clean-up 06) passed both checks at `5c7c08e`, including the ⌘A test this time, and merged into
   `t3/cleanup` via merge-if-green. PR 61 now owes the 06/07 integration.
+- 2026-11-29: The ⌘A failure was a real ticket 05 bug, not flakiness (PR 60, head `91c752d`). Two hidden SwiftUI
+  buttons on "a" (⌘A and ⇧⌘A): in about a third of new windows SwiftUI fires the ⇧⌘A one for a plain ⌘A, and ⌘R and
+  ⇧⌘R clash the same way. It reproduced in 5 of 15 Clean Up windows and in 7 of 20 bare SwiftUI windows. Fix: a core
+  `CleanUpKeyMap` with exact modifier matching, checked before SwiftUI and the menu, with the hidden buttons removed.
+  The new app test opens 8 fresh windows. The PR 54 review asked for exactly this CI test, which then caught the bug,
+  but it passed once by chance before merge. Lesson: "passed once" doesn't clear a test that opens windows; for
+  probabilistic UI behaviour, test over several fresh windows.
