@@ -1030,3 +1030,6 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   - Esc stays SwiftUI `.cancelAction` (no letter, so no clash); accepted.
 
   Waiting on macos-app run 46211473760. Then 08 and 09 start in parallel.
+- 2026-11-29: PR 61 macos-app at `76387dc` failed one new assertion in the extended 8-window test: the confirmation
+  sheet's Cancel button had `keyEquivalent` "" instead of "\r". That's either a real "Cancel isn't the default" bug or
+  the test reading before AppKit assigns it. A fix agent is checking which.
