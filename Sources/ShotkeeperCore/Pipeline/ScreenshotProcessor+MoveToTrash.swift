@@ -27,6 +27,25 @@ public struct TrashSelection: Hashable, Sendable {
     public var isEmpty: Bool { items.isEmpty }
 }
 
+/// The files of a confirmed Move to Trash run: the selection and the dry run the user confirmed, minus every file
+/// the list no longer has ticked by the time the run starts (a row locked by a feed change while the confirmation
+/// was open: clean-up ticket 08). Only `CleanUpReviewState.startMoving(_:confirmed:)` makes one, and the app's only
+/// run is `ScreenshotProcessor.moveToTrash(_:scope:isInICloud:progress:)`, which takes one: the app can't run files
+/// the list has locked.
+public struct ConfirmedTrashRun: Equatable, Sendable {
+    public let selection: TrashSelection
+    /// The confirmed dry run, holding only the files still in `selection`.
+    public let dryRun: TrashReport
+
+    init(selection: TrashSelection, dryRun: TrashReport) {
+        self.selection = selection
+        self.dryRun = dryRun
+    }
+
+    /// The files the run will try.
+    public var total: Int { dryRun.moved.count }
+}
+
 /// Why the run left a file where it was (or, for `trashedWithoutLocation`, in the Trash without an undo record).
 /// One wording everywhere: `TrashText.reason(_:)` (design §6 table).
 public enum TrashLeftReason: Error, Hashable, Sendable {
@@ -179,18 +198,29 @@ extension ScreenshotProcessor {
     /// eligible since (Shotkeeper finished naming it, its kept copy came back): it goes to `left` with the dry run's
     /// reason, in selection order, so the summaries count every ticked file (moved + left + not tried). A ticked file
     /// the dry run has no word on is left as `changedSinceListed`. Progress counts only the files tried.
-    public func moveToTrash(_ selection: TrashSelection, confirmed dryRun: TrashReport,
-                            scope: @Sendable () async -> CleanUpScope?,
+    ///
+    /// The app runs `run.selection` against `run.dryRun`; `CleanUpReviewState.startMoving(_:confirmed:)` has already
+    /// dropped the files the list locked or unticked since the dry run (ticket 08).
+    public func moveToTrash(_ run: ConfirmedTrashRun, scope: @Sendable () async -> CleanUpScope?,
                             isInICloud: @Sendable (URL) -> Bool = ScreenshotProcessor.isInICloudDrive,
                             progress: (TrashProgress) -> Void = { _ in }) async -> TrashReport {
+        await moveToTrash(run.selection, confirmed: run.dryRun, scope: scope, isInICloud: isInICloud,
+                          progress: progress)
+    }
+
+    /// `moveToTrash(_:scope:...)` without the list's last check. Internal: tests drive it with a hand-made selection.
+    func moveToTrash(_ selection: TrashSelection, confirmed dryRun: TrashReport,
+                     scope: @Sendable () async -> CleanUpScope?,
+                     isInICloud: @Sendable (URL) -> Bool = ScreenshotProcessor.isInICloudDrive,
+                     progress: (TrashProgress) -> Void = { _ in }) async -> TrashReport {
         await run(selection, dryRun: false, confirmed: dryRun, scope: scope, isInICloud: isInICloud,
                   progress: progress)
     }
 
     /// Moves the ticked files to the Trash, one by one, or with `dryRun` checks them and reports what would happen
     /// without moving or writing anything (clean-up spec "The run"). Internal: the app reaches the real run only
-    /// through `moveToTrash(_:confirmed:...)`, so it can't try a file the confirmation didn't count; tests call this
-    /// one to drive the checks directly.
+    /// through `moveToTrash(_ run: ConfirmedTrashRun, ...)`, so it can't try a file the confirmation didn't count or
+    /// the list has locked since; tests call this one to drive the checks directly.
     ///
     /// Per file, in order, with Stop (task cancellation) checked between files:
     /// 1. **Checks** against the scope at that moment (`scope()`, read per file) and the disk, first failure wins:

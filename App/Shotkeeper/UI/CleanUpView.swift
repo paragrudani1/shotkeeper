@@ -35,6 +35,11 @@ struct CleanUpView: View {
             ForEach(state.banners, id: \.self) { text in
                 CleanUpBanner(text: text, buttonTitle: CleanUpText.openSettings, action: actions.openSettings)
             }
+            // The list went out of date while open (ticket 08, design §6): changed rows are locked until Check Again.
+            if let text = state.outOfDateBanner {
+                CleanUpBanner(text: text, buttonTitle: CleanUpText.checkAgain, action: { Task { await model.check() } })
+                    .disabled(state.isMoving)
+            }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             Hairline()

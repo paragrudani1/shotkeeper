@@ -89,6 +89,7 @@ struct CleanUpNeverOpenedRow: View {
             Toggle("", isOn: Binding(get: { row.isTicked }, set: { _ in model.toggleTick(row.path) }))
                 .toggleStyle(.checkbox)
                 .labelsHidden()
+                .disabled(!row.canTick)  // changed since the list was made (ticket 08)
                 .help(CleanUpText.tickHelp)
             ThumbnailView(path: row.path, side: 44, cornerRadius: 8)
             VStack(alignment: .leading, spacing: 2) {
@@ -102,7 +103,7 @@ struct CleanUpNeverOpenedRow: View {
                     .help(row.folderHelp)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let note = row.note {  // "Left in place: <reason>" after a Move to Trash run (ticket 07)
+            if let note = row.note {  // "Left in place: <reason>" (ticket 07), "Changed since the list was made" (08)
                 Text(note.text)
                     .font(.system(size: 11))
                     .foregroundStyle(note.isWarning ? Brand.warningText : Brand.secondaryText)
@@ -129,6 +130,7 @@ struct CleanUpNeverOpenedRow: View {
         .onTapGesture { model.select(row.path) }
         .contextMenu {
             Button(row.isTicked ? CleanUpText.untick : CleanUpText.tick) { model.toggleTick(row.path) }
+                .disabled(!row.canTick)
             Divider()
             Button(CleanUpText.quickLook) { model.quickLook(row.path) }
                 .keyboardShortcut("y", modifiers: .command)

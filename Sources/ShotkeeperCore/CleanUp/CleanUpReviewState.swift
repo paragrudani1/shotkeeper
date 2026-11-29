@@ -18,6 +18,10 @@ public enum CleanUpSection: Hashable, Sendable, CaseIterable {
 /// - Keeping another copy swaps the two copies' states (design §2): the new Keep loses its tick and the old Keep takes
 ///   the tick the new one had (when it may be ticked at all), so the footer count doesn't jump.
 /// - Check Again keeps ticks and Keep choices on files still listed and unchanged (same path and fingerprint).
+/// - The list goes out of date (ticket 08, design §6): a listed row that changes in the index, or that a dry run or
+///   run left because it changed, is unticked and locked until Check Again, with "Changed since the list was made"; a
+///   changed duplicate locks its whole group. Changes that touch no listed row only say "Files changed since this
+///   list was made".
 public struct CleanUpReviewState: Equatable, Sendable {
     public enum Phase: Equatable, Sendable {
         /// The check runs; nil until the first progress report.
@@ -49,6 +53,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
         case restoredWithUndo
         /// The last Move to Trash run left this file (design §6 "Finished"): "Left in place: <reason>".
         case leftInPlace(TrashLeftReason)
+        /// The row changed while the list was open (ticket 08, design §6 "List out of date"); its checkbox is locked.
+        case changedSinceListed
 
         public var text: String {
             switch self {
@@ -57,12 +63,19 @@ public struct CleanUpReviewState: Equatable, Sendable {
             case .stillBeingNamed: return CleanUpText.stillBeingNamed
             case .restoredWithUndo: return CleanUpText.restoredWithUndo
             case .leftInPlace(let reason): return TrashText.leftInPlaceNote(reason)
+            case .changedSinceListed: return CleanUpText.changedSinceListed
             }
         }
 
-        /// "Search will show this copy" is brand text; "Left in place: …" is warning text; the others are secondary.
+        /// "Search will show this copy" is brand text; "Left in place: …" and "Changed since the list was made" are
+        /// warning text; the others are secondary.
         public var isBrand: Bool { self == .searchWillShow }
-        public var isWarning: Bool { if case .leftInPlace = self { true } else { false } }
+        public var isWarning: Bool {
+            switch self {
+            case .leftInPlace, .changedSinceListed: return true
+            case .notInSearch, .searchWillShow, .stillBeingNamed, .restoredWithUndo: return false
+            }
+        }
     }
 
     /// The Move to Trash run (ticket 07; design §5.6, §6 "Moving" and "Finished", §7).
@@ -103,8 +116,10 @@ public struct CleanUpReviewState: Equatable, Sendable {
         /// The Keep pill's tooltip; nil when not the Keep copy.
         public var keepHelp: String?
         public var isTicked: Bool
-        /// The checkbox is enabled (false for a Keep, still-being-named or restored copy).
+        /// The checkbox is enabled (false for a Keep, still-being-named or restored copy, and in a changed group).
         public var canTick: Bool
+        /// Keep This Copy applies: not the Keep copy, and the group hasn't changed since the list was made.
+        public var canKeep: Bool
         public var note: Note?
         public var isSelected: Bool
         public var accessibilityLabel: String
@@ -124,8 +139,11 @@ public struct CleanUpReviewState: Equatable, Sendable {
         /// "1.1 MB".
         public var size: String
         public var isTicked: Bool
+        /// The checkbox is enabled: false once the screenshot changed since the list was made (ticket 08).
+        public var canTick: Bool
         public var isSelected: Bool
-        /// "Left in place: <reason>" after a Move to Trash run left this file (design §6 "Finished"); else nil.
+        /// "Left in place: <reason>" after a Move to Trash run left this file (design §6 "Finished"), "Changed since
+        /// the list was made" (ticket 08); else nil.
         public var note: Note?
         public var accessibilityLabel: String
     }
@@ -145,6 +163,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
     /// What Space did (design §11: beep, and VoiceOver says why, on a row that can't be ticked).
     public enum TickOutcome: Equatable, Sendable {
         case ticked, unticked, isKeep, stillBeingNamed, restoredByUndo, notListed
+        /// The row (or its duplicate group) changed since the list was made: locked until Check Again.
+        case changedSinceListed
 
         public var changed: Bool { self == .ticked || self == .unticked }
     }
@@ -154,6 +174,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
         case kept(previous: String, previousTicked: Bool)
         case alreadyKept
         case notListed
+        /// The group changed since the list was made: locked until Check Again.
+        case changedSinceListed
     }
 
     public private(set) var phase: Phase = .checking(nil)
@@ -185,6 +207,24 @@ public struct CleanUpReviewState: Equatable, Sendable {
     private var rememberedKeeps: Set<String> = []
     /// Files the last run left, with why (the row note); cleared by the next check.
     private var leftReasons: [String: TrashLeftReason] = [:]
+    /// Ticket 08. Listed files that changed themselves since the list was made (either section, also Never opened
+    /// files the age hides); cleared by the next check.
+    private var changedPaths: Set<String> = []
+    /// Duplicate groups with a changed copy: every copy is unticked and locked.
+    private var lockedGroups: Set<String> = []
+    /// A change touched no listed row (a new screenshot, a scope setting): "Files changed since this list was made".
+    private var otherChanges = false
+    /// The tick each locked row had when it was locked, so Check Again keeps the ticks of a changed group's unchanged
+    /// copies.
+    private var tickedBeforeLock: [String: Bool] = [:]
+    /// Feed events that arrived during the check, judged against its list when it finishes.
+    private var pendingChanges: [CleanUpRowChange] = []
+    /// Rows of files the Move to Trash run tries (while moving) or moved: the run's own index writes (`markTrashed`,
+    /// a row following its kept copy) are not changes made elsewhere.
+    private var ownRunRowIDs: Set<Int64> = []
+    /// Feed events for the run's rows while it moves: held, then judged once the run says which files it moved. Only
+    /// the moved files' events are the run's own; a file it left may have changed elsewhere meanwhile.
+    private var heldRunChanges: [CleanUpRowChange] = []
 
     public init(watchedName: String?, organizedName: String?, sameFolder: Bool = false,
                 format: CleanUpFormat = CleanUpFormat(), age: CleanUpAge = .default) {
@@ -201,7 +241,9 @@ public struct CleanUpReviewState: Equatable, Sendable {
             && lhs.sameFolder == rhs.sameFolder && lhs.format == rhs.format && lhs.keepByGroup == rhs.keepByGroup
             && lhs.chosenKeeps == rhs.chosenKeeps && lhs.ticked == rhs.ticked && lhs.tickOrder == rhs.tickOrder
             && lhs.lingering == rhs.lingering && lhs.trashRun == rhs.trashRun && lhs.leftReasons == rhs.leftReasons
-            && lhs.age == rhs.age
+            && lhs.age == rhs.age && lhs.changedPaths == rhs.changedPaths && lhs.lockedGroups == rhs.lockedGroups
+            && lhs.otherChanges == rhs.otherChanges && lhs.pendingChanges == rhs.pendingChanges
+            && lhs.heldRunChanges == rhs.heldRunChanges
     }
 
     public var plan: CleanUpPlan? {
@@ -216,21 +258,24 @@ public struct CleanUpReviewState: Equatable, Sendable {
 
     // MARK: The check
 
-    /// The check starts (window opened, Check Again). The current ticks and Keep choices are remembered.
+    /// The check starts (window opened, Check Again). The current ticks and Keep choices are remembered, except on
+    /// files that changed since the list was made: those get the new list's defaults. A changed group's unchanged
+    /// copies keep the ticks they had before the group was locked. The out-of-date flags are cleared.
     public mutating func startCheck() {
         if let plan {
             rememberedTicks = [:]
             rememberedKeeps = []
             for group in plan.duplicateGroups {
-                for copy in group.copies {
+                for copy in group.copies where !changedPaths.contains(copy.path) {
                     if keepByGroup[group.id] == copy.path {
                         if chosenKeeps.contains(group.id) { rememberedKeeps.insert(Self.memoryKey(copy)) }
                     } else if copy.canBeTicked {
-                        rememberedTicks[Self.memoryKey(copy)] = ticked.contains(copy.path)
+                        let wasTicked = tickedBeforeLock[copy.path] ?? ticked.contains(copy.path)
+                        rememberedTicks[Self.memoryKey(copy)] = wasTicked
                     }
                 }
             }
-            for candidate in plan.neverOpened {
+            for candidate in plan.neverOpened where !changedPaths.contains(candidate.path) {
                 rememberedTicks[Self.memoryKey(candidate)] = ticked.contains(candidate.path)
             }
         }
@@ -238,6 +283,11 @@ public struct CleanUpReviewState: Equatable, Sendable {
         showOnlyTicked = false
         lingering = []
         leftReasons = [:]
+        clearLocks()
+        otherChanges = false
+        pendingChanges = []
+        ownRunRowIDs = []
+        heldRunChanges = []
         if case .movedBack = trashRun {} else { trashRun = .none }
     }
 
@@ -284,6 +334,10 @@ public struct CleanUpReviewState: Equatable, Sendable {
             if rememberedTicks[Self.memoryKey(candidate)] == true { tick(candidate.path) }
         }
         if let previousSelection, candidate(previousSelection) != nil { selection = previousSelection }
+        // Changes published while the check ran: the list may have read the row before or after them.
+        let pending = pendingChanges
+        pendingChanges = []
+        for change in pending { noteIndexChange(change) }
     }
 
     /// The age picker (design §5.3): re-lists Never opened from the listed plan's pool, at once and without reading
@@ -364,6 +418,30 @@ public struct CleanUpReviewState: Equatable, Sendable {
             if state == .unreadable { banners.append(CleanUpText.unreadableBanner(name)) }
         }
         return banners
+    }
+
+    /// The out-of-date banner (design §6), nil while the list is current: "3 screenshots changed since this list was
+    /// made. They're unticked and can't be ticked until you check again." while listed rows are locked, else "Files
+    /// changed since this list was made. Check again to include them." The app announces it when it changes.
+    public var outOfDateBanner: String? {
+        guard body == .list else { return nil }
+        let locked = lockedCount
+        if locked > 0 { return CleanUpText.changedBanner(locked) }
+        // Changed rows that have left the list since (a run took their group) still make the list out of date.
+        return otherChanges || !changedPaths.isEmpty ? CleanUpText.otherChangesBanner : nil
+    }
+
+    /// Listed rows locked because they (or their duplicate group) changed since the list was made.
+    public var lockedCount: Int {
+        guard let plan else { return 0 }
+        return plan.duplicateGroups.reduce(0) { $0 + (lockedGroups.contains($1.id) ? $1.copies.count : 0) }
+            + plan.neverOpened.filter { changedPaths.contains($0.path) }.count
+    }
+
+    /// The row at `path` (or its duplicate group) changed since the list was made: unticked and locked.
+    public func isLocked(_ path: String) -> Bool {
+        if let group = candidates[path]?.group { return lockedGroups.contains(group) }
+        return neverOpenedByPath[path] != nil && changedPaths.contains(path)
     }
 
     /// "Looking through Desktop and Screenshots…".
@@ -535,6 +613,64 @@ public struct CleanUpReviewState: Equatable, Sendable {
     /// The file listed at `path` in either section, nil when it isn't listed.
     public func candidate(_ path: String) -> CleanUpCandidate? { candidates[path]?.candidate ?? neverOpenedByPath[path] }
 
+    // MARK: The list goes out of date (ticket 08)
+
+    /// An index change-feed event while the window is open (spec "App side": the out-of-date flag; design §6).
+    ///
+    /// - An event for a listed row (by row id, or at a listed path: a rowless copy that gets a row) marks it changed
+    ///   when the row now differs from the one read for the list (`CleanUpCandidate.indexRow`): another path (renamed,
+    ///   moved, in the Trash, put back elsewhere), another status, restored by Undo, another title or content, a new
+    ///   analysis; for Never opened, also an open. A removed row, or a row that is gone, is a change too. A listed
+    ///   row with no snapshot changes on every event. The row is unticked and locked; a duplicate locks its group.
+    /// - Not changes: the recognized text (the on-device text runner writes it for every row), and an open of a
+    ///   duplicate copy (whether it was opened decides nothing in Duplicates).
+    /// - An event for no listed row sets the "other changes" flag only when it can add to a list: a new row, or a
+    ///   `done` row analyzed since the check began (a screenshot named since, or named again). Nothing is unticked.
+    /// - While a run moves, events for the rows it tries wait for its end (`finishMoving(_:)`): those of the files it
+    ///   moved are its own writes and are ignored, the others are judged then. During a check, events wait for its
+    ///   list.
+    public mutating func noteIndexChange(_ change: CleanUpRowChange) {
+        switch phase {
+        case .checking:
+            pendingChanges.append(change)
+            return
+        case .listed(let plan):
+            if ownRunRowIDs.contains(change.id) {
+                if isMoving { heldRunChanges.append(change) }
+                return
+            }
+            let touched = listedCandidates(for: change, in: plan)
+            guard !touched.isEmpty else {
+                if Self.mayAddToList(change, checkedAt: plan.checkedAt) { otherChanges = true }
+                return
+            }
+            for (candidate, neverOpened) in touched
+            where Self.isChange(change, of: candidate, neverOpened: neverOpened) {
+                lock(candidate.path)
+            }
+        case .checkStopped, .indexError:
+            return
+        }
+    }
+
+    /// A change that touches no listed row, such as a setting that changes where Clean Up looks: "Files changed since
+    /// this list was made. Check again to include them." Nothing is unticked. During a check it shows once the list
+    /// does.
+    public mutating func noteOtherChange() {
+        switch phase {
+        case .checking, .listed: otherChanges = true
+        case .checkStopped, .indexError: break
+        }
+    }
+
+    /// The dry run before the confirmation, or the run, found ticked files that changed since the list was made
+    /// (`TrashLeftReason.isSkip`: changed, gone, out of the folders, kept copy gone or different, still being named,
+    /// restored with Undo): they are unticked and locked like a feed change. A failed move (no Trash, permission)
+    /// stays tickable, so it can be tried again.
+    public mutating func noteChanged(by report: TrashReport) {
+        for left in report.left where left.reason.isSkip { lock(left.path) }
+    }
+
     // MARK: Move to Trash
 
     /// Move to Trash… pressed: the dry run starts.
@@ -570,10 +706,35 @@ public struct CleanUpReviewState: Equatable, Sendable {
 
     public func nothingToMove(for report: TrashReport) -> TrashNothingToMove { TrashText.nothingToMove(report) }
 
-    /// Move to Trash confirmed: `total` files will be tried.
+    /// Move to Trash confirmed (`ask` returned): the run starts with the files of `selection` that are still listed,
+    /// ticked and not locked, and only those the confirmed dry run approved. A feed event can lock a row while the dry
+    /// run or the confirmation is open (an open of a never-opened file, a new title or analysis), and the run's own
+    /// checks don't see those: such a file is never tried (ticket 08, CODING_STANDARDS #1 (a)). Nil, and nothing
+    /// starts, when no file is left to try. The app gets its only run from here
+    /// (`ScreenshotProcessor.moveToTrash(_ run:...)`).
+    public mutating func startMoving(_ selection: TrashSelection, confirmed dryRun: TrashReport) -> ConfirmedTrashRun? {
+        guard case .listed = phase, !isMoving else { return nil }
+        func stillTicked(_ path: String) -> Bool { ticked.contains(path) && !isLocked(path) }
+        let items = selection.items.filter { stillTicked($0.candidate.path) }
+        let paths = Set(items.map { $0.candidate.url.standardizedFileURL.path })
+        var report = dryRun
+        report.moved = dryRun.moved.filter { paths.contains($0.from) }
+        report.left = dryRun.left.filter { paths.contains($0.path) }
+        guard !report.moved.isEmpty else { return nil }
+        let run = ConfirmedTrashRun(selection: TrashSelection(items: items), dryRun: report)
+        startMoving(total: run.total)
+        ownRunRowIDs = Set(items.compactMap(\.candidate.rowID))
+        return run
+    }
+
+    /// The run's footer and menu from now on: `total` files will be tried. The ticked rows' index writes during the
+    /// run are the run's own, not changes made elsewhere. The app starts a run with `startMoving(_:confirmed:)`;
+    /// snapshots call this one.
     public mutating func startMoving(total: Int) {
         trashRun = .moving(TrashProgress(total: total, done: 0))
         lingering = []
+        ownRunRowIDs = Set(ticked.compactMap { candidate($0)?.rowID })
+        heldRunChanges = []
     }
 
     /// Progress from the run; never goes back.
@@ -585,14 +746,24 @@ public struct CleanUpReviewState: Equatable, Sendable {
     /// The run ended (design §6 "Finished"): moved rows leave the list, and a group with only its kept copy left
     /// leaves too. A moved never-opened file leaves Never opened at every age (`CleanUpPlan.removeNeverOpened`), so
     /// changing the age after the run doesn't list it again. Files left in place stay, unticked, with "Left in place:
-    /// <reason>".
+    /// <reason>"; those a check refused because they changed (`noteChanged(by:)`) are also locked until Check Again.
+    /// Feed events held during the run are judged last, except the moved files' own: a file the run left (a failed
+    /// move) that was renamed or analyzed again meanwhile is locked too.
     public mutating func finishMoving(_ report: TrashReport) {
         trashRun = .finished(report)
         // A file in the Trash without an undo record is gone from its folder too: it leaves the list like a moved one.
         let moved = Set(report.moved.map(\.from) + report.left.filter(\.reason.isInTrash).map(\.path))
+        // Only the moved files' rows stay the run's own; a file left in place can change elsewhere like any other.
+        ownRunRowIDs = Set(moved.compactMap { candidate($0)?.rowID })
         for left in report.left where !left.reason.isInTrash {
             leftReasons[left.path] = left.reason
             untick(left.path)
+        }
+        defer {
+            noteChanged(by: report)
+            let held = heldRunChanges
+            heldRunChanges = []
+            for change in held { noteIndexChange(change) }
         }
         guard let plan, !moved.isEmpty else { return }
         var next = plan
@@ -627,6 +798,7 @@ public struct CleanUpReviewState: Equatable, Sendable {
     /// Space, or a click on the checkbox.
     @discardableResult
     public mutating func toggleTick(_ path: String) -> TickOutcome {
+        if isLocked(path) { return .changedSinceListed }
         if let (group, copy) = candidates[path].map({ ($0.group, $0.candidate) }) {
             if keepByGroup[group] == path { return .isKeep }
             switch copy.rowState {
@@ -656,6 +828,7 @@ public struct CleanUpReviewState: Equatable, Sendable {
         case .isKeep: return CleanUpText.spaceOnKeep
         case .stillBeingNamed: return CleanUpText.spaceOnStillBeingNamed
         case .restoredByUndo: return CleanUpText.spaceOnRestored
+        case .changedSinceListed: return CleanUpText.spaceOnChanged
         case .notListed: return nil
         }
     }
@@ -664,6 +837,7 @@ public struct CleanUpReviewState: Equatable, Sendable {
     @discardableResult
     public mutating func keep(_ path: String) -> KeepOutcome {
         guard let group = candidates[path]?.group, let previous = keepByGroup[group] else { return .notListed }
+        guard !lockedGroups.contains(group) else { return .changedSinceListed }
         guard previous != path else { return .alreadyKept }
         let newWasTicked = ticked.contains(path)
         untick(path)
@@ -676,6 +850,7 @@ public struct CleanUpReviewState: Equatable, Sendable {
 
     /// "Keeping the copy in Desktop. The copy in Screenshots, Receipts is ticked."
     public func announcement(for outcome: KeepOutcome, kept path: String) -> String? {
+        if outcome == .changedSinceListed { return CleanUpText.spaceOnChanged }
         guard case .kept(let previous, let previousTicked) = outcome, let kept = candidates[path]?.candidate,
               let old = candidates[previous]?.candidate else { return nil }
         return CleanUpText.keepAnnouncement(kept: spokenFolder(kept), previous: spokenFolder(old),
@@ -746,6 +921,66 @@ public struct CleanUpReviewState: Equatable, Sendable {
         candidates = [:]
         neverOpenedByPath = [:]
         selection = nil
+        clearLocks()
+    }
+
+    private mutating func clearLocks() {
+        changedPaths = []
+        lockedGroups = []
+        tickedBeforeLock = [:]
+    }
+
+    /// Marks a listed file changed: unticked and locked, with its whole duplicate group.
+    private mutating func lock(_ path: String) {
+        changedPaths.insert(path)
+        if let group = candidates[path]?.group {
+            guard lockedGroups.insert(group).inserted,
+                  let copies = plan?.duplicateGroups.first(where: { $0.id == group })?.copies else { return }
+            for copy in copies { lockRow(copy.path) }
+        } else if neverOpenedByPath[path] != nil {
+            lockRow(path)
+        }
+    }
+
+    private mutating func lockRow(_ path: String) {
+        if tickedBeforeLock[path] == nil { tickedBeforeLock[path] = ticked.contains(path) }
+        untick(path)
+        lingering.remove(path)
+    }
+
+    /// The listed files an event is about: the row id, or the path (a rowless copy that gets a row, a stale row at a
+    /// listed path). Never opened includes the files the age hides, so they show locked after an age change.
+    private func listedCandidates(for change: CleanUpRowChange, in plan: CleanUpPlan)
+        -> [(candidate: CleanUpCandidate, neverOpened: Bool)] {
+        let paths = Set([change.path, change.row?.path].compactMap { $0 })
+        func matches(_ candidate: CleanUpCandidate) -> Bool {
+            candidate.rowID == change.id || paths.contains(candidate.path)
+                || candidate.indexRow.map { paths.contains($0.path) } == true
+        }
+        return plan.duplicateGroups.flatMap { $0.copies.filter(matches).map { ($0, false) } }
+            + plan.neverOpenedPool.filter(matches).map { ($0, true) }
+    }
+
+    private static func isChange(_ change: CleanUpRowChange, of candidate: CleanUpCandidate,
+                                 neverOpened: Bool) -> Bool {
+        guard change.kind == .updated, candidate.rowID == change.id, var now = change.row,
+              var listed = candidate.indexRow else { return true }
+        if !neverOpened {
+            now.lastOpenedAt = nil
+            listed.lastOpenedAt = nil
+        }
+        return now != listed
+    }
+
+    /// An event for no listed row can add to a list only as a new row or a row named since the check began.
+    private static func mayAddToList(_ change: CleanUpRowChange, checkedAt: Date) -> Bool {
+        switch change.kind {
+        case .inserted: return true
+        case .removed: return false
+        case .updated:
+            guard let row = change.row, row.status == .done, let processed = row.processedAt else { return false }
+            return processed > checkedAt
+        }
     }
 
     private mutating func tick(_ path: String) {
@@ -763,10 +998,11 @@ public struct CleanUpReviewState: Equatable, Sendable {
         switch section {
         case .duplicates:
             return plan.duplicateGroups.flatMap { group in
-                group.copies.filter { $0.canBeTicked && $0.path != keepByGroup[group.id] }.map(\.path)
+                lockedGroups.contains(group.id) ? []
+                    : group.copies.filter { $0.canBeTicked && $0.path != keepByGroup[group.id] }.map(\.path)
             }
         case .neverOpened:
-            return plan.neverOpened.map(\.path)
+            return plan.neverOpened.map(\.path).filter { !changedPaths.contains($0) }
         }
     }
 
@@ -786,7 +1022,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
         case .restoredByUndo: note = isKeep ? nil : .restoredWithUndo
         case .stillBeingNamed: note = .stillBeingNamed
         }
-        let left = leftReasons[copy.path].map(Note.leftInPlace)
+        let locked = isLocked(copy.path)
+        let left = leftReasons[copy.path].map(Note.leftInPlace) ?? (locked ? .changedSinceListed : nil)
         let isTicked = ticked.contains(copy.path)
         let date = format.date(copy.capturedAt)
         var label = [copy.url.lastPathComponent, "in \(spokenFolder(copy))", date,
@@ -795,7 +1032,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
         return CopyRow(path: copy.path, name: copy.url.lastPathComponent, folder: folder(copy),
                        folderHelp: copy.url.deletingLastPathComponent().path, date: date, isKeep: isKeep,
                        keepHelp: isKeep ? CleanUpText.keepHelp(keepReason) : nil, isTicked: isTicked,
-                       canTick: !isKeep && copy.canBeTicked, note: left ?? note, isSelected: selection == copy.path,
+                       canTick: !isKeep && copy.canBeTicked && !locked, canKeep: !isKeep && !locked,
+                       note: left ?? note, isSelected: selection == copy.path,
                        accessibilityLabel: label.joined(separator: ", "))
     }
 
@@ -804,12 +1042,13 @@ public struct CleanUpReviewState: Equatable, Sendable {
         let date = format.date(candidate.capturedAt)
         let size = CleanUpFormat.size(candidate.size)
         let isTicked = ticked.contains(candidate.path)
-        let note = leftReasons[candidate.path].map(Note.leftInPlace)
+        let locked = isLocked(candidate.path)
+        let note = leftReasons[candidate.path].map(Note.leftInPlace) ?? (locked ? .changedSinceListed : nil)
         var label = [title, "taken \(date)", spokenFolder(candidate), size, isTicked ? "ticked" : "not ticked"]
         if let note { label.append(note.text.lowercased()) }
         return NeverOpenedRow(path: candidate.path, title: title, folder: folder(candidate),
                               folderHelp: candidate.url.deletingLastPathComponent().path, date: date, size: size,
-                              isTicked: isTicked, isSelected: selection == candidate.path, note: note,
+                              isTicked: isTicked, canTick: !locked, isSelected: selection == candidate.path, note: note,
                               accessibilityLabel: label.joined(separator: ", "))
     }
 

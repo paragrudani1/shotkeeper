@@ -307,6 +307,84 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   The ⌘⌫/Esc rules had no test: they moved into `CleanUpTrashAlert.keyAnswer`, tested in `CleanUpTrashAlertTests`
   (0.5 s guard, key repeat, only the alert's window, Esc, other modifiers). The CI host is never active, so ↩ on the
   sheet can't be sent there: Design §13's real-Mac check above still covers ↩.
+
+## Ticket 08: the list goes out of date
+- 2026-11-29: **what counts as a change is decided in core by comparing rows.** The plan keeps a snapshot of each
+  listed row (`CleanUpCandidate.indexRow`: path, status, restored by Undo, title, content hash, `processedAt`,
+  `lastOpenedAt`). For each feed event the window reads the row again (`CleanUpRowChange`), and
+  `CleanUpReviewState.noteIndexChange` locks the row only when it now differs, or is removed or gone. This departs
+  from the ticket's wording ("a feed event (`.updated`, `.removed`) for a listed row's id marks that row changed"),
+  which would also lock on events that change nothing in the list. The on-device text runner and Read Existing Text
+  publish `.updated` for every row they read, so with them running, every listed row would lock. The spec asks for
+  changes to files: "when files change while it is open" (story 43), and the flag is "set by index change-feed events
+  for listed rows". So text is not a change, and an open of a duplicate copy is not one either. An open of a Never
+  opened screenshot is a change. Comparing `processedAt` makes Analyze Again a change even when it keeps the title.
+  Paths are compared row path to row path, never with the walked path, which can differ by a symlink.
+- 2026-11-29: **events for no listed row** set "Files changed since this list was made" only for a new row, or for a
+  `done` row with `processedAt` after `checkedAt` (named, or named again, since the check began). Other events (text,
+  opens, renames of unlisted rows, removals) can't add a row to either list, so they show nothing. **Not seen, for
+  tickets 09 and 10:** Finder's Put Back of a binned file while the window is open. `markPutBack`'s `.updated` looks
+  like any other write to an unlisted row, since there is no earlier snapshot to compare with. Ticket 09's put-back
+  rule can call `CleanUpCheck.state.noteOtherChange()` if the window should say so. A file renamed or deleted in Finder
+  inside the organized folder publishes nothing, because that folder isn't watched. The run's checks catch it there
+  (`missing`, which locks the row). Third gap (review of PR 64): a rowless copy in the watched folder that the
+  watcher then renames comes back as `.inserted` at a new path. No listed row has that id or path, so its group
+  shows only "Files changed…" and doesn't lock. The run catches it as `missing`.
+- 2026-11-29: **a duplicate locks its whole group** (design §6): every copy is unticked, its checkbox and Keep This
+  Copy are disabled, and it shows "Changed since the list was made". The Keep row shows it too. Keep is locked as well,
+  because changing Keep would tick the old Keep copy. Never opened locks the row only. A Never opened file hidden by the
+  age is locked too, and shows locked if the age brings it back. Space or Keep on a locked row beeps and says "This
+  screenshot changed since the list was made. Check again to tick it." The banner counts locked rows. The design gives
+  only the plural, so the singular is "1 screenshot changed since this list was made. It's unticked and can't be ticked
+  until you check again." While rows are locked, that banner replaces "Files changed…". Its Check Again is disabled
+  during a run. VoiceOver announces the banner when its text changes (feed and settings only: after a dry run the sheet
+  speaks, and after a run the toast does).
+- 2026-11-29: **a dry run locks too.** The ticket names "a run's `changedSinceListed` and similar skips". The spec says
+  the flag is set "by a failed check during a run". The dry run before the confirmation is that check, so its skips are
+  unticked and locked before the question, whatever the answer (`noteChanged(by:)`). "Similar skips" are all
+  `TrashLeftReason.isSkip` reasons: changed, gone, out of the folders, kept copy gone or different, still being named,
+  restored with Undo. Each means the file is no longer what was listed. A failed move (no Trash, permission, other)
+  stays tickable so it can be tried again. A run-left row keeps its "Left in place: <reason>" note, which is more
+  precise than "Changed…". The rest of its group shows "Changed since the list was made".
+- 2026-11-29: **the run's own writes are not changes**: rows of the files a run tries are ignored while it moves, and
+  rows of the files it moved after it ends (`markTrashed`, the row that follows a kept rowless copy). Without that, a run
+  would lock the groups it just cleaned. Ticket 07's departure 2 (a kept rowless copy keeps its old note) stands.
+  Review of PR 64: while it moves, those events are **held, not dropped**, and `finishMoving` judges them after the
+  report. Only the moved files' events are dropped. A file the run left with a failed move (permission, no Trash) that
+  was renamed or analyzed again meanwhile is locked. Before this change it stayed tickable.
+- 2026-11-29 (review of PR 64, blocker): **a row locked while the dry run or the confirmation is open is never
+  trashed.** The selection is taken before the dry run. A feed event can lock a row before `ask` returns: an open of a
+  Never opened file, or a new title or analysis at the same path. The run's own checks see neither. After the answer,
+  `CleanUpReviewState.startMoving(_:confirmed:)` keeps only files still listed, ticked and not locked. It drops the
+  others from the selection and from the dry run's `moved` and `left`, and returns a `ConfirmedTrashRun`, or nil
+  (nothing starts) when no file is left. That type has an internal init. The app's only run,
+  `ScreenshotProcessor.moveToTrash(_ run: ConfirmedTrashRun, ...)`, takes it, so the app can't skip the rule.
+  `moveToTrash(_:confirmed:)` is now internal (tests). Dropped files are not in the report, because they are already
+  locked with "Changed since the list was made". Still open: a lock that comes during the run itself waits for its end
+  (above), so the run's own checks are the only guard while it moves.
+- 2026-11-29: **Check Again** clears the flags and remembers no tick or Keep for a file that changed itself, so it gets
+  the new list's default (duplicate extras pre-ticked, Never opened not). The other copies in a locked group keep the
+  ticks they had before the lock.
+- 2026-11-29: **when the window listens:** `presentCleanUp` → `windowOpened()` subscribes before the check starts.
+  Events during the check wait in the state and are judged against its list when it finishes: a row the list read
+  after the change compares equal. Closing the window ends the subscription. Settings: `AppCoordinator.updateSettings`
+  calls `CleanUpCheck.settingsChanged()`, which says "Files changed…" only when `scope()` differs from the checked
+  scope. The age the window saves is not a scope change.
+- 2026-11-29: **snapshots:** `cleanup-out-of-date` (a locked group and a locked Never opened row; the fixture locks
+  them with `noteChanged(by:)` because its rows share one row id, so a feed event can't single one out). The existing
+  `cleanup-finished-left` and `cleanup-finished-never-opened` now show the banner and the locked rows, since their left
+  reason is `changedSinceListed`.
+- 2026-11-29: **real-Mac checks not run** (no Mac here; they go to ticket 10's list): with the window open, rename a
+  listed screenshot in Finder **in the watched folder** (the watcher's `process` moves its row; in the organized folder
+  nothing is published, see above), and Edit name another in the search panel. Both rows' groups lock and the banner
+  shows. Then: VoiceOver reads the banner, Space on a locked row beeps, the banner's Check Again works, and Read
+  Existing Text running alongside locks nothing.
+- 2026-11-29 (verification): `SCRATCH=.build/linux-cu-08 scripts/test-linux.sh` green, 1055 tests (2 skipped: the unreadable-file tests
+  can't run as root in Docker); `scripts/lint.sh` ok.
+  `macos-app` CI: see the PR.
+- 2026-11-29 (verification, review fixes): `SCRATCH=.build/linux-cu-08-fix scripts/test-linux.sh` green, 1059 tests
+  (2 skipped); `scripts/lint.sh` ok. `macos-app` CI: see the PR.
+
 ## Key routing (2026-11-29)
 - 2026-11-29: **the cause of the ⌘A failure on `t3/cleanup`** (`testCommandAIsTheWindowsSelectAllNotTheMenus`, CI runs
   46204139499 at `b84c300` and 46205183299 at `a087551`): not wave 3, and not the main menu. SwiftUI `keyboardShortcut`

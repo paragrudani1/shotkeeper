@@ -254,6 +254,7 @@ final class AppCoordinator {
                 index: index, undoLog: undoLog)
             self.processor = processor
             fileActions.processor = processor
+            fileActions.cleanUp.index = index  // the Clean Up list's out-of-date feed (clean-up ticket 08)
             // The first launch that can record opens says so once (clean-up ticket 04); never moved later.
             var counting = settings
             if counting.startCountingOpens(at: Date()) {
@@ -338,6 +339,7 @@ final class AppCoordinator {
             Task { await queue.setRequestsPerMinute(rate) }
         }
         if new.watchedFolderOverride != old.watchedFolderOverride { capture.watchedFolderSettingChanged() }
+        fileActions.cleanUp.settingsChanged()  // the folders Clean Up's list was made from (clean-up ticket 08)
         if new.idleTimeoutMinutes != old.idleTimeoutMinutes {
             let minutes = new.idleTimeoutMinutes
             Task { await localRuntime.setIdleTimeout(minutes: minutes) }

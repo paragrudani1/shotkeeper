@@ -36,6 +36,12 @@ enum CleanUpSnapshots {
                 Fixtures.cleanUp(Fixtures.cleanUpPlan(groups: Fixtures.cleanUpTwoGroups, neverOpened: []))
             },
             UISnapshot("cleanup-empty-both") { Fixtures.cleanUp(Fixtures.cleanUpPlan(groups: [], neverOpened: [])) },
+            // Ticket 08 (design §6 "List out of date"): a changed copy locks its group, a changed screenshot its row.
+            UISnapshot("cleanup-out-of-date") {
+                Fixtures.cleanUp(Fixtures.cleanUpPlan(groups: Fixtures.cleanUpTwoGroups),
+                                 tick: [Fixtures.cleanUpBoardingPass, Fixtures.cleanUpHotel],
+                                 changed: [Fixtures.cleanUpInvoice2, Fixtures.cleanUpBoardingPass])
+            },
             // Move to Trash (ticket 07, design §5.6, §6, §7).
             UISnapshot("cleanup-moving") { Fixtures.cleanUpRun(.moving) },
             UISnapshot("cleanup-finished") { Fixtures.cleanUpRun(.finished) },
@@ -123,6 +129,7 @@ extension Fixtures {
     static var cleanUpTwoGroups: [CleanUpGroup] { Array(cleanUpGroups.prefix(2)) }
 
     static let cleanUpBoardingPass = cleanUpOrganized + "/Travel/Boarding pass for flight to Lisbon.png"
+    static let cleanUpHotel = cleanUpOrganized + "/Receipts/Hotel booking confirmation.png"
 
     /// Never opened, oldest first (design §5.3's rows): all older than the default 3 months.
     static var cleanUpNeverOpened: [CleanUpCandidate] {
@@ -169,7 +176,7 @@ extension Fixtures {
     static func cleanUp(_ plan: CleanUpPlan = cleanUpPlan(), names: (String?, String?) = ("Desktop", "Screenshots"),
                         checking: CleanUpProgress? = nil, stopped: Bool = false, indexError: Bool = false,
                         selected: String? = nil, keep: String? = nil, onlyTicked: Bool = false,
-                        tick: [String] = []) -> some View {
+                        tick: [String] = [], changed: [String] = []) -> some View {
         var state = CleanUpReviewState(watchedName: names.0, organizedName: names.1, format: cleanUpFormat)
         state.startCheck()
         if let checking {
@@ -187,6 +194,13 @@ extension Fixtures {
                 state.toggleShowOnlyTicked()
             }
             state.select(selected)
+            // Locked as a feed change would lock them (the fixtures' rows share one row id, so a feed event can't
+            // pick one): the same lock, note and banner.
+            if !changed.isEmpty {
+                state.noteChanged(by: TrashReport(dryRun: true, left: changed.map {
+                    TrashReport.Left(path: $0, reason: .changedSinceListed)
+                }))
+            }
         }
         let model = CleanUpCheck()
         model.state = state

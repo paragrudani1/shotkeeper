@@ -325,16 +325,20 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
       clock). `CleanUpCandidate`: `url`, `rowID`, `size`, `capturedAt` (row, else file creation, else modification
       date), `fingerprint` (`ContentFingerprint` at listing, ticket 07's "changed" check), `location`
       (`CleanUpScope.Location`), `rowState` (`.rowless`, `.indexed`, `.restoredByUndo`, `.stillBeingNamed`), `title`,
-      `canBeTicked`, `isDone`. Default Keep: restored by Undo, `done` row, inside the organized folder, oldest, shortest
+      `indexRow: CleanUpRowSnapshot?` (the row as read for the list, nil when rowless; ticket 08), `canBeTicked`,
+      `isDone`. Default Keep: restored by Undo, `done` row, inside the organized folder, oldest, shortest
       path then alphabetical. `progress` gets `CleanUpProgress.listing(files:)` every 100 files and
       `.comparing(done:total:)` per digest, then `.checkingOpens(done:total:)` per never-opened candidate (those past
       the row, open and age checks; one whose size changed since the walk is left out); a cancelled task throws `CancellationError` between files. Index read
       errors are thrown.
     - Move to Trash (`ScreenshotProcessor+MoveToTrash.swift`, clean-up ticket 07):
       `moveToTrashDryRun(_ selection: TrashSelection, scope:isInICloud:) async -> TrashReport` (checks only, writes
-      nothing) and `moveToTrash(_ selection:, confirmed dryRun: TrashReport, scope:isInICloud:progress:) async ->
-      TrashReport`, which tries only `dryRun.moved` and reports the dry run's `left` files with their reasons, never
-      trying them (design §7). The unconfirmed `moveToTrash(_:dryRun:...)` is internal (tests). `TrashSelection.items`: `Item(candidate:reason:)`, `TrashReason` `.duplicate(keep:)` / `.neverOpened`. Per file,
+      nothing) and `moveToTrash(_ run: ConfirmedTrashRun, scope:isInICloud:progress:) async -> TrashReport`, which
+      tries only `run.dryRun.moved` and reports the dry run's `left` files with their reasons, never trying them
+      (design §7). A `ConfirmedTrashRun` (`selection`, `dryRun`, `total`) comes only from
+      `CleanUpReviewState.startMoving(_:confirmed:)`, which drops the files the list locked or unticked since the dry
+      run (ticket 08). `moveToTrash(_:confirmed:...)` and the unconfirmed `moveToTrash(_:dryRun:...)` are internal
+      (tests). `TrashSelection.items`: `Item(candidate:reason:)`, `TrashReason` `.duplicate(keep:)` / `.neverOpened`. Per file,
       Stop checked between files: still at its path, in `scope()` (read per file; `lstat`, so a symbolic link is
       refused), fingerprint as listed, listed row still there, `done`, not restored, for a duplicate the Keep copy
       present, a regular file in scope, not in the selection, not the same file (`isSameFile`: resolved path or volume
@@ -391,10 +395,26 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `.duplicate(keep:)`, then ticked Never opened rows with `.neverOpened`, in list order), `trashRun` (`TrashRun`:
     `.none`, `.checking(count:)`, `.moving(TrashProgress)`, `.finished(TrashReport)`, `.movedBack(count:)`),
     `beginTrashCheck()`, `endTrashCheck()`, `confirmation(for:) -> TrashConfirmation?`, `nothingToMove(for:)`,
-    `startMoving(total:)`, `report(_: TrashProgress)`, `finishMoving(_:)` (moved rows and groups left with one copy
+    `startMoving(_ selection:, confirmed dryRun:) -> ConfirmedTrashRun?` (after the question: keeps only files still
+    listed, ticked and not locked; nil and nothing starts when none is left), `startMoving(total:)` (footer only, for
+    snapshots), `report(_: TrashProgress)`, `finishMoving(_:)` (feed events held for the run's rows are judged then,
+    except the moved files' own; moved rows and groups left with one copy
     leave the list, moved never-opened files leave the plan's pool too; left rows in either section get
     `Note.leftInPlace(reason)`: `CopyRow.note`, `NeverOpenedRow.note`), `noteMovedBack(count:)` (survives the next check),
     `isMoving`, `trashProgress`, `footerStatus`, `footerButton`, `finishedUndoRecordIDs`.
+    The list goes out of date (ticket 08): `noteIndexChange(_: CleanUpRowChange)` (a listed row whose row now differs
+    from `CleanUpCandidate.indexRow` in path, status, restored-by-Undo, title, content hash or `processedAt`, or for
+    Never opened `lastOpenedAt`, or that is removed or gone, is unticked and locked; a duplicate locks its whole group;
+    text-only writes and an open of a duplicate copy are not changes; an event for no listed row sets the "other
+    changes" flag only for a new row or a `done` row analyzed after `checkedAt`; events during a check wait for its list;
+    the Move to Trash run's own rows are ignored), `noteOtherChange()` (a scope setting changed), `noteChanged(by:
+    TrashReport)` (a dry run's or run's `isSkip` reasons lock those rows; `finishMoving` calls it), `outOfDateBanner`,
+    `lockedCount`, `isLocked(_:)`; `Note.changedSinceListed`, `CopyRow.canKeep`, `NeverOpenedRow.canTick`,
+    `TickOutcome.changedSinceListed`, `KeepOutcome.changedSinceListed`. `startCheck()` clears the flags and remembers no
+    tick or Keep for a changed file (the new list's defaults); a changed group's other copies keep their ticks from
+    before the lock. `CleanUpRowChange(_: IndexChange, row: IndexedScreenshot?)` / `(kind:id:path:row:)`,
+    `CleanUpRowSnapshot(_: IndexedScreenshot)` / `(path:status:restoredByUndo:title:contentHash:processedAt:lastOpenedAt:)`
+    (`CleanUp/CleanUpRowChange.swift`).
   - `TrashText` (`CleanUp/TrashText.swift`): `reason(_:)` (one wording everywhere), `leftInPlaceNote`,
     `confirmation(_:copies:neverOpened:oneName:oneKeptFolder:) -> TrashConfirmation` (`title`, `what`, `wayBack`,
     Undo only, `surprises` incl. the iCloud Drive 30-day line, `stackPaths`, `message`), `nothingToMove(_:)`,
@@ -418,6 +438,11 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     (dry run, `ask` → `CleanUpTrashAlert` sheet, run), `stopMoving()`, `undoAll()`, `movedBack(count:)`; failed
     Trash calls' `errorCode` go to the unified log (subsystem `dev.shotkeeper.Shotkeeper`, category `clean-up`).
     `FileActions.isRunGoing` turns the menu's Undo off during a sort or a Move to Trash.
+    Ticket 08 (`FileActions+CleanUpOutOfDate.swift`): `watchIndexChanges()` (from `windowOpened()`, before the check)
+    follows `index.changes()` off the main actor, looks each row up and calls `noteIndexChange`; `windowClosed()` ends
+    it. `settingsChanged()` (from `AppCoordinator.updateSettings`) calls `noteOtherChange()` when `scope()` differs
+    from the checked scope. VoiceOver announces the banner when its text changes. The dry run's skips are locked
+    before the question.
 - **Feedback/** (UI wording and rules for the toast and the menu; the app only renders)
   - `ToastBatcher`: `beginRun(_:)` (Process existing), `record(_ event: ScreenshotEvent, at:) -> ToastContent?`. One summary
     for > 3 counted files within 10 s or for a run; counts renamed/moved and excluded files.

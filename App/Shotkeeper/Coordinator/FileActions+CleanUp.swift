@@ -41,6 +41,11 @@ final class CleanUpCheck {
     var quickLookURL: URL?
 
     @ObservationIgnored var processor: ScreenshotProcessor?
+    /// The index whose change feed marks the list out of date while the window is open (ticket 08,
+    /// `FileActions+CleanUpOutOfDate.swift`); set by the coordinator with the processor.
+    @ObservationIgnored var index: ScreenshotIndex?
+    /// Follows the feed while the window is open. Internal for `FileActions+CleanUpOutOfDate.swift` only.
+    @ObservationIgnored var changesTask: Task<Void, Never>?
     /// The scope from the settings snapshot and the watched folder; set by the coordinator.
     @ObservationIgnored var scope: @MainActor () -> CleanUpScope? = { nil }
     /// The scope the last check used: the header's tooltip reads it instead of building the scope on every render.
@@ -138,10 +143,14 @@ final class CleanUpCheck {
     /// finishes. A Move to Trash run goes on (design §6 "Moving"): its toast reports.
     func windowClosed() {
         isOpen = false
+        stopWatchingIndexChanges()
         stopCheck()
     }
 
-    func windowOpened() { isOpen = true }
+    func windowOpened() {
+        isOpen = true
+        watchIndexChanges()
+    }
 
     private func stopCheck() {
         guard state.isChecking else { return }
@@ -174,7 +183,10 @@ final class CleanUpCheck {
     /// Keep This Copy (⌘K, the row's button, the context menu).
     func keep(_ path: String) {
         let outcome = state.keep(path)
-        guard case .kept = outcome else { return beep() }
+        switch outcome {
+        case .kept: break
+        case .alreadyKept, .notListed, .changedSinceListed: beep()
+        }
         if let text = state.announcement(for: outcome, kept: path) { announce(text) }
     }
 
@@ -233,7 +245,8 @@ final class CleanUpCheck {
     }
 
     /// The dry run, the question, and on Move to Trash the run (design §7). Every ticked file is checked again by
-    /// the run itself, so a change between the question and the run is still caught.
+    /// the run itself, so a change between the question and the run is still caught. A row the feed locked while the
+    /// dry run or the question was open is dropped before the run (core `startMoving(_:confirmed:)`, ticket 08).
     func confirmAndMove() async {
         guard state.canMoveToTrash, let processor else { return beep() }
         let selection = state.trashSelection
@@ -249,6 +262,8 @@ final class CleanUpCheck {
         }.value
         line.cancel()
         showsCheckingLine = false
+        // Ticked files the dry run found changed are unticked and locked now (ticket 08), whatever the answer.
+        state.noteChanged(by: dryRun)
         let question: TrashQuestion = state.confirmation(for: dryRun).map { .confirm($0) }
             ?? .nothingToMove(state.nothingToMove(for: dryRun))
         let answer = await ask(question)
@@ -261,16 +276,16 @@ final class CleanUpCheck {
     }
 
     /// The run: one file at a time off the main actor, the list dimmed, progress in the footer and the menu. Only the
-    /// files the confirmed dry run counted are tried (core `moveToTrash(_:confirmed:)`); the others are reported
-    /// with the reason the confirmation gave.
+    /// files the confirmed dry run counted, and that the list hasn't locked or unticked since, are tried (core
+    /// `startMoving(_:confirmed:)` and `moveToTrash(_ run:...)`); the others the dry run left are reported with the
+    /// reason the confirmation gave.
     private func move(_ selection: TrashSelection, confirmed dryRun: TrashReport) async {
-        guard let processor, !dryRun.moved.isEmpty else { return }
-        state.startMoving(total: dryRun.moved.count)
+        guard let processor, let run = state.startMoving(selection, confirmed: dryRun) else { return }
         announce(TrashText.movingAnnouncement)
         let scope = scopeNow, iCloud = isInICloud
         // Off the main actor; `self` is held only until the run ends (the coordinator keeps it for the app's life).
         let task = Task.detached {
-            await processor.moveToTrash(selection, confirmed: dryRun, scope: scope, isInICloud: iCloud) { progress in
+            await processor.moveToTrash(run, scope: scope, isInICloud: iCloud) { progress in
                 Task { @MainActor in self.state.report(progress) }
             }
         }
