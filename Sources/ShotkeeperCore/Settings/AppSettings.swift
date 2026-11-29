@@ -107,6 +107,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// feature, set once by `startCountingOpens(at:)` and never moved. Nil in a settings file from before it. Clean
     /// Up's Never opened section says "Opens in Shotkeeper recorded since <date>"; nothing is hidden because of it.
     public var opensRecordedSince: Date?
+    /// How old a screenshot must be for Clean Up's Never opened section (the window's inline picker, clean-up ticket
+    /// 06). Default 3 months; an unknown stored value falls back to it.
+    public var cleanUpAge: CleanUpAge = .default
 
     public var filenameStyle: FilenameStyle {
         get { FilenameStyle(casing: filenameCasing, datePrefix: filenameDatePrefix) }
@@ -159,6 +162,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case searchShortcut
         case subfolderRule
         case opensRecordedSince
+        case cleanUpAge
     }
 
     public init(from decoder: Decoder) throws {
@@ -200,6 +204,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         s.searchShortcut = HotKeyRules.problem(with: shortcut) == nil ? shortcut : .defaultSearch
         s.subfolderRule = value(.subfolderRule, s.subfolderRule)
         s.opensRecordedSince = value(.opensRecordedSince, s.opensRecordedSince)
+        s.cleanUpAge = value(.cleanUpAge, s.cleanUpAge)
         self = s
     }
 

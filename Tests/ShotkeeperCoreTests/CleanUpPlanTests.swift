@@ -40,8 +40,8 @@ final class CleanUpPlanTests: XCTestCase {
     }
 
     func makePlan(_ scope: CleanUpScope? = nil, digest: ((URL) throws -> UInt64)? = nil) throws -> CleanUpPlan {
-        if let digest { return try processor().cleanUpPlan(scope: scope ?? self.scope, digest: digest) }
-        return try processor().cleanUpPlan(scope: scope ?? self.scope)
+        if let digest { return try processor().cleanUpPlan(scope: scope ?? self.scope, lastUsed: NoLastUsedDates(), digest: digest) }
+        return try processor().cleanUpPlan(scope: scope ?? self.scope, lastUsed: NoLastUsedDates())
     }
 
     /// Writes `contents` at `relative` below `root` (default: the organized folder), with an optional mtime.
@@ -345,7 +345,7 @@ final class CleanUpPlanTests: XCTestCase {
         try file("B.png", "same")
         var reports: [CleanUpProgress] = []
 
-        _ = try processor().cleanUpPlan(scope: scope, progress: { reports.append($0) })
+        _ = try processor().cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates(), progress: { reports.append($0) })
 
         XCTAssertEqual(reports.last, .comparing(done: 2, total: 2))
         XCTAssertTrue(reports.contains(.listing(files: 2)))
@@ -358,7 +358,7 @@ final class CleanUpPlanTests: XCTestCase {
         let processor = processor()
         let scope = self.scope
         let task = Task.detached {
-            try processor.cleanUpPlan(scope: scope, progress: { _ in withUnsafeCurrentTask { $0?.cancel() } })
+            try processor.cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates(), progress: { _ in withUnsafeCurrentTask { $0?.cancel() } })
         }
         do {
             _ = try await task.value
@@ -438,7 +438,7 @@ final class CleanUpPlanTests: XCTestCase {
         let grown = try file("C.png", "same")
         var grew = false
 
-        let plan = try processor().cleanUpPlan(scope: scope, digest: { _ in 1 }, progress: { progress in
+        let plan = try processor().cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates(), digest: { _ in 1 }, progress: { progress in
             // The walk has ended (one folder, under 100 files): C grows before it is fingerprinted.
             guard case .listing = progress, !grew else { return }
             grew = true
@@ -457,7 +457,7 @@ final class CleanUpPlanTests: XCTestCase {
         try file("Notes/Library/C.png", "same")
         var asked: [String] = []
 
-        let plan = try processor().cleanUpPlan(scope: scope, digest: ContentDigest.compute(for:), progress: { _ in },
+        let plan = try processor().cleanUpPlan(scope: scope, lastUsed: NoLastUsedDates(), digest: ContentDigest.compute(for:), progress: { _ in },
                                                isHiddenFolder: { url in
             asked.append(url.path)
             return url.path == self.organized.appendingPathComponent("Library").path
