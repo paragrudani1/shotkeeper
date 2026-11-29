@@ -1074,3 +1074,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   ends, so the run's file checks are the only guard while it moves (the user confirmed the run).
 - 2026-11-29: PR 64 (clean-up 08) merged into `t3/cleanup` via merge-if-green at `7c27c51`. PR 63 (09) needs the base
   merged and, at the integration, a call to `noteOtherChange()` from the put-back rule.
+- 2026-11-29: The PR 63 fix agent pushed `5683a47` (1074 Linux tests). A file missing from the Trash counts as gone
+  only if its Trash folder still exists; otherwise it's "can't reach", with design §8's sentence, and the row is kept.
+  Reconcile reads the log once per pass, and a failed Undo settles only its own rows. New "already back" wording. Put
+  Back is recognized by fingerprint anywhere in the original folder, so the name guess is gone from `process`.
+  Migration 6 is index-only, for trashed rows. Unverified: does emptying the Trash keep `.Trashes/501`? (real-Mac
+  check 9).
