@@ -170,4 +170,83 @@ final class CleanUpAppTests: TempDirectoryTestCase {
         await check.check()
         XCTAssertEqual(check.state.body, .indexError)
     }
+
+    // MARK: Move to Trash (ticket 07)
+
+    /// The dry run asks first, with what will move; Cancel moves nothing and ends the check. (No test confirms a run:
+    /// the app's `FileOrganizer` uses the real Trash. Core's `MoveToTrashTests` drive the run with a fake Trash.)
+    func testMoveToTrashAsksAfterTheDryRunAndCancelMovesNothing() async throws {
+        let (coordinator, organized, copy) = try coordinatorWithACopy()
+        let check = coordinator.fileActions.cleanUp
+        check.announce = { _ in }
+        await check.check()
+        XCTAssertTrue(check.state.canMoveToTrash)
+        var asked: [TrashQuestion] = []
+        check.ask = { question in
+            asked.append(question)
+            return .cancel
+        }
+
+        await check.confirmAndMove()
+
+        guard case .confirm(let confirmation)? = asked.first else { return XCTFail("the confirmation: \(asked)") }
+        XCTAssertEqual(confirmation.title, "Move “Screenshot 2026-11-21 at 15.10.02” to the Trash?")
+        XCTAssertEqual(confirmation.what, "7 bytes. The kept copy stays in “Screenshots”.")
+        XCTAssertTrue(confirmation.wayBack.hasPrefix("Undo in the Shotkeeper menu puts it back"))
+        XCTAssertEqual(check.state.trashRun, .none)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path), "Cancel moves nothing")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: organized.appendingPathComponent("Invoice.png").path))
+        XCTAssertNil(coordinator.fileActions.cleanUp.state.trashProgress)
+    }
+
+    /// Every ticked file changed: "Nothing can be moved to the Trash", whose Check Again lists again.
+    func testNothingCanMoveOffersCheckAgain() async throws {
+        let (coordinator, _, copy) = try coordinatorWithACopy()
+        let check = coordinator.fileActions.cleanUp
+        check.announce = { _ in }
+        await check.check()
+        try Data("edited since".utf8).write(to: copy)
+        var asked: [TrashQuestion] = []
+        check.ask = { question in
+            asked.append(question)
+            return .checkAgain
+        }
+
+        await check.confirmAndMove()
+
+        guard case .nothingToMove(let nothing)? = asked.first else { return XCTFail("\(asked)") }
+        XCTAssertEqual(nothing.message, "The ticked screenshot changed since the list was made.")
+        XCTAssertEqual(check.state.body, .list)
+        XCTAssertEqual(check.state.groups.count, 0, "checked again: the edited copy is no longer a duplicate")
+        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "edited since")
+    }
+
+    /// Menu Undo is off while a Move to Trash run goes on, as wave 2 does for a sort; ⌘Z (the menu's Undo) does
+    /// nothing then; the menu shows the run's status line and Stop Moving to Trash.
+    func testUndoIsOffWhileARunMovesFiles() throws {
+        let coordinator = AppCoordinator.forTesting(in: directory)
+        coordinator.acceptPrivacyStep()
+        let file = directory.appendingPathComponent("Shot.png")
+        try Data("img".utf8).write(to: file)
+        let renamed = try XCTUnwrap(coordinator.fileActions.processor).rename(file, to: "Invoice")
+        coordinator.refreshHistory()
+        XCTAssertTrue(MenuViewState.make(from: coordinator).canUndo)
+
+        var state = CleanUpReviewState(watchedName: "Desktop", organizedName: "Screenshots")
+        state.startCheck()
+        state.finishCheck(CleanUpPlan(watched: .listed, organized: .listed, knownScreenshots: 1, checkedAt: Date()))
+        state.startMoving(total: 12)
+        state.report(TrashProgress(total: 12, done: 4))
+        coordinator.fileActions.cleanUp.state = state
+
+        let menu = MenuViewState.make(from: coordinator)
+        XCTAssertFalse(menu.canUndo)
+        XCTAssertEqual(menu.trashingLeft, 8)
+        XCTAssertTrue(menu.rows.contains(.stopMovingToTrash))
+        XCTAssertEqual(menu.status.detail, "Moving to the Trash: 8 left")
+        coordinator.fileActions.undoLast()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: renamed.finalURL.path), "nothing was undone")
+        coordinator.fileActions.cleanUp.undoLast()  // ⌘Z in the window
+        XCTAssertTrue(FileManager.default.fileExists(atPath: renamed.finalURL.path))
+    }
 }

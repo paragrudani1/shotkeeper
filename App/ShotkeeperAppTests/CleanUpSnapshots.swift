@@ -210,8 +210,16 @@ extension Fixtures {
 
     /// The confirmation for the window's ticked copies (design §7), as the dry run would give it.
     static func cleanUpConfirmation(surprises: Bool) -> TrashConfirmation {
-        var moved = (0..<9).map { cleanUpMoved(cleanUpOrganized + "/Copies/Copy \($0).png", dry: true) }
-            + (0..<3).map { n in TrashReport.Moved(from: cleanUpDesktop + "/Old \(n).png", size: 1_100_000, inICloud: surprises) }
+        // Typed steps: one long expression in this file timed out the type checker before (PR 54).
+        var moved: [TrashReport.Moved] = []
+        for n in 0..<9 {
+            let path: String = cleanUpOrganized + "/Copies/Copy \(n).png"
+            moved.append(cleanUpMoved(path, dry: true))
+        }
+        for n in 0..<3 {
+            let path: String = cleanUpDesktop + "/Old \(n).png"
+            moved.append(TrashReport.Moved(from: path, size: 1_100_000, inICloud: surprises))
+        }
         moved[0].from = cleanUpInvoiceDesktop
         moved[1].from = cleanUpInvoice2
         moved[2].from = cleanUpConflict
