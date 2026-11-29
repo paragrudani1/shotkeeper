@@ -113,6 +113,33 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   headers; scrolling 1,000 rows; both Keyboard navigation settings; VoiceOver. **Listing time on a few thousand
   files is not measured yet** (spec "Exact duplicates", "Further Notes"): add the numbers here when measured.
 
+## Ticket 04: record opens
+- 2026-11-29: **the rule is core's `ScreenshotAction.countsAsOpen`**, and the one entry point is
+  `ScreenshotProcessor.recordOpened(rowID:after:)`. It writes nothing for an action that doesn't count, so an extra
+  app call can't add an open. `recordOpened(at:after:)` (by file) only finds the row, for the toast's Edit name, which
+  holds a URL. `SearchKey.action` maps keys to actions. Space maps to nil (Quick Look or a typed space).
+- 2026-11-29: **where each open is recorded, always after the action succeeded:**
+  - `SearchResultActions`: Open, Reveal, Copy Image, Copy Text (only `.copy`; no text, failed or a dropped late copy
+    record nothing), Quick Look (when `openQuickLook` shows it), and drag out (`draggingSession(_:endedAt:operation:)`
+    with a non-empty operation; a refused or cancelled drop records nothing).
+  - The menu's Recent rows: Open, and ⌥ for Reveal.
+  - `FileActions`: Edit name (toast and search) and Use This Name, counted as renaming.
+  - The coordinator: Analyze Again on `.updated` only. `.notSaved`, refused and skipped are not successes.
+  - Clean Up (05–09) never calls it.
+- 2026-11-29: **a decision for review:** moving the selection while Quick Look shows is `select`, not an open. Only
+  opening Quick Look counts, for the row selected then. The spec counts "Quick Look (Space/⌘Y)", and arrowing through
+  previews is closer to browsing results.
+- 2026-11-29: **`opensRecordedSince`** is set in `AppCoordinator.openStorage()` once the index opens, through
+  `AppSettings.startCountingOpens(at:)` (only when nil). It is saved and also put in `settings` in memory, so a later
+  Settings change can't write it back as nil. If the index never opens, nothing can be recorded, and it stays unset.
+- 2026-11-29: **`process` and opens:** `process` can only meet an open of a `done` row when the file's content changed.
+  The same content is skipped as `.alreadyIndexed` before any save. 01's rule then drops the open, because it was of
+  the old image. An open after the new save survives stale saves (`RecordOpenedTests`). Analyze Again racing an open
+  keeps it.
+- 2026-11-29: **not done yet:** real-Mac check 8, for Shotkeeper rows only (`last_opened_at` and
+  `kMDItemLastUsedDate` after Shotkeeper's Open and Quick Look), and whether search results flicker on Quick Look's
+  `.updated`. No coalescing was added, because no flicker has been seen.
+
 ## Ticket 03: undo batches and trash records (lines from PR 53's body, added by ticket 07)
 - 2026-11-28 (ticket 03): **Undo record kinds.** `UndoRecord.kind` is `.move` or `.trash`; a line with no kind reads as a move, and 0.3.0's lines read unchanged (tested with the exact lines). `appendTrash` writes `{"kind":"trash",…,"batch"}`, undone by the same no-replace revert as a move. 0.3.0 reading a newer log skips `trash` and `gone` lines.
   *Superseded 2026-11-29 (ticket 07):* a trash record is undone by `FileOrganizer.putBackFromTrash`, not the move's revert.
@@ -187,5 +214,17 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
 - 2026-11-29 (ticket 05 review fixes, merged with ticket 01): `SCRATCH=.build/linux-cu-05-fix scripts/test-linux.sh`
   green, 904 tests (1 skipped: the unreadable-folder test can't run as root in Docker); `scripts/lint.sh` ok.
   `macos-app` CI: see PR 54.
+- 2026-11-29 (main merged into `t3/cleanup`, merge commit, no rebase): main's wave 3 (PR 52), docs PR 51, the midnight
+  test fix (PR 56), the CI artifact fix (PR 57, `ci.yml` taken from main) and the 0.3.0 CHANGELOG. Conflicts: both
+  sides' dated lines kept in `index.md` and `workflow.md`; `scripts/lint.sh` keeps main's AppIntents/CoreSpotlight
+  core-imports rule and clean-up's `trash` rule (self-test 51: main's 2 new imports on clean-up's 49);
+  `WindowPresenter` keeps clean-up's `window(id:)` and main's `bringToFront(id:)`. Migrations 1–5 and
+  `shippedColumns` merged without conflict; `docs/core-api.md` auto-merged with both. Wave 3 story 19 closed with
+  `FindScreenshotsRequestTests.testATrashedRowIsNeverReturnedThoughItsFileExistsInTheTrash`
+  ([shortcuts-spotlight](shortcuts-spotlight.md)). `SCRATCH=.build/linux-cu-merge scripts/test-linux.sh` green, 946
+  tests (1 skipped); `scripts/lint.sh` ok, no bare test `for await`. **`macos-app` CI did not run** for the push
+  (`8e7ef1d`): `ci.yml`'s push trigger lists `'t3/clean-up'`, but the branch is `t3/cleanup`, and no PR is open from
+  it. Not worked around; to fix in `ci.yml` or by opening the integration PR.
+- 2026-11-29 (ticket 04): `SCRATCH=.build/linux-cu-04 scripts/test-linux.sh` green, 875 tests; `scripts/lint.sh` ok.
 - 2026-11-29 (ticket 07): `SCRATCH=.build/linux-cu-07 scripts/test-linux.sh` green, 947 tests (1 skipped, as
   before); `scripts/lint.sh` ok (no new `trashItem` caller). `macos-app` CI: see PR 61.

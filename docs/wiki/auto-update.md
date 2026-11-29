@@ -115,6 +115,8 @@ Recorded in [workflow](workflow.md) ("Auto-update spec", 2026-11-28); copied her
 - **Artifact**: still `Shotkeeper-unsigned`, ad-hoc, build 1 (the zip step now also prints `CFBundleVersion`). After
   the upload, `macos-app` downloads the artifact back, unzips it with `ditto -x -k` and verifies it with
   `codesign --verify --deep --strict --verbose=2`.
+  Superseded 2026-11-29: the job verifies the zip before the upload and no longer downloads it back. GitHub's artifact
+  service can miss a just-uploaded artifact (actions/download-artifact#505). See [macos-ci](macos-ci.md), 2026-11-29.
 - **Not done here**: the Info.plist key check (feed URL, public key, automatic checks off) needs Sparkle's keys, so it
   lands with ticket 07/08, as the spec's seam 3 lists it next to the signing script.
 - **First CI run** (2026-11-28, run 46139669834, head `805c9c7`, both jobs green): Xcode selection logged
@@ -192,6 +194,8 @@ Recorded in [workflow](workflow.md) ("Auto-update spec", 2026-11-28); copied her
   `upload-artifact@v4` logged "successfully finalized. Artifact ID 15262739119" and got "Artifact not found for name:
   Shotkeeper-unsigned". This looks like a timing race in that step, not this change. It was reported, not worked
   around (AGENTS.md); the next run is on the merged head.
+  2026-11-29: not caused by that change. GitHub's artifact service lag (5 of 39 runs on 2026-11-28); fixed by not
+  downloading in the uploading job. See [macos-ci](macos-ci.md), 2026-11-29.
 
 - 2026-11-28 (main merged into `t3/auto-update`, wave 1 PR #40): the menu keeps both feature sets. Order: … Process
   Existing Screenshots…, then "Read Text in Existing Screenshots…" or "Stop Reading Text" (wave 1 design §5), divider,

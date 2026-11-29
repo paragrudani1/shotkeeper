@@ -336,6 +336,27 @@ public final class ScreenshotProcessor: Sendable {
                                logProblem: batch.logError.map { String(describing: $0) }, backInSearch: backInSearch)
     }
 
+    // MARK: Opens (clean-up ticket 04)
+
+    /// The user did `action` with row `rowID` in Shotkeeper, and it succeeded: when the action counts as an open
+    /// (`ScreenshotAction.countsAsOpen`), the row's `last_opened_at` becomes now (the injected clock), or stays when
+    /// it is already later (`ScreenshotIndex.recordOpened(id:at:)`, `done` rows only). The one entry point the app
+    /// calls (search panel, menu Recent rows, `FileActions`); the Clean Up window never calls it.
+    /// Returns whether an open was recorded. An index error is not reported: the action itself worked, and the open
+    /// only keeps the screenshot out of "Never opened".
+    @discardableResult
+    public func recordOpened(rowID: Int64, after action: ScreenshotAction) -> Bool {
+        guard action.countsAsOpen else { return false }
+        return (try? index.recordOpened(id: rowID, at: now())) ?? false
+    }
+
+    /// `recordOpened(rowID:after:)` for the row at `url` (the toast's Edit name, which knows only the file).
+    @discardableResult
+    public func recordOpened(at url: URL, after action: ScreenshotAction) -> Bool {
+        guard action.countsAsOpen, let row = try? index.lookup(byPath: url.standardizedFileURL.path) else { return false }
+        return recordOpened(rowID: row.id, after: action)
+    }
+
     /// The most recent rename/move that can still be undone (for "Undo: <title>" in the menu).
     public func lastUndoable() -> UndoRecord? {
         (try? undoLog.records())?.last

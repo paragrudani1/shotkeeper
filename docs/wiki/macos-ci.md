@@ -22,6 +22,9 @@ Workflow: `.github/workflows/ci.yml` (added on branch `app/phase1`, 2026-11-21).
   signs a throwaway app with a Sparkle-shaped framework built from tiny `cc` binaries with the real `codesign`.
   After the upload, the job downloads `Shotkeeper-unsigned` back, unzips it and runs
   `codesign --verify --deep --strict --verbose=2` on what a user gets. Details: [auto-update](auto-update.md).
+  Superseded 2026-11-29 (branch `t3/ci-artifact-flake`): "Verify the zip that is uploaded" runs the same unzip and
+  verify on `build/artifacts/Shotkeeper-unsigned.zip` before "Upload app" and logs its SHA-256. There is no
+  download back (see the 2026-11-29 lines below).
   2026-11-28 (`t3/ci-lint-on-macos`): first step after checkout "Lint on macOS (bash 3.2, BSD grep/sed)" runs
   `scripts/lint.sh --self-test` and the rules under `/bin/bash`. Before this the step of that name ran in `linux-core`.
 - Caches: SwiftPM `.build` only (keyed by Xcode version and source hashes). DerivedData is not cached.
@@ -106,6 +109,53 @@ No agent has a Mac, so CI renders SwiftUI views to PNGs and uploads them as the 
   for the event itself (a status stream, `CallGate` for handler calls), plus `awaitOrFail`, a 60 s backstop that
   fails a lost wakeup with a message. Rule: use `settle()` only to check that something did *not* happen, and give
   queue tests no wall-clock deadline that decides pass or fail.
+- 2026-11-29 (branch `t3/ci-artifact-flake`): **"Download the app artifact back" failures.** The step ran in 39
+  `macos-app` jobs, from its first run (46139669834, 11:23Z) to 23:19Z on 2026-11-28. 5 failed: 46143619062,
+  46185436563, 46199183050 (attempt 1), 46199821839 and 46199827968 (attempt 1). In each, "Upload app" logged
+  "successfully finalized. Artifact ID …". `download-artifact@v4` started about 0.2 s later and failed 0.2–0.6 s after
+  the finalize. Four failed with "Artifact not found for name: Shotkeeper-unsigned". In 46199183050 the name lookup
+  found ID 15285451393 (its digest matching the upload), then failed with "No artifacts found for ID: 15285451393". The REST API lists
+  all five artifacts, `expired=false`. Passing runs started the download just as soon (46185971303: 0.17 s), so the
+  timing on our side is the same in passes and failures. Read with `gh-shotkeeper run view <id> --attempt <n> --log`
+  and `gh-shotkeeper api repos/paragrudani1/shotkeeper/actions/runs/<id>/artifacts`.
+  - Cause: GitHub's artifact service sometimes doesn't list an artifact yet right after upload-artifact
+    finalizes it. Both errors come from the same internal call. In download-artifact v4.3.0 (`dist/index.js` at
+    `d3f86a1`), `getArtifactInternal` (by name) and `downloadArtifactInternal` (by ID) each call the runner-token
+    Twirp `ListArtifacts`, filtered to this run's backend IDs. They throw these two messages when it returns
+    nothing. Others have reported the same thing upstream since about 2026-11-20:
+    [actions/download-artifact#505](https://github.com/actions/download-artifact/issues/505) (opened 2026-11-24,
+    open, no maintainer reply). It has three confirmations on upload v6/v7 + download v7/v8, by name and by ID, within
+    one job and between jobs, on hosted and self-hosted runners. Also
+    [actions/upload-artifact#830](https://github.com/actions/upload-artifact/issues/830) (the merge action's listing
+    misses artifacts finalized seconds earlier). The fix proposed there,
+    [download-artifact#506](https://github.com/actions/download-artifact/pull/506) (retries after 1, 2, 4 and 8 s),
+    is unmerged.
+  - Not the cause:
+    - Downloading by `artifact-ids` instead of `name`: it goes through the same `ListArtifacts` call, and
+      46199183050 failed on exactly that ID lookup.
+    - Upgrading: none of upload-artifact v5–v7.0.2 or download-artifact v5–v8.0.2 retries a missing artifact; v7.0.2
+      and v8.0.2 retry only HTTP 429 (release notes), and #505 reproduces on v8.0.2 + v7.0.2.
+    - Node 24: GitHub has made Node 24 the default since 2026-06-16
+      ([changelog](https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/)).
+      Run 44904349330 (2026-11-21) already logged the warning, and all 34 passing runs had it too.
+    - The concurrent push and pull_request runs of one commit: the lookup is filtered to the run, and 46143619062
+      and 46185436563 had no twin run.
+    - Out-of-order artifact IDs: passing runs have them too (46185971303: the app 15279762604 after the snapshots
+      15280055907; 46142878793 likewise), so they don't separate failures from passes.
+  - No GitHub doc gives a window to wait for: the artifacts docs, the toolkit FAQ and both actions' READMEs say
+    nothing about it. So a retry or a sleep would be a workaround (AGENTS.md).
+  - Fix: the job no longer reads back what it just uploaded. The ticket 06 check (`ditto -x -k`, then
+    `codesign --verify --deep --strict --verbose=2`) runs on `build/artifacts/Shotkeeper-unsigned.zip`, the exact
+    file "Upload app" uploads, before the upload. It then logs the zip's SHA-256. GitHub's artifact zip holds that file
+    unchanged, and a user unzips the same bytes. The publish job of `release.yml` already checks its release zip this
+    way. Lost: proof that a later download returns those bytes. The service stores the artifact's SHA-256
+    (upload-artifact logs it) and download-artifact compares it (v4 warns on a mismatch, v8 fails). Rule: never download an artifact in the job that
+    uploaded it; verify the file before the upload.
+  - `release.yml`: `publish` downloads `release-build` from `build`, so it is still exposed (#505 reports failures between jobs too).
+    Not changed. A failure there stops before the certificate import and before anything is signed or published.
+    Re-run all jobs then. Its step now carries this note.
+  - How to tell: none of the next 39 `macos-app` runs fails in "Verify the zip that is uploaded" or "Upload app" for
+    this. If the old step's rate (5 in 39) had held, a clean run of 39 would have about a 0.4 % chance.
 
 ## Outages
 - 2026-11-21 ~20:07 UTC: from run 44944596470 on, every job of every run failed in about 2 s with no runner and

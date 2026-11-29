@@ -252,6 +252,14 @@ final class AppCoordinator {
                 index: index, undoLog: undoLog)
             self.processor = processor
             fileActions.processor = processor
+            // The first launch that can record opens says so once (clean-up ticket 04); never moved later.
+            var counting = settings
+            if counting.startCountingOpens(at: Date()) {
+                settings = counting  // also in memory: a later Settings change saves from this value
+                do { try settingsStore.save(counting) } catch {
+                    lastMessage = "Could not save settings: \(StatusText.describe(error))"
+                }
+            }
             textRunner = TextRecognitionRunner(index: index, recognizer: VisionTextRecognizer())
             existingText.attach(index: index, stateFile: AppPaths.readExistingTextFile(in: supportDirectory))
         } catch {
@@ -832,6 +840,7 @@ extension AppCoordinator {
             analyzeAgain.finished(rowID)
             switch report.outcome {
             case .updated:
+                fileActions.recordOpened(rowID: rowID, after: .analyzeAgain)  // counts once its result is saved
                 message.clearAfterSuccess()
                 refreshHistory()  // the menu's "Undo: <new title>"
             case .notSaved(.some, _, _):

@@ -97,7 +97,10 @@ final class SearchDateFilterAppTests: XCTestCase {
     }
 
     /// Spec story 5: with the panel open over midnight, "today" moves to the new day. The model's clock and sleep are
-    /// injected: the first wait ends at once with the clock moved past midnight; the next one waits until hidden.
+    /// injected: the first wait ends, with the clock moved past midnight, once the panel's first search has run (as it
+    /// would 30 s before midnight); the next one waits until hidden. Without that order the opening search and the
+    /// midnight search ran at the same time, and `searchedAt` held them in whichever order they finished
+    /// (CI run 46199183050, 2026-11-28).
     func testAnOpenPanelSearchesAgainAtLocalMidnight() async {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Europe/Berlin")!
@@ -108,11 +111,17 @@ final class SearchDateFilterAppTests: XCTestCase {
         let searchedAt = LockedValue<[Date]>([])
         let (secondWait, secondWaitStarted) = AsyncStream<Void>.makeStream()
         let (cancelled, cancelledContinuation) = AsyncStream<Void>.makeStream()
+        let (firstSearch, firstSearchRan) = AsyncStream<Void>.makeStream()
         let model = SearchViewModel(
             debounce: .zero, now: { clock.value }, time: TimeLabel(calendar: calendar),
             sleep: { duration in
                 let count = waits.withValue { $0.append(duration); return $0.count }
-                if count == 1 { clock.value = afterMidnight; return }
+                if count == 1 {
+                    var ran = firstSearch.makeAsyncIterator()
+                    _ = await ran.next()
+                    clock.value = afterMidnight
+                    return
+                }
                 secondWaitStarted.yield()
                 do { try await Task.sleep(for: .seconds(3600)) } catch {
                     cancelledContinuation.yield()
@@ -121,6 +130,7 @@ final class SearchDateFilterAppTests: XCTestCase {
             },
             search: { _, _, now, _ in
                 searchedAt.withValue { $0.append(now) }
+                firstSearchRan.yield()
                 return ScreenshotSearchResult(rows: [], matchCount: 0, totalCount: 5)
             })
         model.chooseDateForTest(.today)
@@ -130,7 +140,9 @@ final class SearchDateFilterAppTests: XCTestCase {
         await model.waitForPendingSearch()
 
         XCTAssertEqual(waits.value.first, .seconds(30), "until 00:00 in the model's calendar")
-        XCTAssertEqual(searchedAt.value.last, afterMidnight, "the search after midnight resolves the new day")
+        XCTAssertEqual(searchedAt.value, [beforeMidnight, afterMidnight],
+                       "the panel searched when shown, then again after midnight with the new day")
+        XCTAssertEqual(model.state.now, afterMidnight, "the date wording follows the new day too")
         XCTAssertEqual(model.state.date, .today, "the filter is unchanged; only the day it means moved")
         XCTAssertEqual(waits.value.count, 2, "it waits for the next midnight again")
 
@@ -140,6 +152,52 @@ final class SearchDateFilterAppTests: XCTestCase {
         let searches = searchedAt.value.count
         await model.waitForPendingSearch()
         XCTAssertEqual(searchedAt.value.count, searches, "hidden: no more searches at midnight")
+    }
+
+    /// The race behind CI run 46199183050: the opening search is still running when midnight passes. Here it is held
+    /// until the midnight search has answered, so it finishes last. Its answer is stale (yesterday as "today") and is
+    /// never shown: the midnight search replaced it.
+    func testAnOpeningSearchThatFinishesAfterTheMidnightSearchIsNotShown() async {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Berlin")!
+        let beforeMidnight = ISO8601DateFormatter().date(from: "2026-11-28T22:59:30Z")!  // 23:59:30 in Berlin
+        let afterMidnight = beforeMidnight.addingTimeInterval(31)
+        let clock = LockedValue(beforeMidnight)
+        let finished = LockedValue<[Date]>([])
+        let midnightSearchAnswered = DispatchSemaphore(value: 0)
+        let (secondWait, secondWaitStarted) = AsyncStream<Void>.makeStream()
+        let model = SearchViewModel(
+            debounce: .zero, now: { clock.value }, time: TimeLabel(calendar: calendar),
+            sleep: { _ in
+                if clock.value == beforeMidnight { clock.value = afterMidnight; return }
+                secondWaitStarted.yield()
+                try await Task.sleep(for: .seconds(3600))
+            },
+            search: { _, _, now, _ in
+                if now == beforeMidnight {
+                    // A backstop only: the midnight search runs on another thread and signals at once.
+                    _ = midnightSearchAnswered.wait(timeout: .now() + 10)
+                    finished.withValue { $0.append(now) }
+                    return ScreenshotSearchResult(rows: [], matchCount: 0, totalCount: 1)
+                }
+                finished.withValue { $0.append(now) }
+                midnightSearchAnswered.signal()
+                return ScreenshotSearchResult(rows: [], matchCount: 0, totalCount: 2)
+            })
+        model.chooseDateForTest(.today)
+        model.refresh()
+        var started = secondWait.makeAsyncIterator()
+        _ = await started.next()
+        await model.waitForPendingSearch()
+        XCTAssertEqual(model.state.totalCount, 2, "the midnight search's answer is shown")
+        // The held search answers right after the signal; the main actor stays free, so a stale answer would land here.
+        let staleShown = await model.waitForSearch(timeout: .milliseconds(500)) { $0.totalCount == 1 }
+
+        XCTAssertFalse(staleShown, "the opening search's answer is never shown")
+        XCTAssertEqual(finished.value, [afterMidnight, beforeMidnight], "the opening search finished last")
+        XCTAssertEqual(model.state.totalCount, 2)
+        XCTAssertEqual(model.state.now, afterMidnight)
+        model.windowHidden()
     }
 }
 

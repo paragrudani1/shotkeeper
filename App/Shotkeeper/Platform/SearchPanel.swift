@@ -230,8 +230,12 @@ final class SearchPanelController {
         if panel.isVisible { hide() } else { show() }
     }
 
-    func show() {
-        rememberFrontApp()
+    /// ⌥⌘S, the menu, and (through `show(typing:returningFocusTo:)`) the "Search in Shotkeeper" action.
+    /// - Parameter fallback: the app to give the keyboard back to on dismiss when Shotkeeper itself is frontmost now.
+    ///   Only the action passes one: the system activated Shotkeeper to run it (`openAppWhenRun`), so the app the user
+    ///   was in is no longer `frontmostApplication` (`docs/wiki/appkit-gotchas.md`, re-activate on dismiss).
+    func show(returningFocusTo fallback: NSRunningApplication? = nil) {
+        rememberFrontApp(fallback: fallback)
         positionOnActiveScreen()
         model.setOrganizedFolder(organizedFolder())
         followAnalyzeAgainAvailability()
@@ -241,6 +245,16 @@ final class SearchPanelController {
         panel.orderFrontRegardless()
         model.requestFocus()
         watchIndexChanges()
+    }
+
+    /// "Search in Shotkeeper" (wave 3 ticket 04): the text, when given, goes into the field through the model's
+    /// `searchFromShortcut`, which first cancels an open consent card (nothing is sent; the query can't change under
+    /// its question, wave 2 design §9) and drops an open name edit; then the panel opens through the same `show()` as
+    /// ⌥⌘S. nil leaves the field, the filters and any card as they are. The caller has already applied
+    /// `ShortcutSearchText.fieldText(from:)`.
+    func show(typing text: String?, returningFocusTo fallback: NSRunningApplication?) {
+        model.searchFromShortcut(text)
+        show(returningFocusTo: fallback)
     }
 
     /// The batch toast's "View in Search": that batch's files, newest first.
@@ -302,9 +316,11 @@ final class SearchPanelController {
         panel.dismiss()
     }
 
-    private func rememberFrontApp() {
+    private func rememberFrontApp(fallback: NSRunningApplication? = nil) {
         if let front = NSWorkspace.shared.frontmostApplication, front != NSRunningApplication.current {
             previousApp = front
+        } else if let fallback, fallback != NSRunningApplication.current {
+            previousApp = fallback
         }
     }
 
@@ -481,6 +497,7 @@ final class SearchPanelController {
                           cancelName: { [weak self] in self?.resultActions.cancelName() },
                           reveal: { [weak self] in self?.resultActions.reveal($0) },
                           quickLook: { [weak self] in self?.toggleQuickLook() },
+                          dragOut: { [weak self] in self?.resultActions.draggedOut($0) },
                           processExisting: { [weak self] in
                               self?.hide()
                               self?.onProcessExisting()
@@ -509,6 +526,7 @@ final class SearchPanelController {
         preview.updateController()
         preview.reloadData()
         preview.orderFrontRegardless()  // Shotkeeper is not the active app
+        resultActions.quickLookOpened()
     }
 
     /// Quick Look asks the responder chain for a controller. While its own panel is key (the user clicked into it),

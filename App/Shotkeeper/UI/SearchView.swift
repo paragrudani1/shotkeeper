@@ -21,6 +21,8 @@ struct SearchViewActions {
     var cancelName: () -> Void
     var reveal: (URL) -> Void
     var quickLook: () -> Void
+    /// A result was dragged out and the drop was accepted (counts as an open, clean-up ticket 04).
+    var dragOut: (URL) -> Void = { _ in }
     var processExisting: () -> Void
 
     @MainActor static let none = SearchViewActions(open: { _ in }, copy: { _ in }, clickCopyTextBadge: {}, editName: {},
@@ -341,7 +343,8 @@ struct SearchResultList: View {
                         SearchResultRow(item: item, isSelected: offset == model.state.selectedIndex,
                                         now: model.now(), time: model.time,
                                         indicator: indicator(for: item.id),
-                                        accessibilityText: model.state.rowAccessibilityLabel(item, now: model.now())) { clickCount in
+                                        accessibilityText: model.state.rowAccessibilityLabel(item, now: model.now()),
+                                        onDragOut: { actions.dragOut(URL(fileURLWithPath: item.path)) }) { clickCount in
                             // AppKit clicks: select on the first mouse-down (no double-click delay), open on the second.
                             if clickCount >= 2 { actions.open(URL(fileURLWithPath: item.path)) } else { model.select(offset) }
                         }
@@ -397,6 +400,9 @@ struct SearchResultRow: View {
     var indicator: SearchRowIndicator?
     /// The VoiceOver label with the row's activity ("…, renaming"); nil reads the item's own label.
     var accessibilityText: String?
+    /// The row was dragged out and the drop was accepted. Declared before `onMouseDown`, which callers pass as the
+    /// trailing closure.
+    var onDragOut: () -> Void = {}
     /// Mouse-down on the row with its click count (1 = select, 2 = open).
     var onMouseDown: (Int) -> Void = { _ in }
     @Environment(\.colorScheme) private var colorScheme
@@ -438,7 +444,8 @@ struct SearchResultRow: View {
             }
         }
         .overlay {
-            FileDragArea(path: item.path, dragImage: { thumbnails.cached(item.path, 44) }, onMouseDown: onMouseDown)
+            FileDragArea(path: item.path, dragImage: { thumbnails.cached(item.path, 44) }, onMouseDown: onMouseDown,
+                         onDragOut: onDragOut)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText ?? item.accessibilityLabel(now: now, time: time))
@@ -463,7 +470,7 @@ struct SearchPreview: View {
                 VStack(alignment: .leading, spacing: 8) {
                     PreviewImageView(path: item.path, title: item.title, pill: model.pill,
                                      badge: model.state.copyTextBadge, onCopyText: actions.clickCopyTextBadge,
-                                     onDoubleClick: { actions.open(url) })
+                                     onDoubleClick: { actions.open(url) }, onDragOut: { actions.dragOut(url) })
                     VStack(alignment: .leading, spacing: 3) {
                         // The title with ✎ and ✦, or the name editor; then the status line (SearchTitleViews.swift).
                         SearchPreviewTitle(item: item, model: model, actions: actions)
@@ -559,6 +566,7 @@ struct PreviewImageView: View {
     var badge: CopyTextBadge?
     var onCopyText: () -> Void = {}
     var onDoubleClick: () -> Void = {}
+    var onDragOut: () -> Void = {}
     @Environment(\.thumbnailSource) private var source
     @Environment(\.displayScale) private var displayScale
     @State private var loaded: (path: String, image: NSImage)?
@@ -606,7 +614,8 @@ struct PreviewImageView: View {
             // Topmost, so every click on the image reaches the drag view; it hands a press on the badge to the badge.
             GeometryReader { proxy in
                 FileDragArea(path: path, dragImage: { loadedImage }, onMouseDown: { if $0 >= 2 { onDoubleClick() } },
-                             badgeFrame: badgeAnchor.map { proxy[$0] }, badgeHelp: badge?.help, onBadgeClick: onCopyText)
+                             badgeFrame: badgeAnchor.map { proxy[$0] }, badgeHelp: badge?.help, onBadgeClick: onCopyText,
+                             onDragOut: onDragOut)
             }
         }
         .task(id: path) {
@@ -648,6 +657,8 @@ struct FileDragArea: NSViewRepresentable {
     /// The badge's tooltip. The drag view lies over the badge, so the badge's own `.help` never gets the hover.
     var badgeHelp: String?
     var onBadgeClick: () -> Void = {}
+    /// A drag from this view ended with the drop accepted (any operation but none).
+    var onDragOut: () -> Void = {}
 
     func makeNSView(context: Context) -> FileDragView {
         let view = FileDragView()
@@ -662,6 +673,7 @@ struct FileDragArea: NSViewRepresentable {
         view.badgeFrame = badgeFrame
         view.badgeHelp = badgeHelp
         view.onBadgeClick = onBadgeClick
+        view.onDragOut = onDragOut
     }
 }
 
@@ -679,6 +691,7 @@ final class FileDragView: NSView, NSDraggingSource, NSViewToolTipOwner {
         didSet { if badgeHelp != oldValue { updateBadgeToolTip() } }
     }
     var onBadgeClick: () -> Void = {}
+    var onDragOut: () -> Void = {}
     /// The tooltip rectangle now registered (view coordinates); nil when there is none.
     private(set) var badgeToolTipRect: NSRect?
     private var mouseDownLocation: NSPoint?
@@ -763,6 +776,13 @@ final class FileDragView: NSView, NSDraggingSource, NSViewToolTipOwner {
     }
 
     nonisolated func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
+
+    /// AppKit ends the session on the main thread. A drop that was refused, or cancelled, has the operation `[]`.
+    nonisolated func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint,
+                                     operation: NSDragOperation) {
+        guard !operation.isEmpty else { return }
+        MainActor.assumeIsolated { onDragOut() }
+    }
 }
 
 /// Wraps children onto new lines (tag chips).

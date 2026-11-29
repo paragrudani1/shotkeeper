@@ -315,6 +315,35 @@ final class SearchConsentCardTests: XCTestCase {
         XCTAssertEqual(state.allowConsent(current: .asksFirst(consent)), .none, "Allow after Cancel does nothing")
     }
 
+    /// "Search in Shotkeeper" with text while the card is open (wave 3 final review): the user asked for a new search,
+    /// so the card is cancelled first (nothing sent, no line) and then the text is searched; the query never changes
+    /// under the question (design §9). The same text cancels too. With no text the card and the query stay.
+    func testASearchFromAShortcutCancelsTheCardThenSearches() throws {
+        let consent = AnalyzeAgainConsent(request: try XCTUnwrap(BackendGate.consentRequest(for: clairicNotAllowed)),
+                                          generation: 0)
+        var state = loaded(.asksFirst(consent))
+        state.setText("settings")
+        state.apply(ScreenshotSearchResult(rows: rows, matchCount: 3, totalCount: 214), for: state.query)
+        state.select(1)
+
+        let card = try openCard(&state)
+        XCTAssertFalse(state.searchFromShortcut(nil), "no text: the panel opens as it was left")
+        XCTAssertEqual(state.consentCard, card, "and keeps asking")
+
+        XCTAssertTrue(state.searchFromShortcut("invoice"))
+        XCTAssertNil(state.consentCard, "cancelled before the text went in")
+        XCTAssertEqual(state.text, "invoice")
+        XCTAssertNil(state.statusLines[2], "Cancel leaves no line")
+        XCTAssertNil(state.analyzeAgainJobs[2], "nothing queued")
+        XCTAssertEqual(state.allowConsent(current: .asksFirst(consent)), .none, "a late Allow does nothing")
+
+        state.apply(ScreenshotSearchResult(rows: rows, matchCount: 3, totalCount: 214), for: state.query)
+        state.select(1)
+        _ = try openCard(&state)
+        XCTAssertFalse(state.searchFromShortcut("invoice"), "the same text runs no new search")
+        XCTAssertNil(state.consentCard, "but still cancels the card")
+    }
+
     /// A refresh that keeps the row selected keeps the card; one that drops the row closes it.
     func testARefreshClosesTheCardOnlyWhenTheRowGoes() throws {
         var state = loaded(.asksFirst(AnalyzeAgainConsent(request: try XCTUnwrap(BackendGate.consentRequest(for: clairicNotAllowed)),
