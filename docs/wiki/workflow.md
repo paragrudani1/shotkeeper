@@ -1033,3 +1033,7 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
 - 2026-11-29: PR 61 macos-app at `76387dc` failed one new assertion in the extended 8-window test: the confirmation
   sheet's Cancel button had `keyEquivalent` "" instead of "\r". That's either a real "Cancel isn't the default" bug or
   the test reading before AppKit assigns it. A fix agent is checking which.
+- 2026-11-29: The PR 61 sheet test was a test bug (`4bd8cdc`). `beginSheetModal` clears the default button's "\r"
+  but keeps it as `defaultButtonCell`, which is what ↩ clicks. The test now asserts `defaultButtonCell === cancel.cell`.
+  The ⌘⌫ guard rules moved into a testable `CleanUpTrashAlert.keyAnswer` with new tests. Found along the way: the two
+  alert snapshots are 112×112 px, so they likely show nothing. That goes to ticket 10 (or a follow-up) to fix.
