@@ -1067,3 +1067,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   trashed. The run doesn't re-check opens or titles. Should-fixes: events during a run are dropped rather than held,
   and a third known gap (a watcher rename of a rowless copy). The departure (lock only on a real difference) is
   confirmed right. A fix agent started.
+- 2026-11-29: The PR 64 fix agent pushed `7c27c51` (1059 Linux tests); its first push failed on a test compile error.
+  The blocker fix lives in core: `CleanUpReviewState.startMoving(_:confirmed:)` returns a `ConfirmedTrashRun`, which
+  only core can create, and the processor's only public run takes it, so the app can't skip the lock filter. Events
+  during a run are held and judged by `finishMoving`. Accepted gap: a lock that arrives during a run waits until it
+  ends, so the run's file checks are the only guard while it moves (the user confirmed the run).
