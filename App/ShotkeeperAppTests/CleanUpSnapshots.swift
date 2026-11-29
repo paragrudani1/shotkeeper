@@ -5,14 +5,17 @@ import XCTest
 @testable import Shotkeeper
 
 /// The Clean Up window (wave 4 ticket 05, design §5–§6). Each entry is rendered light and dark by
-/// `CleanUpSnapshotsTests`. Add a state with ONE line here (see `UISnapshotCatalog`). Ticket 06 adds the Never opened
-/// section and updates `cleanup-list`.
+/// `CleanUpSnapshotsTests`. Add a state with ONE line here (see `UISnapshotCatalog`). Ticket 06 added the Never opened
+/// section: `cleanup-list` shows both sections (design §13), with two duplicate groups so both fit.
 @MainActor
 enum CleanUpSnapshots {
     static var all: [UISnapshot] {
         [
-            // Duplicates only, one group with a rowless copy, a selected row.
-            UISnapshot("cleanup-list") { Fixtures.cleanUp(selected: Fixtures.cleanUpInvoiceDesktop) },
+            // Both sections, one group with a rowless copy, a selected row, one never-opened screenshot ticked.
+            UISnapshot("cleanup-list") {
+                Fixtures.cleanUp(Fixtures.cleanUpPlan(groups: Fixtures.cleanUpTwoGroups),
+                                 selected: Fixtures.cleanUpInvoiceDesktop, tick: [Fixtures.cleanUpBoardingPass])
+            },
             // Keeping the rowless Desktop copy: the indexed copy is ticked, "Search will show this copy".
             UISnapshot("cleanup-list-keep-rowless") { Fixtures.cleanUp(keep: Fixtures.cleanUpInvoiceDesktop) },
             UISnapshot("cleanup-list-only-ticked") { Fixtures.cleanUp(onlyTicked: true) },
@@ -28,6 +31,10 @@ enum CleanUpSnapshots {
             UISnapshot("cleanup-index-empty") { Fixtures.cleanUp(Fixtures.cleanUpPlan(groups: [], known: 0)) },
             UISnapshot("cleanup-index-error") { Fixtures.cleanUp(indexError: true) },
             UISnapshot("cleanup-empty-duplicates") { Fixtures.cleanUp(Fixtures.cleanUpPlan(groups: [])) },
+            UISnapshot("cleanup-empty-never-opened") {
+                Fixtures.cleanUp(Fixtures.cleanUpPlan(groups: Fixtures.cleanUpTwoGroups, neverOpened: []))
+            },
+            UISnapshot("cleanup-empty-both") { Fixtures.cleanUp(Fixtures.cleanUpPlan(groups: [], neverOpened: [])) },
         ]
     }
 }
@@ -95,11 +102,33 @@ extension Fixtures {
         ]
     }
 
+    /// The first two groups: with Never opened below, both sections fit in the window.
+    static var cleanUpTwoGroups: [CleanUpGroup] { Array(cleanUpGroups.prefix(2)) }
+
+    static let cleanUpBoardingPass = cleanUpOrganized + "/Travel/Boarding pass for flight to Lisbon.png"
+
+    /// Never opened, oldest first (design §5.3's rows): all older than the default 3 months.
+    static var cleanUpNeverOpened: [CleanUpCandidate] {
+        [
+            cleanUpCopy(cleanUpBoardingPass, .indexed, size: 1_100_000, daysAgo: 150,
+                        title: "Boarding pass for flight to Lisbon"),
+            cleanUpCopy(cleanUpOrganized + "/Receipts/Hotel booking confirmation.png", .indexed, size: 860_000,
+                        daysAgo: 132, title: "Hotel booking confirmation"),
+            cleanUpCopy(cleanUpDesktop + "/Screenshot 2026-07-21 at 18.02.11.png", .indexed, size: 2_300_000,
+                        daysAgo: 131, title: "Conference schedule for day two"),
+            cleanUpCopy(cleanUpOrganized + "/Code/Terminal build log.png", .indexed, size: 640_000, daysAgo: 104,
+                        title: "Terminal build log with a linker error"),
+        ]
+    }
+
     static func cleanUpPlan(groups: [CleanUpGroup]? = nil, watched: CleanUpPlan.FolderState = .listed,
                             organized: CleanUpPlan.FolderState = .listed, files: Int = 412, known: Int = 214,
-                            skipped: CleanUpPlan.Skipped = .init()) -> CleanUpPlan {
+                            skipped: CleanUpPlan.Skipped = .init(),
+                            neverOpened: [CleanUpCandidate]? = nil) -> CleanUpPlan {
         CleanUpPlan(watched: watched, organized: organized, duplicateGroups: groups ?? cleanUpGroups, skipped: skipped,
-                    filesChecked: files, knownScreenshots: known, checkedAt: now)
+                    filesChecked: files, knownScreenshots: known, checkedAt: now,
+                    neverOpenedPool: neverOpened ?? cleanUpNeverOpened,
+                    opensRecordedSince: now.addingTimeInterval(-86_400), calendar: cleanUpFormat.calendar)
     }
 
     /// Hundreds of rows, thousands of files checked, and files skipped while listing (design §6).
@@ -122,7 +151,8 @@ extension Fixtures {
 
     static func cleanUp(_ plan: CleanUpPlan = cleanUpPlan(), names: (String?, String?) = ("Desktop", "Screenshots"),
                         checking: CleanUpProgress? = nil, stopped: Bool = false, indexError: Bool = false,
-                        selected: String? = nil, keep: String? = nil, onlyTicked: Bool = false) -> some View {
+                        selected: String? = nil, keep: String? = nil, onlyTicked: Bool = false,
+                        tick: [String] = []) -> some View {
         var state = CleanUpReviewState(watchedName: names.0, organizedName: names.1, format: cleanUpFormat)
         state.startCheck()
         if let checking {
@@ -134,6 +164,7 @@ extension Fixtures {
         } else {
             state.finishCheck(plan)
             if let keep { state.keep(keep) }
+            for path in tick { state.toggleTick(path) }
             if onlyTicked {
                 state.toggleTick(cleanUpInvoiceDesktop)  // unticked: the invoice group shows one ticked copy
                 state.toggleShowOnlyTicked()

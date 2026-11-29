@@ -81,7 +81,8 @@ public struct CleanUpGroup: Hashable, Sendable, Identifiable {
     public var size: Int64 { copies.first?.size ?? 0 }
 }
 
-/// What Clean Up found (clean-up spec "The plan (core, read-only)"). Ticket 06 adds the Never opened half.
+/// What Clean Up found (clean-up spec "The plan (core, read-only)"): duplicate groups (ticket 05) and screenshots
+/// never opened (ticket 06).
 public struct CleanUpPlan: Hashable, Sendable {
     public enum FolderState: Hashable, Sendable {
         case notSet
@@ -118,9 +119,22 @@ public struct CleanUpPlan: Hashable, Sendable {
     /// `done` rows in the index: zero means "Nothing to clean up yet" (design §6, index empty).
     public var knownScreenshots: Int
     public var checkedAt: Date
+    /// The age `neverOpened` was cut at.
+    public private(set) var age: CleanUpAge
+    /// Screenshots taken more than `age` before `checkedAt` and never opened, oldest first (spec "Never opened").
+    public private(set) var neverOpened: [CleanUpCandidate]
+    /// Every never-opened screenshot older than the shortest age (`CleanUpAge.shortest`), oldest first: what
+    /// `neverOpened` is cut from, so another age needs no new listing (design §5.3: changing the age re-lists this
+    /// section only).
+    public private(set) var neverOpenedPool: [CleanUpCandidate]
+    /// When Shotkeeper started counting opens (`AppSettings.opensRecordedSince`), for the section's note.
+    public var opensRecordedSince: Date?
 
+    /// - Parameter neverOpenedPool: as the plan lists it, oldest first; `neverOpened` is cut from it at `age`.
     public init(watched: FolderState, organized: FolderState, duplicateGroups: [CleanUpGroup] = [],
-                skipped: Skipped = Skipped(), filesChecked: Int = 0, knownScreenshots: Int = 0, checkedAt: Date) {
+                skipped: Skipped = Skipped(), filesChecked: Int = 0, knownScreenshots: Int = 0, checkedAt: Date,
+                neverOpenedPool: [CleanUpCandidate] = [], age: CleanUpAge = .default,
+                opensRecordedSince: Date? = nil, calendar: Calendar = .current) {
         self.watched = watched
         self.organized = organized
         self.duplicateGroups = duplicateGroups
@@ -128,6 +142,23 @@ public struct CleanUpPlan: Hashable, Sendable {
         self.filesChecked = filesChecked
         self.knownScreenshots = knownScreenshots
         self.checkedAt = checkedAt
+        self.neverOpenedPool = neverOpenedPool
+        self.opensRecordedSince = opensRecordedSince
+        self.age = age
+        self.neverOpened = []
+        self.neverOpened = neverOpened(olderThan: age, calendar: calendar)
+    }
+
+    /// The never-opened screenshots taken more than `age` before `checkedAt`, oldest first.
+    public func neverOpened(olderThan age: CleanUpAge, calendar: Calendar) -> [CleanUpCandidate] {
+        let cutoff = age.cutoff(before: checkedAt, calendar: calendar)
+        return neverOpenedPool.filter { $0.capturedAt < cutoff }
+    }
+
+    /// Cuts `neverOpened` at another age. Reads nothing: the pool was listed with the plan.
+    public mutating func setAge(_ age: CleanUpAge, calendar: Calendar) {
+        self.age = age
+        neverOpened = neverOpened(olderThan: age, calendar: calendar)
     }
 }
 
@@ -140,8 +171,9 @@ public enum CleanUpProgress: Hashable, Sendable {
 }
 
 extension ScreenshotProcessor {
-    /// Lists exact copies in the scope (clean-up spec "Exact duplicates", ticket 05). Read-only: it writes no file,
-    /// no index row, no undo line and no setting, and calls no analyzer.
+    /// Lists exact copies in the scope (clean-up spec "Exact duplicates", ticket 05) and screenshots never opened
+    /// (spec "Never opened" and "Old", ticket 06). Read-only: it writes no file, no index row, no undo line and no
+    /// setting, and calls no analyzer.
     ///
     /// 1. Walk the watched folder (direct children) and the organized folder (any depth), never following symbolic
     ///    links or entering hidden folders (a "." name, or Finder's hidden flag on macOS, so `~/Library` is never
@@ -154,22 +186,33 @@ extension ScreenshotProcessor {
     /// 4. List a group only when one of its copies has a `done` row; order its copies by the default Keep rule:
     ///    restored by Undo, `done` row, inside the organized folder, oldest capture date, shortest path then
     ///    alphabetical.
+    /// 5. Never opened: every walked file with a `done` row, not restored by Undo, with no `last_opened_at`, taken
+    ///    (`captured_at`, else the file's creation date, then its modification date) before the shortest age's
+    ///    cutoff, not in a listed group, and for which `lastUsed` has no macOS record. Each is fingerprinted. That
+    ///    pool, oldest first, is `neverOpenedPool`; `neverOpened` is the part older than `age`. Files without a row
+    ///    are never in it.
     ///
     /// Runs on the caller's task (the app calls it off the main actor) and checks for cancellation between files:
     /// a cancelled check throws `CancellationError`. Index read errors are thrown as they are.
     /// - Parameters:
+    ///   - age: where `neverOpened` is cut (`AppSettings.cleanUpAge`); the age counts from `now()`.
+    ///   - lastUsed: macOS's last-used dates (`MetadataLastUsedDates` in the app), asked only for pool candidates.
+    ///   - calendar: for the age's calendar months.
     ///   - digest: the whole-content digest (`ContentDigest.compute`); tests inject one to force a collision.
     ///   - progress: called on the caller's task while walking (every 100 files) and after each digest.
-    public func cleanUpPlan(scope: CleanUpScope,
+    public func cleanUpPlan(scope: CleanUpScope, age: CleanUpAge = .default,
+                            lastUsed: any LastUsedDates = NoLastUsedDates(), calendar: Calendar = .current,
                             digest: (URL) throws -> UInt64 = ContentDigest.compute(for:),
                             progress: (CleanUpProgress) -> Void = { _ in }) throws -> CleanUpPlan {
-        try cleanUpPlan(scope: scope, digest: digest, progress: progress, isHiddenFolder: CleanUpWalk.isHiddenFolder)
+        try cleanUpPlan(scope: scope, age: age, lastUsed: lastUsed, calendar: calendar, digest: digest,
+                        progress: progress, isHiddenFolder: CleanUpWalk.isHiddenFolder)
     }
 
     /// - Parameter isHiddenFolder: Finder's hidden flag (`CleanUpWalk.isHiddenFolder`, Darwin only); tests inject one
     ///   so the rule runs on Linux.
-    func cleanUpPlan(scope: CleanUpScope, digest: (URL) throws -> UInt64, progress: (CleanUpProgress) -> Void,
-                     isHiddenFolder: (URL) -> Bool) throws -> CleanUpPlan {
+    func cleanUpPlan(scope: CleanUpScope, age: CleanUpAge = .default, lastUsed: any LastUsedDates = NoLastUsedDates(),
+                     calendar: Calendar = .current, digest: (URL) throws -> UInt64,
+                     progress: (CleanUpProgress) -> Void, isHiddenFolder: (URL) -> Bool) throws -> CleanUpPlan {
         let checkedAt = now()
         let rows = try CleanUpRows(index: index)
         var plan = CleanUpPlan(watched: .notSet, organized: .notSet, knownScreenshots: rows.doneCount,
@@ -223,7 +266,39 @@ extension ScreenshotProcessor {
         plan.skipped.stillProcessing = walk.files.filter {
             rows.isStillBeingNamed($0.rowPath) && !listedPaths.contains($0.path)
         }.count
-        return plan
+
+        let (pool, unreadable) = try Self.neverOpenedPool(walk.files, rows: rows, excluding: listedPaths,
+                                                          cutoff: CleanUpAge.shortest.cutoff(before: checkedAt,
+                                                                                             calendar: calendar),
+                                                          lastUsed: lastUsed)
+        plan.skipped.unreadable += unreadable
+        return CleanUpPlan(watched: plan.watched, organized: plan.organized, duplicateGroups: plan.duplicateGroups,
+                           skipped: plan.skipped, filesChecked: plan.filesChecked,
+                           knownScreenshots: plan.knownScreenshots, checkedAt: checkedAt, neverOpenedPool: pool,
+                           age: age, opensRecordedSince: snapshot().settings.opensRecordedSince,
+                           calendar: calendar)
+    }
+
+    /// Step 5 of `cleanUpPlan`: the never-opened screenshots taken before `cutoff`, oldest first, and how many could
+    /// not be fingerprinted. The cheap checks (row, open, age) come before macOS's date and the fingerprint.
+    private static func neverOpenedPool(_ files: [CleanUpWalk.File], rows: CleanUpRows, excluding listed: Set<String>,
+                                        cutoff: Date, lastUsed: any LastUsedDates) throws
+        -> (pool: [CleanUpCandidate], unreadable: Int) {
+        var pool: [CleanUpCandidate] = []
+        var unreadable = 0
+        for file in files where !listed.contains(file.path) {
+            guard let row = rows.row(file.rowPath), row.status == .done, !row.restoredByUndo, row.lastOpenedAt == nil,
+                  (row.capturedAt ?? file.created) < cutoff else { continue }
+            try Task.checkCancellation()
+            guard lastUsed.lastUsed(file.url) == .noRecord else { continue }
+            do {
+                pool.append(rows.candidate(for: file, fingerprint: try ContentFingerprint.compute(for: file.url)))
+            } catch {
+                unreadable += 1
+            }
+        }
+        pool.sort { ($0.capturedAt, $0.path) < ($1.capturedAt, $1.path) }
+        return (pool, unreadable)
     }
 
     /// The default Keep order (spec "Which copy is kept by default").

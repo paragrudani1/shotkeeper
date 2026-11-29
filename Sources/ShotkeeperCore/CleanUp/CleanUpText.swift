@@ -89,6 +89,13 @@ public enum CleanUpText {
     public static let noDuplicates = "No duplicates. Every screenshot is the only copy of itself."
     /// Show Only Ticked with nothing ticked (ticket 05 departure 6).
     public static let noTickedCopies = "No ticked copies."
+    public static let neverOpenedTitle = "Never opened"
+    /// Never opened header line 2 starts with this, then the age picker, then `neverOpenedTail` (design §5.3).
+    public static let neverOpenedLead = "Taken more than"
+    /// The age picker's VoiceOver label.
+    public static let agePickerLabel = "Age"
+    /// Show Only Ticked with nothing ticked in Never opened (the same rule as `noTickedCopies`).
+    public static let noTickedScreenshots = "No ticked screenshots."
     public static let openSettings = "Open Settings…"
 
     // Notes on a copy row (design §5.2).
@@ -188,6 +195,31 @@ public enum CleanUpText {
             + "One copy in each group is kept."
     }
 
+    /// Never opened header line 2 after the picker: "ago and never opened. 38 screenshots, 52.1 MB." Without
+    /// counts when nothing is listed (the empty line says it).
+    public static func neverOpenedTail(count: Int, bytes: Int64) -> String {
+        let lead = "ago and never opened."
+        guard count > 0 else { return lead }
+        return "\(lead) \(CleanUpFormat.plural(count, "screenshot", "screenshots")), \(CleanUpFormat.size(bytes))."
+    }
+
+    /// Never opened with nothing listed (design §6).
+    public static func noNeverOpened(_ age: CleanUpAge) -> String {
+        "Every screenshot taken more than \(age.title) ago has been opened at least once."
+    }
+
+    /// The Never opened note (design §5.3): since when Shotkeeper counts opens, and that macOS's record is partial.
+    /// It is also the one place that says macOS may have no record of a file (design departure 2).
+    /// - Parameters:
+    ///   - since: `opensRecordedSince` as a date ("Nov 28, 2026"), nil when it isn't set.
+    ///   - today: `since` is the day of the check.
+    public static func opensNote(since: String?, today: Bool) -> String {
+        let macOS = "macOS, which records opens from Finder but not from every app."
+        guard let since else { return "Shotkeeper relies on \(macOS)" }
+        let start = today ? "Shotkeeper started counting opens today." : "Shotkeeper has counted opens since \(since)."
+        return "\(start) Before that, it relies on \(macOS)"
+    }
+
     /// The group title row's right side: "3 copies, 2.4 MB each".
     public static func groupCopies(_ count: Int, size: Int64) -> String {
         "\(CleanUpFormat.plural(count, "copy", "copies")), \(CleanUpFormat.size(size)) each"
@@ -220,9 +252,16 @@ public enum CleanUpText {
 
     // MARK: VoiceOver (design §11)
 
-    public static func checkFinished(duplicateCopies: Int) -> String {
-        duplicateCopies == 0 ? "Nothing to clean up."
-            : "Found \(CleanUpFormat.plural(duplicateCopies, "duplicate copy", "duplicate copies"))."
+    /// "Found 9 duplicate copies and 38 screenshots never opened." / "Nothing to clean up."
+    public static func checkFinished(duplicateCopies: Int, neverOpened: Int) -> String {
+        var found: [String] = []
+        if duplicateCopies > 0 {
+            found.append(CleanUpFormat.plural(duplicateCopies, "duplicate copy", "duplicate copies"))
+        }
+        if neverOpened > 0 {
+            found.append("\(CleanUpFormat.plural(neverOpened, "screenshot", "screenshots")) never opened")
+        }
+        return found.isEmpty ? "Nothing to clean up." : "Found \(found.joined(separator: " and "))."
     }
 
     public static func tickAnnouncement(isTicked: Bool, count: Int, bytes: Int64) -> String {
