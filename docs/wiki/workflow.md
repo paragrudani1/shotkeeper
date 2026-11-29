@@ -951,3 +951,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   `t3/clean-up` while the branch is `t3/cleanup`. So every earlier merge into `t3/cleanup` also ran no push CI; only
   the PR runs covered it. I fixed the trigger on `t3/cleanup` directly (`b84c300`, run 46204139499) and opened PR 59
   for main. Lesson: when cutting an integration branch, check that `ci.yml`'s push trigger names it.
+- 2026-11-29: PR 55 conflicted with `t3/cleanup` for the third time, again only in `core-api.md`, `clean-up.md` and
+  the wiki index. I merged the base myself (`5b17426`), keeping both sides. Cause: every parallel ticket edits the same
+  index line and appends to the same Verification list. Rule for the remaining clean-up briefs (06–10): a ticket adds
+  lines only under its own `## Ticket NN` heading in `clean-up.md`, puts its verification line there too, and leaves
+  the wiki index alone. Ticket 10 rewrites the index line once.
