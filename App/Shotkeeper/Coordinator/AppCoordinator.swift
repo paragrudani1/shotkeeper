@@ -582,6 +582,7 @@ final class AppCoordinator {
     /// One pipeline event, on the main actor. Internal so tests can drive it without a model.
     func handle(_ event: ScreenshotEvent, now: Date = Date()) {
         for observer in eventObservers.values { observer(event) }
+        if case .processed(let report) = event, report.putBackFromTrash { fileActions.cleanUp.fileCameBackFromTrash() }
         if case .processed(let report) = event, case .processed = report.outcome {
             message.clearAfterSuccess()
             refreshHistory()

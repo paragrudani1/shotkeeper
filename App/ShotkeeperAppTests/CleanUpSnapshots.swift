@@ -67,6 +67,22 @@ final class CleanUpSnapshotsTests: XCTestCase {
     func testRenderCleanUpInLightAndDark() throws {
         try UISnapshotWriter.write(CleanUpSnapshots.all)
     }
+
+    /// The confirmation and "Nothing can be moved" snapshots show the alert, not an empty frame (clean-up ticket 10:
+    /// they were 112 × 112 px before).
+    func testTheAlertSnapshotsHaveTheAlertsSize() {
+        let questions: [TrashQuestion] = [
+            .confirm(Fixtures.cleanUpConfirmation(surprises: true)),
+            .nothingToMove(TrashText.nothingToMove(TrashReport(dryRun: true, left: [
+                .init(path: "/1", reason: .changedSinceListed)]))),
+        ]
+        for question in questions {
+            let alert = CleanUpTrashAlert.make(question, thumbnail: { FakeThumbnails.image(for: $0, side: 64) })
+            let size = AlertSnapshotView.laidOutSize(of: alert)
+            XCTAssertGreaterThanOrEqual(size.width, AlertSnapshotView.minimumSize.width, "\(question): \(size)")
+            XCTAssertGreaterThanOrEqual(size.height, AlertSnapshotView.minimumSize.height, "\(question): \(size)")
+        }
+    }
 }
 
 @MainActor
@@ -296,18 +312,23 @@ extension Fixtures {
 
     /// The native sheet alert (`CleanUpTrashAlert.make`), laid out and hosted for the snapshot.
     static func cleanUpAlert(_ question: TrashQuestion) -> some View {
-        AlertSnapshotView(alert: CleanUpTrashAlert.make(question, thumbnail: { FakeThumbnails.image(for: $0, side: 64) }))
+        let alert = CleanUpTrashAlert.make(question, thumbnail: { FakeThumbnails.image(for: $0, side: 64) })
+        return AlertSnapshotView(alert: alert, size: AlertSnapshotView.laidOutSize(of: alert))
     }
 }
 
 /// Hosts an `NSAlert`'s laid-out content view, so the CI snapshot shows the real alert the app builds.
 struct AlertSnapshotView: NSViewRepresentable {
     let alert: NSAlert
+    /// The alert's content size as AppKit lays it out for the sheet (`laidOutSize(of:)`).
+    let size: CGSize
+
+    /// Smaller than this is no alert: the snapshots before clean-up ticket 10 came out at 56 × 56 pt (112 px, the
+    /// padding only), because `alert.layout()` alone left the alert's window unsized.
+    static let minimumSize = CGSize(width: 200, height: 100)
 
     func makeNSView(context: Context) -> NSView {
-        alert.layout()
         let content = alert.window.contentView ?? NSView()
-        let size = alert.window.contentLayoutRect.size
         content.removeFromSuperview()
         let container = AlertBackdrop(frame: NSRect(origin: .zero, size: size))
         content.frame = container.bounds
@@ -317,8 +338,35 @@ struct AlertSnapshotView: NSViewRepresentable {
 
     func updateNSView(_ nsView: NSView, context: Context) {}
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
-        nsView.frame.size
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? { size }
+
+    /// Attaches the alert as a sheet to an offscreen window, as the app's `ask` does, so AppKit sizes and lays it out
+    /// for real; then ends the sheet and returns the content size. The largest of that, the content's fitting size
+    /// and its subviews' extent, in case one of them is unset on the CI host.
+    @MainActor
+    static func laidOutSize(of alert: NSAlert) -> CGSize {
+        alert.layout()
+        let host = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 720, height: 560),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        host.orderFront(nil)
+        alert.beginSheetModal(for: host) { _ in }
+        let deadline = Date().addingTimeInterval(2)
+        while host.attachedSheet == nil, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))  // the sheet's open animation sets its final frame
+        let content = alert.window.contentView
+        content?.layoutSubtreeIfNeeded()
+        var size = alert.window.contentLayoutRect.size
+        if let content {
+            let fitting = content.fittingSize
+            let extent = content.subviews.reduce(CGRect.zero) { $0.union($1.frame) }
+            size.width = max(size.width, content.frame.width, fitting.width, extent.maxX)
+            size.height = max(size.height, content.frame.height, fitting.height, extent.maxY)
+        }
+        if host.attachedSheet != nil { host.endSheet(alert.window) }
+        host.orderOut(nil)
+        host.close()
+        return size
     }
 
     /// The window background, resolved for the snapshot's appearance when it draws (the alert's own material

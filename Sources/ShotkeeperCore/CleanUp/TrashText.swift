@@ -82,6 +82,7 @@ public enum TrashText {
         case .stillProcessing: return "Shotkeeper is still naming it"
         case .restoredByUndo: return "you restored it with Undo"
         case .noTrashOnVolume: return "its disk has no Trash"
+        case .networkVolume: return "on a network disk"
         case .permission: return "Shotkeeper isn't allowed to move it"
         case .undoNotRecorded: return "Undo couldn't be recorded, so it was moved back"
         // "Drag it out", not Finder's Put Back: Put Back is best-effort for batches (research §1, r. 23153124).
@@ -159,6 +160,8 @@ public enum TrashText {
                 return "\(count) \(n == 1 ? "is" : "are") no longer there."
             case .noTrashOnVolume:
                 return "\(count) \(n == 1 ? "is" : "are") on a disk without a Trash and will be left in place."
+            case .networkVolume:
+                return "\(count) \(n == 1 ? "is" : "are") on a network disk and will be left in place."
             default:
                 return "\(count) will be left in place: \(TrashText.reason(reason))."
             }
@@ -175,12 +178,13 @@ public enum TrashText {
         case .keptCopyDiffers: return n == 1 ? "is no longer identical to its kept copy." : "are no longer identical to their kept copies."
         case .stillProcessing: return n == 1 ? "is still being named." : "are still being named."
         case .restoredByUndo: return n == 1 ? "was restored with Undo." : "were restored with Undo."
+        case .networkVolume: return n == 1 ? "is on a network disk." : "are on a network disk."
         default: return "can't be moved: \(TrashText.reason(reason))."
         }
     }
 
     private static let order: [TrashLeftReason] = [
-        .changedSinceListed, .noTrashOnVolume, .keptCopyMissing, .keptCopyDiffers, .missing, .outsideFolders,
+        .changedSinceListed, .noTrashOnVolume, .networkVolume, .keptCopyMissing, .keptCopyDiffers, .missing, .outsideFolders,
         .stillProcessing, .restoredByUndo, .permission, .undoNotRecorded, .undoNotRecordedStillInTrash,
         .trashedWithoutLocation,
     ]

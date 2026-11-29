@@ -134,7 +134,7 @@ public struct FileOrganizer: Sendable {
     }
 
     /// The default Trash primitive. On macOS: `FileManager.trashItem(at:resultingItemURL:)`, chosen over
-    /// `NSWorkspace.recycle` (same Put Back behaviour per Apple DTS, synchronous, documents the resulting URL and the
+    /// `NSWorkspace.recycle` (same Put Back behavior per Apple DTS, synchronous, documents the resulting URL and the
     /// rename on a clash, no AppKit). Deliberately not wrapped in an `NSFileCoordinator` block (deadlock report).
     /// Put Back in Finder is best-effort (open Apple bug r. 23153124); Undo is the way back Shotkeeper controls.
     /// Source: `docs/research/trash-and-last-used.md` §1. Linux Foundation has no `trashItem` ([O2] there), so on

@@ -199,6 +199,20 @@ final class TrashPutBackTests: XCTestCase {
         XCTAssertEqual(read(binned.original), "shot", "not renamed")
     }
 
+    /// The report says so, for an open Clean Up window (ticket 10); an ordinary `.alreadyIndexed` doesn't.
+    func testTheReportSaysWhenProcessPutARowBack() async throws {
+        let binned = try binned("Screenshot 2026-11-21 at 15.10.02.png", "shot", in: desktop)
+        putBackByHand(binned)
+        let p = processor()
+        let report = try await p.processWithReport(binned.original)
+        XCTAssertEqual(report.outcome, .skipped(.alreadyIndexed))
+        XCTAssertTrue(report.putBackFromTrash)
+
+        let again = try await p.processWithReport(binned.original)
+        XCTAssertEqual(again.outcome, .skipped(.alreadyIndexed), "now a done row with the same content")
+        XCTAssertFalse(again.putBackFromTrash)
+    }
+
     /// The put-back rule runs before the consent, Pause and exclusion checks: they are about analyzing, and putting a
     /// row back analyzes nothing. Without consent, `process` would otherwise stop at `.awaitingConsent`.
     func testThePutBackRuleRunsWithoutConsent() async throws {

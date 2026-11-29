@@ -46,6 +46,16 @@ extension CleanUpCheck {
         announceBanner(ifChangedFrom: before)
     }
 
+    /// `process` put a trashed row back (Finder's Put Back or a drag out of the Trash, `ProcessingReport.putBackFromTrash`):
+    /// that file may belong in the list now, and the feed's `.updated` for an unlisted row can't tell (ticket 08's gap).
+    /// "Files changed since this list was made." Nothing is unticked (clean-up ticket 10).
+    func fileCameBackFromTrash() {
+        guard isOpen else { return }
+        let before = state.outOfDateBanner
+        state.noteOtherChange()
+        announceBanner(ifChangedFrom: before)
+    }
+
     /// VoiceOver says the banner when it appears or its text changes (design §11 "Out of date").
     private func announceBanner(ifChangedFrom before: String?) {
         guard let banner = state.outOfDateBanner, banner != before else { return }

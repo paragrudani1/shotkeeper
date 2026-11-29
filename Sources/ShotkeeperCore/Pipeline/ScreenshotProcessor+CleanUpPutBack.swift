@@ -201,7 +201,7 @@ extension ScreenshotProcessor {
     }
 
     /// Finder's "Keep Both" names for `url` when its name is taken: "Invoice 2.png" … "Invoice 9.png" (the suffix
-    /// rule `FileOrganizer.filename` also uses). An assumption from Finder's behaviour, not an Apple document: real-Mac
+    /// rule `FileOrganizer.filename` also uses). An assumption from Finder's behavior, not an Apple document: real-Mac
     /// check 1 confirms it (clean-up wiki, ticket 09). Only reconcile uses it.
     static func keepBothNames(for url: URL) -> [String] {
         let folder = url.deletingLastPathComponent()

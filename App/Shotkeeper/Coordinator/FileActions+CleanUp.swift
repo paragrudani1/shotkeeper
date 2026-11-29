@@ -77,6 +77,8 @@ final class CleanUpCheck {
     @ObservationIgnored var undoLast: @MainActor () -> Void = {}
     /// Whether a file is in iCloud Drive (the confirmation's 30-day line).
     @ObservationIgnored var isInICloud: @Sendable (URL) -> Bool = { ScreenshotProcessor.isInICloudDrive($0) }
+    /// Whether a file's disk is local; files on network disks are left in place (core `isOnLocalVolume`, ticket 10).
+    @ObservationIgnored var isOnLocalVolume: @Sendable (URL) -> Bool = { ScreenshotProcessor.isOnLocalVolume($0) }
     @ObservationIgnored private var trashTask: Task<TrashReport, Never>?
     /// The window is open: after Undo All of a run it checks again by itself (design §10).
     @ObservationIgnored private(set) var isOpen = false
@@ -259,9 +261,9 @@ final class CleanUpCheck {
             guard !Task.isCancelled, let self, case .checking = self.state.trashRun else { return }
             self.showsCheckingLine = true
         }
-        let scope = scopeNow, iCloud = isInICloud
+        let scope = scopeNow, iCloud = isInICloud, local = isOnLocalVolume
         let dryRun = await Task.detached {
-            await processor.moveToTrashDryRun(selection, scope: scope, isInICloud: iCloud)
+            await processor.moveToTrashDryRun(selection, scope: scope, isInICloud: iCloud, isOnLocalVolume: local)
         }.value
         line.cancel()
         showsCheckingLine = false
@@ -285,10 +287,10 @@ final class CleanUpCheck {
     private func move(_ selection: TrashSelection, confirmed dryRun: TrashReport) async {
         guard let processor, let run = state.startMoving(selection, confirmed: dryRun) else { return }
         announce(TrashText.movingAnnouncement)
-        let scope = scopeNow, iCloud = isInICloud
+        let scope = scopeNow, iCloud = isInICloud, local = isOnLocalVolume
         // Off the main actor; `self` is held only until the run ends (the coordinator keeps it for the app's life).
         let task = Task.detached {
-            await processor.moveToTrash(run, scope: scope, isInICloud: iCloud) { progress in
+            await processor.moveToTrash(run, scope: scope, isInICloud: iCloud, isOnLocalVolume: local) { progress in
                 Task { @MainActor in self.state.report(progress) }
             }
         }

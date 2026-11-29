@@ -60,6 +60,10 @@ public enum TrashLeftReason: Error, Hashable, Sendable {
     // Failed: the Trash call or the undo record went wrong.
     /// Its disk has no Trash (`TrashFailure.noTrashOnVolume`); the file stays.
     case noTrashOnVolume
+    /// It is on a network disk (or one whose kind can't be read), so the Trash isn't tried: Apple documents nothing
+    /// about the Trash call on network volumes, and research check 4 (SMB) hasn't run (clean-up ticket 10). Not a skip:
+    /// the file didn't change, so the row stays tickable.
+    case networkVolume
     /// Shotkeeper isn't allowed to move it; the file stays.
     case permission
     /// The undo record could not be written, so the file was put back from the Trash.
@@ -80,7 +84,7 @@ public enum TrashLeftReason: Error, Hashable, Sendable {
         case .changedSinceListed, .missing, .outsideFolders, .keptCopyMissing, .keptCopyDiffers, .stillProcessing,
              .restoredByUndo:
             return true
-        case .noTrashOnVolume, .permission, .undoNotRecorded, .undoNotRecordedStillInTrash, .trashedWithoutLocation,
+        case .noTrashOnVolume, .networkVolume, .permission, .undoNotRecorded, .undoNotRecordedStillInTrash, .trashedWithoutLocation,
              .other:
             return false
         }
@@ -189,9 +193,11 @@ extension ScreenshotProcessor {
     /// The dry run before the confirmation (design §7): checks every ticked file as the run would and reports what
     /// would move and what would be left, without moving or writing anything.
     public func moveToTrashDryRun(_ selection: TrashSelection, scope: @Sendable () async -> CleanUpScope?,
-                                  isInICloud: @Sendable (URL) -> Bool = ScreenshotProcessor.isInICloudDrive)
+                                  isInICloud: @Sendable (URL) -> Bool = ScreenshotProcessor.isInICloudDrive,
+                                  isOnLocalVolume: @Sendable (URL) -> Bool = ScreenshotProcessor.isOnLocalVolume)
         async -> TrashReport {
-        await moveToTrash(selection, dryRun: true, scope: scope, isInICloud: isInICloud)
+        await moveToTrash(selection, dryRun: true, scope: scope, isInICloud: isInICloud,
+                          isOnLocalVolume: isOnLocalVolume)
     }
 
     /// The run after the user confirmed `dryRun` (design §7: "the counts in the alert are what will move";
@@ -205,18 +211,20 @@ extension ScreenshotProcessor {
     /// dropped the files the list locked or unticked since the dry run (ticket 08).
     public func moveToTrash(_ run: ConfirmedTrashRun, scope: @Sendable () async -> CleanUpScope?,
                             isInICloud: @Sendable (URL) -> Bool = ScreenshotProcessor.isInICloudDrive,
+                            isOnLocalVolume: @Sendable (URL) -> Bool = ScreenshotProcessor.isOnLocalVolume,
                             progress: (TrashProgress) -> Void = { _ in }) async -> TrashReport {
         await moveToTrash(run.selection, confirmed: run.dryRun, scope: scope, isInICloud: isInICloud,
-                          progress: progress)
+                          isOnLocalVolume: isOnLocalVolume, progress: progress)
     }
 
     /// `moveToTrash(_:scope:...)` without the list's last check. Internal: tests drive it with a hand-made selection.
     func moveToTrash(_ selection: TrashSelection, confirmed dryRun: TrashReport,
                      scope: @Sendable () async -> CleanUpScope?,
                      isInICloud: @Sendable (URL) -> Bool = ScreenshotProcessor.isInICloudDrive,
+                     isOnLocalVolume: @Sendable (URL) -> Bool = ScreenshotProcessor.isOnLocalVolume,
                      progress: (TrashProgress) -> Void = { _ in }) async -> TrashReport {
         await run(selection, dryRun: false, confirmed: dryRun, scope: scope, isInICloud: isInICloud,
-                  progress: progress)
+                  isOnLocalVolume: isOnLocalVolume, progress: progress)
     }
 
     /// Moves the ticked files to the Trash, one by one, or with `dryRun` checks them and reports what would happen
@@ -234,6 +242,7 @@ extension ScreenshotProcessor {
     ///    (`keptCopyDiffers`): the digest only grouped them. A never-opened file has no kept copy: it gets the checks
     ///    before that, and must have its listed row (`changedSinceListed`). Whether it was opened since listing is not
     ///    checked again (the spec's list of checks has no such check; the user ticked it and confirmed).
+    ///    Then, not a check of the list: a file not on a local disk is left as `networkVolume` (ticket 10).
     /// 2. **Move:** `organizer.trash` (the only Trash call, CODING_STANDARDS #1). An error leaves the file where it
     ///    was: `noTrashOnVolume`, `permission`, `other`; never deleted.
     /// 3. **Undo record right after the move** (`appendTrash`, one batch for the run). If it can't be written, the file
@@ -246,17 +255,22 @@ extension ScreenshotProcessor {
     ///   - scope: where Clean Up may act now (the settings snapshot and the watched folder); nil refuses every file
     ///     as outside the folders. Read once per file, so a folder changed during the run takes effect at once.
     ///   - isInICloud: whether a file is in iCloud Drive (the confirmation's 30-day line); `Self.isInICloudDrive`.
+    ///   - isOnLocalVolume: whether a file's disk is local; a file on any other disk is left as `networkVolume`
+    ///     after the checks, in the dry run too. `Self.isOnLocalVolume`.
     ///   - progress: after each file, on the caller's task.
     func moveToTrash(_ selection: TrashSelection, dryRun: Bool,
                      scope: @Sendable () async -> CleanUpScope?,
                      isInICloud: @Sendable (URL) -> Bool = ScreenshotProcessor.isInICloudDrive,
+                     isOnLocalVolume: @Sendable (URL) -> Bool = ScreenshotProcessor.isOnLocalVolume,
                      progress: (TrashProgress) -> Void = { _ in }) async -> TrashReport {
-        await run(selection, dryRun: dryRun, confirmed: nil, scope: scope, isInICloud: isInICloud, progress: progress)
+        await run(selection, dryRun: dryRun, confirmed: nil, scope: scope, isInICloud: isInICloud,
+                  isOnLocalVolume: isOnLocalVolume, progress: progress)
     }
 
     /// `confirmed`: the dry run the user confirmed; only its `moved` files are tried (nil: every file).
     private func run(_ selection: TrashSelection, dryRun: Bool, confirmed: TrashReport?,
                      scope: @Sendable () async -> CleanUpScope?, isInICloud: @Sendable (URL) -> Bool,
+                     isOnLocalVolume: @Sendable (URL) -> Bool,
                      progress: (TrashProgress) -> Void) async -> TrashReport {
         var report = TrashReport(dryRun: dryRun, batch: dryRun ? nil : UUID())
         let selected = Set(selection.items.map(\.candidate.path))
@@ -278,7 +292,8 @@ extension ScreenshotProcessor {
                 continue
             }
             let currentScope = await scope()
-            trashOne(item, scope: currentScope, selected: selected, isInICloud: isInICloud, into: &report)
+            trashOne(item, scope: currentScope, selected: selected, isInICloud: isInICloud,
+                     isOnLocalVolume: isOnLocalVolume, into: &report)
             done += 1
             progress(TrashProgress(total: total, done: done))
         }
@@ -296,8 +311,23 @@ extension ScreenshotProcessor {
         #endif
     }
 
+    /// Whether a file's volume is on a local device: `URLResourceValues.volumeIsLocal` (Apple's
+    /// `URLResourceKey.volumeIsLocalKey`, "whether the volume is stored on a local device",
+    /// https://developer.apple.com/documentation/foundation/urlresourcekey/volumeislocalkey). False when it can't be
+    /// read, so an unknown disk is left alone too. Apple documents nothing about the Trash call on network volumes
+    /// (`docs/research/trash-and-last-used.md` §1, "Silent"), and research check 4 (SMB: throws, file stays) can't run
+    /// before 0.4.0 ships, so Move to Trash leaves files on network disks in place (clean-up ticket 10). Darwin only;
+    /// true on Linux, where tests inject the answer.
+    public static func isOnLocalVolume(_ url: URL) -> Bool {
+        #if canImport(Darwin)
+        return (try? url.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == true
+        #else
+        return true
+        #endif
+    }
+
     private func trashOne(_ item: TrashSelection.Item, scope: CleanUpScope?, selected: Set<String>,
-                          isInICloud: (URL) -> Bool, into report: inout TrashReport) {
+                          isInICloud: (URL) -> Bool, isOnLocalVolume: (URL) -> Bool, into report: inout TrashReport) {
         let candidate = item.candidate
         let url = candidate.url.standardizedFileURL
         let row: IndexedScreenshot?
@@ -307,6 +337,12 @@ extension ScreenshotProcessor {
             return
         case .success(let checkedRow):
             row = checkedRow
+        }
+        // After the checks, so a file that also changed says so; before the dry run's answer, so the confirmation
+        // counts it ("1 is on a network disk and will be left in place").
+        guard isOnLocalVolume(url) else {
+            report.left.append(.init(path: url.path, reason: .networkVolume))
+            return
         }
         let inICloud = isInICloud(url)
         if report.dryRun {

@@ -32,12 +32,18 @@ public struct ProcessingReport: Equatable, Sendable {
     /// The subfolder below the organized folder the file was moved into (`["Chats", "Slack"]`), for the toast's
     /// "Sorted into …". Empty when no subfolder was used, also when the fallback put it in the organized folder itself.
     public var sortedInto: [String]
+    /// The file came back from the Trash by hand (Finder's Put Back, a drag) and its trashed row was put back, with
+    /// the outcome `.skipped(.alreadyIndexed)`. An open Clean Up window then says its list is out of date (clean-up
+    /// ticket 10, from ticket 08's gap: `markPutBack`'s `.updated` looks like any other write to an unlisted row).
+    public var putBackFromTrash: Bool
 
-    public init(originalURL: URL, outcome: ProcessingOutcome, undoRecordID: UUID? = nil, sortedInto: [String] = []) {
+    public init(originalURL: URL, outcome: ProcessingOutcome, undoRecordID: UUID? = nil, sortedInto: [String] = [],
+                putBackFromTrash: Bool = false) {
         self.originalURL = originalURL
         self.outcome = outcome
         self.undoRecordID = undoRecordID
         self.sortedInto = sortedInto
+        self.putBackFromTrash = putBackFromTrash
     }
 }
 
@@ -162,7 +168,7 @@ public final class ScreenshotProcessor: Sendable {
         var placed = Placement(url: original)
         let outcome = try await process(original, userRequest: userRequest, placed: &placed)
         return ProcessingReport(originalURL: original, outcome: outcome, undoRecordID: placed.undoRecordID,
-                                sortedInto: placed.sortedInto)
+                                sortedInto: placed.sortedInto, putBackFromTrash: placed.putBackFromTrash)
     }
 
     private func process(_ url: URL, userRequest: UserUploadAuthorization?,
@@ -174,7 +180,10 @@ public final class ScreenshotProcessor: Sendable {
         // Finder's Put Back (or a drag back, or Undo racing the watcher) of a file Clean Up moved to the Trash: its
         // row comes back and nothing is analyzed. Before the hash lookup, which skips trashed rows, and before the
         // exclusion and consent checks, which are about analyzing (clean-up ticket 09, `+CleanUpPutBack.swift`).
-        if putBackIfReturnedFromTrash(url) { return .skipped(.alreadyIndexed) }
+        if putBackIfReturnedFromTrash(url) {
+            placed.putBackFromTrash = true
+            return .skipped(.alreadyIndexed)
+        }
 
         let attributes = try? fm.attributesOfItem(atPath: url.path)
         // For the index, the toast and Pause: a best guess, now() when nothing can be read.

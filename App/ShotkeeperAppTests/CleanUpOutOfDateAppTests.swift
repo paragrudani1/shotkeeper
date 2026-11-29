@@ -72,4 +72,28 @@ final class CleanUpOutOfDateAppTests: TempDirectoryTestCase {
         XCTAssertEqual(check.state.outOfDateBanner, CleanUpText.otherChangesBanner)
         XCTAssertEqual(check.state.tickedCount, 1, "nothing is unticked")
     }
+
+    /// Clean-up ticket 10: `process` put a trashed row back (Finder's Put Back into the watched folder) while the
+    /// window is open. The feed's `.updated` for that unlisted row can't tell, so the report's flag says it.
+    func testAFilePutBackFromTheTrashSaysFilesChanged() async throws {
+        let (coordinator, _, copy) = try coordinatorWithACopy()
+        let check = coordinator.fileActions.cleanUp
+        var announcements: [String] = []
+        check.announce = { announcements.append($0) }
+        let putBack = ProcessingReport(originalURL: copy, outcome: .skipped(.alreadyIndexed), putBackFromTrash: true)
+
+        coordinator.handle(.processed(putBack))
+        XCTAssertNil(check.state.outOfDateBanner, "no window, nothing to say")
+
+        check.windowOpened()
+        defer { check.windowClosed() }
+        await check.check()
+        coordinator.handle(.processed(ProcessingReport(originalURL: copy, outcome: .skipped(.alreadyIndexed))))
+        XCTAssertNil(check.state.outOfDateBanner, "an ordinary skip changes nothing")
+
+        coordinator.handle(.processed(putBack))
+        XCTAssertEqual(check.state.outOfDateBanner, CleanUpText.otherChangesBanner)
+        XCTAssertEqual(announcements.last, CleanUpText.otherChangesBanner, "VoiceOver says the banner")
+        XCTAssertEqual(check.state.tickedCount, 1, "nothing is unticked")
+    }
 }
