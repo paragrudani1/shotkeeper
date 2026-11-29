@@ -8,7 +8,7 @@ proved Spotlight finds it.
 **Blocked by:** the overnight image-text check (T3 scheduled task, 2026-11-29 08:00 UTC, through the Mac agent;
 `docs/wiki/workflow.md` 2026-11-28 "Overnight Spotlight check"). No code ticket blocks it.
 
-**Status:** blocked (until the overnight result is recorded in the wiki)
+**Status:** done (2026-11-29; "Not found, or unclear" case; real-Mac check not run, covered by user feedback; no CI (docs only))
 
 **Sources:** spec "System search: if D2 = A", "Privacy" (D2 = A), "Real-Mac checks" 7; stories 29–32, 40, 44;
 research [MD1] [MD2] [SUP1]; workflow 2026-11-28 "Mac probe results" and Parag's rule "no README claim about image

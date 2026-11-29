@@ -64,6 +64,14 @@ Status: version 0.2.0, early. Read [Known limits](#known-limits) before relying 
 App data lives in `~/Library/Application Support/Shotkeeper/`: `settings.json`, `index.sqlite`, `undo.jsonl` and
 `read-existing-text.json` (the progress of a "Read Text in Existing Screenshots…" run).
 
+## Spotlight
+
+⌘Space finds your screenshots through macOS's own Spotlight index; Shotkeeper adds nothing to it beyond what is on
+the files. Spotlight finds a screenshot by the file name Shotkeeper gives it, and by its Finder tags and the
+description in its Finder comment, which "Write Finder tags and comment" controls (off means no tags or comment are
+written). Shotkeeper puts nothing else into the system index. To search the text inside your screenshots, use
+Shotkeeper's own search (⌥⌘S) or the Find Screenshots action in Shortcuts.
+
 ## Shortcuts
 
 - **Find Screenshots** returns the screenshot files that match some text, plus optional type, date and source
