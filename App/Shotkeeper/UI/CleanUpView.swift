@@ -43,7 +43,6 @@ struct CleanUpView: View {
         .frame(minWidth: Self.minSize.width, idealWidth: Self.size.width, maxWidth: .infinity,
                minHeight: Self.minSize.height, idealHeight: Self.size.height, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
-        .background { CleanUpKeyCommands(model: model, close: actions.close) }
         .quickLookPreview($model.quickLookURL)
     }
 
@@ -91,7 +90,6 @@ struct CleanUpHeader: View {
             Spacer(minLength: 8)
             Button(CleanUpText.checkAgain) { Task { await model.check() } }
                 .buttonStyle(PanelSecondaryButtonStyle())
-                .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(model.state.isChecking)
                 .help(CleanUpText.checkAgainHelp)
         }
@@ -159,31 +157,32 @@ struct CleanUpStack: View {
     }
 }
 
-/// Keys without a visible button (design §11). ⌘ keys go through key equivalents (appkit-gotchas: not `sendEvent`).
-/// Zero-size, transparent buttons still answer their shortcuts.
-struct CleanUpKeyCommands: View {
-    let model: CleanUpCheck
-    let close: () -> Void
-
-    var body: some View {
-        ZStack {
-            command("k", .command) { model.keepSelected() }
-            command("y", .command) { model.quickLook() }
-            command("r", .command) { model.revealInFinder() }
-            command("a", .command) { model.selectAllInSelectedSection(true) }
-            command("a", [.command, .shift]) { model.selectAllInSelectedSection(false) }
-            command("t", .command) { model.toggleShowOnlyTicked() }
-            command(".", .command) { model.stop() }
-            command(.delete, .command) { model.moveToTrash() }
-            command("w", .command) { close() }
-        }
-        .frame(width: 0, height: 0)
-        .opacity(0)
-        .accessibilityHidden(true)
+/// The window's ⌘ keys (design §11), matched by `CleanUpKeyMap` in `CommandKeyWindow.performKeyEquivalent` (Check
+/// Again's ⇧⌘R too): not SwiftUI `keyboardShortcut` buttons, which ran ⇧⌘A for ⌘A in some windows.
+extension CleanUpKeyMap {
+    static func command(_ event: NSEvent) -> CleanUpKey? {
+        command(keyCode: Int(event.keyCode), modifiers: GlobalHotKey.modifiers(from: event.modifierFlags),
+                characters: event.charactersIgnoringModifiers)
     }
+}
 
-    private func command(_ key: KeyEquivalent, _ modifiers: EventModifiers, action: @escaping () -> Void) -> some View {
-        Button("", action: action).keyboardShortcut(key, modifiers: modifiers)
+extension CleanUpCheck {
+    /// Performs a ⌘ key of the window; each action beeps when it can't apply (nothing selected, a check running).
+    func perform(_ key: CleanUpKey, close: () -> Void) {
+        switch key {
+        case .keep: keepSelected()
+        case .quickLook: quickLook()
+        case .reveal: revealInFinder()
+        case .selectAll: selectAllInSelectedSection(true)
+        case .selectNone: selectAllInSelectedSection(false)
+        case .showOnlyTicked: toggleShowOnlyTicked()
+        case .stop: stop()
+        case .moveToTrash: moveToTrash()
+        case .close: close()
+        case .checkAgain:
+            // The Check Again button is disabled while a check runs.
+            if state.isChecking { beep() } else { Task { await check() } }
+        }
     }
 }
 
@@ -195,13 +194,23 @@ extension WindowPresenter {
     @discardableResult
     func showCleanUp(check: CleanUpCheck, actions: CleanUpWindowActions) -> Bool {
         let wasShown = isShown(id: CleanUpView.windowID)
-        show(id: CleanUpView.windowID, title: CleanUpText.windowTitle, size: CleanUpView.size,
-             minSize: CleanUpView.minSize, frameAutosaveName: "CleanUp", onClose: { [weak check] in check?.stop() }) {
-            CleanUpView(model: check, actions: actions)
-        }
+        presentCleanUp(check: check, actions: actions)
         guard !wasShown else { return false }
         Task { await check.check() }
         return true
+    }
+
+    /// Shows the Clean Up window, or brings it to the front, without starting a check (tests show a listed model).
+    func presentCleanUp(check: CleanUpCheck, actions: CleanUpWindowActions) {
+        show(id: CleanUpView.windowID, title: CleanUpText.windowTitle, size: CleanUpView.size,
+             minSize: CleanUpView.minSize, frameAutosaveName: "CleanUp", onClose: { [weak check] in check?.stop() },
+             commandKeys: { [weak check] event in
+                 guard let check, let key = CleanUpKeyMap.command(event) else { return false }
+                 check.perform(key, close: actions.close)
+                 return true
+             }) {
+            CleanUpView(model: check, actions: actions)
+        }
     }
 }
 

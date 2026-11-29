@@ -5,8 +5,9 @@ import XCTest
 @testable import Shotkeeper
 
 /// Review of PR 54: the Clean Up window's keys win over the main menu's (appkit-gotchas 2026-11-21). The window is a
-/// real `NSWindow` hosting `CleanUpView`, built by `WindowPresenter` as the app builds it, with a main menu that has
-/// Select All (⌘A) and Close (⌘W).
+/// real `CommandKeyWindow` hosting `CleanUpView`, built by `WindowPresenter.presentCleanUp` as the app builds it, with
+/// a main menu that has Select All (⌘A) and Close (⌘W). The CI test host never becomes the active app (probe in CI run
+/// 46206419831), so there the ⌘ keys take the `performKeyEquivalent` route.
 ///
 /// AppKit offers a ⌘ key to the key window's `performKeyEquivalent` first and to the main menu only when that returns
 /// false (Cocoa Event Handling Guide, "Handling Key Equivalents"). When the window can become key here, the event goes
@@ -63,14 +64,12 @@ final class CleanUpKeyRoutingTests: XCTestCase {
     private func show(_ model: CleanUpCheck,
                       close: @escaping () -> Void) throws -> (window: NSWindow, windows: WindowPresenter) {
         let windows = WindowPresenter()
-        windows.show(id: CleanUpView.windowID, title: CleanUpText.windowTitle, size: CleanUpView.size) {
-            CleanUpView(model: model, actions: CleanUpWindowActions(close: close))
-        }
+        windows.presentCleanUp(check: model, actions: CleanUpWindowActions(close: close))
         let window = try XCTUnwrap(windows.window(id: CleanUpView.windowID))
         window.makeKeyAndOrderFront(nil)
         window.contentView?.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))  // SwiftUI installs shortcuts and focus
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))  // SwiftUI sets the list's focus (Space)
         return (window, windows)
     }
 
@@ -106,6 +105,40 @@ final class CleanUpKeyRoutingTests: XCTestCase {
 
         XCTAssertTrue(tookIt, "the window's ⌘A button answered the key equivalent")
         XCTAssertGreaterThan(model.state.tickedCount, 0, "⌘A ticked every extra copy in the selected section")
+    }
+
+    /// CI runs 46204139499 and 46205183299: SwiftUI `keyboardShortcut` buttons on "a" with and without ⇧ ran ⇧⌘A's
+    /// Select None for ⌘A in about a third of new windows (5 of 15 in run 46208483919), and Check Again's ⇧⌘R shared
+    /// "r" with Reveal's ⌘R the same way. Each new window could pick differently, so several are opened: with the old
+    /// buttons, all eight passing had a chance of about (2/3)^8, 4%.
+    func testTheShiftAlwaysPicksBetweenTheTwoKeysOnALetterInNewWindows() throws {
+        let restoreMenu = ensureMenuCompetes()
+        defer { restoreMenu() }
+        for attempt in 1...8 {
+            let model = listedModel()
+            model.selectNone(.duplicates)
+            var revealed: [URL] = []
+            model.reveal = { revealed.append($0) }
+            let (window, windows) = try show(model, close: {})
+            defer { windows.close(id: CleanUpView.windowID) }
+
+            XCTAssertTrue(sendCommandKey(try key("a", keyCode: 0, .command, in: window), to: window))
+            spin()
+            XCTAssertEqual(model.state.tickedCount, 4, "window \(attempt): ⌘A ticked every extra copy")
+            XCTAssertTrue(sendCommandKey(try key("A", keyCode: 0, [.command, .shift], in: window), to: window))
+            spin()
+            XCTAssertEqual(model.state.tickedCount, 0, "window \(attempt): ⇧⌘A unticked them")
+
+            XCTAssertTrue(sendCommandKey(try key("r", keyCode: 15, .command, in: window), to: window))
+            spin()
+            XCTAssertEqual(revealed.count, 1, "window \(attempt): ⌘R revealed the selected copy")
+            XCTAssertEqual(model.state.body, .list, "window \(attempt): ⌘R did not check again")
+            XCTAssertTrue(sendCommandKey(try key("R", keyCode: 15, [.command, .shift], in: window), to: window))
+            let deadline = Date().addingTimeInterval(2)
+            while model.state.body == .list, Date() < deadline { spin() }
+            XCTAssertNotEqual(model.state.body, .list, "window \(attempt): ⇧⌘R checked again (no index here)")
+            XCTAssertEqual(revealed.count, 1, "window \(attempt): ⇧⌘R did not reveal")
+        }
     }
 
     func testCommandWIsTheWindowsCloseNotTheMenus() throws {

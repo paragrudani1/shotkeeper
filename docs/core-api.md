@@ -361,13 +361,18 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     ⌘A, Show Only Ticked and Check Again's remembered ticks cover both sections.
   - `CleanUpText` (the window's words), `CleanUpFormat` (`size(_:)` in Finder's decimal units, `count(_:)` with
     grouping, `date(_:)`, `time(_:)` with an injected calendar and locale).
+  - `CleanUpKeyMap` (added 2026-11-29): the window's ⌘ keys. `command(keyCode:modifiers:characters:) -> CleanUpKey?`
+    with exact modifiers (⌘ or ⇧⌘ only): ⌘K ⌘Y ⌘R ⌘A ⌘T ⌘. ⌘W, ⌘⌫ by key code, ⇧⌘A (`.selectNone`), ⇧⌘R
+    (`.checkAgain`); typed ASCII character, else the physical key. The app matches them in
+    `CommandKeyWindow.performKeyEquivalent` (`WindowPresenter.show(commandKeys:)`) and runs `CleanUpCheck.perform(_:close:)`.
   - App: `CleanUpCheck` (`coordinator.fileActions.cleanUp`, `App/Shotkeeper/Coordinator/FileActions+CleanUp.swift`)
     runs `cleanUpPlan` off the main actor with `check()` / `stop()` and applies the user's actions; the scope comes
     from `AppCoordinator` (`FolderCapture.cleanUpWatchedFolder` and the settings), the age from
     `AppSettings.cleanUpAge` (`ageSetting`; `setAge(_:)` re-lists Never opened and saves it through `saveAge`),
     macOS dates from `lastUsed` (`MetadataLastUsedDates`). Views: `UI/CleanUpView.swift`,
     `CleanUpRows.swift`, `CleanUpNeverOpened.swift`, `CleanUpStateViews.swift`; window id `clean-up` (`AppDelegate.showCleanUp()` →
-    `WindowPresenter.showCleanUp`, which stops the check whenever the window closes). Quick Look and Reveal in this
+    `WindowPresenter.showCleanUp`, which stops the check whenever the window closes; `presentCleanUp` shows it without
+    a check). Quick Look and Reveal in this
     window never count as opened.
 - **Feedback/** (UI wording and rules for the toast and the menu; the app only renders)
   - `ToastBatcher`: `beginRun(_:)` (Process existing), `record(_ event: ScreenshotEvent, at:) -> ToastContent?`. One summary
