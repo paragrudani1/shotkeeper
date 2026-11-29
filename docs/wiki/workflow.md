@@ -969,3 +969,14 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   file stays in the Trash. The run lives in `ScreenshotProcessor+MoveToTrash.swift`. No app test does a real Trash run
   on CI; core tests cover it with a fake Trash. The first macos-app run failed to compile (a non-exhaustive switch),
   fixed in `cba398b`. A high-effort review started.
+- 2026-11-29: PR 61 review (high): fix first. Blocker: the run passes the full ticked selection rather than the files
+  the dry run approved, so a file the confirmation said would stay could be trashed if it became eligible meanwhile.
+  Should-fixes:
+  - the kept-copy check compares unresolved paths, so a swapped-in symlink folder could make it the same file;
+  - the undo-record-failed branch has no test;
+  - copy pointing at Finder's Put Back;
+  - stopped counts that don't add up;
+  - a false "Moved back" subline.
+
+  Checked sound: only `FileOrganizer.trash` calls `trashItem`, the record is written right after the move, Undo is one
+  `renameNoReplace`, and logging is code-only. A fix agent started.
