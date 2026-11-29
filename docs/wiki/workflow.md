@@ -1080,3 +1080,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   Back is recognized by fingerprint anywhere in the original folder, so the name guess is gone from `process`.
   Migration 6 is index-only, for trashed rows. Unverified: does emptying the Trash keep `.Trashes/501`? (real-Mac
   check 9).
+- 2026-11-29: PR 63 (clean-up 09) merged into `t3/cleanup` as `40e9bf3` via merge-if-green at `5683a47`. All nine
+  clean-up feature tickets are in. Ticket 10 started. **Decision (chief of staff):** research check 4 (SMB: `trashItem`
+  must throw) is a ship gate, but Parag chose no manual QA, so instead network volumes are excluded by construction:
+  Move to Trash leaves files on non-local volumes in place, using `volumeIsLocalKey` through a core seam, as a recorded
+  deviation. Ticket 10 also adds the 08→09 `noteOtherChange()` hook, fixes the 112-px alert snapshots, and adds the
+  CHANGELOG 0.4.0 section.
