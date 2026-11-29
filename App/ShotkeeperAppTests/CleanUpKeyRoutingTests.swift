@@ -5,8 +5,9 @@ import XCTest
 @testable import Shotkeeper
 
 /// Review of PR 54: the Clean Up window's keys win over the main menu's (appkit-gotchas 2026-11-21). The window is a
-/// real `NSWindow` hosting `CleanUpView`, built by `WindowPresenter` as the app builds it, with a main menu that has
-/// Select All (⌘A) and Close (⌘W).
+/// real `CommandKeyWindow` hosting `CleanUpView`, built by `WindowPresenter.presentCleanUp` as the app builds it, with
+/// a main menu that has Select All (⌘A) and Close (⌘W). The CI test host never becomes the active app (probe in CI run
+/// 46206419831), so there the ⌘ keys take the `performKeyEquivalent` route.
 ///
 /// AppKit offers a ⌘ key to the key window's `performKeyEquivalent` first and to the main menu only when that returns
 /// false (Cocoa Event Handling Guide, "Handling Key Equivalents"). When the window can become key here, the event goes
@@ -63,14 +64,12 @@ final class CleanUpKeyRoutingTests: XCTestCase {
     private func show(_ model: CleanUpCheck,
                       close: @escaping () -> Void) throws -> (window: NSWindow, windows: WindowPresenter) {
         let windows = WindowPresenter()
-        windows.show(id: CleanUpView.windowID, title: CleanUpText.windowTitle, size: CleanUpView.size) {
-            CleanUpView(model: model, actions: CleanUpWindowActions(close: close))
-        }
+        windows.presentCleanUp(check: model, actions: CleanUpWindowActions(close: close))
         let window = try XCTUnwrap(windows.window(id: CleanUpView.windowID))
         window.makeKeyAndOrderFront(nil)
         window.contentView?.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))  // SwiftUI installs shortcuts and focus
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))  // SwiftUI sets the list's focus (Space)
         return (window, windows)
     }
 
@@ -96,8 +95,6 @@ final class CleanUpKeyRoutingTests: XCTestCase {
         let restoreMenu = ensureMenuCompetes()
         defer { restoreMenu() }
         let model = listedModel()
-        var beeps = 0  // [DEBUG-cmda]
-        model.beep = { beeps += 1 }  // [DEBUG-cmda]
         model.selectNone(.duplicates)
         XCTAssertEqual(model.state.tickedCount, 0)
         let (window, windows) = try show(model, close: {})
@@ -106,65 +103,42 @@ final class CleanUpKeyRoutingTests: XCTestCase {
         let tookIt = sendCommandKey(try key("a", keyCode: 0, .command, in: window), to: window)
         spin()
 
-        // [DEBUG-cmda] captured after the key only, so nothing runs between showing the window and the key.
-        print("[DEBUG-cmda] first ⌘A: tookIt=\(tookIt) ticked=\(model.state.tickedCount) beeps=\(beeps) "
-              + "selection=\(model.state.selection ?? "nil") body=\(model.state.body) \(debugState(window))")
         XCTAssertTrue(tookIt, "the window's ⌘A button answered the key equivalent")
         XCTAssertGreaterThan(model.state.tickedCount, 0, "⌘A ticked every extra copy in the selected section")
     }
 
-    /// [DEBUG-cmda] 15 Clean Up windows with every copy ticked: does ⌘A ever untick (⇧⌘A's Select None)?
-    /// Then ⇧⌘A (characters "A", ⌘⇧) with nothing ticked: does it ever tick (⌘A's Select All)?
-    func testCommandAZDebugRepeat() throws {
+    /// CI runs 46204139499 and 46205183299: SwiftUI `keyboardShortcut` buttons on "a" with and without ⇧ ran ⇧⌘A's
+    /// Select None for ⌘A in about a third of new windows (5 of 15 in run 46208483919), and Check Again's ⇧⌘R shared
+    /// "r" with Reveal's ⌘R the same way. Each new window could pick differently, so several are opened: with the old
+    /// buttons, all eight passing had a chance of about (2/3)^8, 4%.
+    func testTheShiftAlwaysPicksBetweenTheTwoKeysOnALetterInNewWindows() throws {
         let restoreMenu = ensureMenuCompetes()
         defer { restoreMenu() }
-        var outcomes: [String] = []
-        for _ in 0..<15 {
+        for attempt in 1...8 {
             let model = listedModel()
-            var beeps = 0
-            model.beep = { beeps += 1 }
-            model.selectAll(.duplicates)
-            let all = model.state.tickedCount
-            let (window, windows) = try show(model, close: {})
-            _ = sendCommandKey(try key("a", keyCode: 0, .command, in: window), to: window)
-            spin()
-            let afterA = model.state.tickedCount
             model.selectNone(.duplicates)
-            _ = sendCommandKey(try key("A", keyCode: 0, [.command, .shift], in: window), to: window)
-            spin()
-            outcomes.append("all=\(all) after⌘A=\(afterA) after⇧⌘A(from 0)=\(model.state.tickedCount) beeps=\(beeps)")
-            windows.close(id: CleanUpView.windowID)
-        }
-        let flipped = outcomes.filter { !$0.contains("after⌘A=4 ") }.count
-        print("[DEBUG-cmda] repeat: \(flipped)/15 windows where ⌘A did not keep 4 ticked\n"
-              + outcomes.joined(separator: "\n"))
-    }
+            var revealed: [URL] = []
+            model.reveal = { revealed.append($0) }
+            let (window, windows) = try show(model, close: {})
+            defer { windows.close(id: CleanUpView.windowID) }
 
-    /// [DEBUG-cmda] SwiftUI alone: two hidden buttons on "a", ⌘ and ⇧⌘, in 20 fresh windows; which runs for ⌘A?
-    func testCommandAZDebugSwiftUIOnly() throws {
-        final class Hits { var plain = 0, shifted = 0 }
-        var lines: [String] = []
-        for _ in 0..<20 {
-            let hits = Hits()
-            let windows = WindowPresenter()
-            windows.show(id: "probe", title: "Probe", size: NSSize(width: 200, height: 100)) {
-                ZStack {
-                    Button("") { hits.plain += 1 }.keyboardShortcut("a", modifiers: .command)
-                    Button("") { hits.shifted += 1 }.keyboardShortcut("a", modifiers: [.command, .shift])
-                }
-                .frame(width: 0, height: 0).opacity(0)
-            }
-            let window = try XCTUnwrap(windows.window(id: "probe"))
-            window.contentView?.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-            let took = window.performKeyEquivalent(with: try key("a", keyCode: 0, .command, in: window))
+            XCTAssertTrue(sendCommandKey(try key("a", keyCode: 0, .command, in: window), to: window))
             spin()
-            lines.append("took=\(took) plain=\(hits.plain) shifted=\(hits.shifted)")
-            windows.close(id: "probe")
+            XCTAssertEqual(model.state.tickedCount, 4, "window \(attempt): ⌘A ticked every extra copy")
+            XCTAssertTrue(sendCommandKey(try key("A", keyCode: 0, [.command, .shift], in: window), to: window))
+            spin()
+            XCTAssertEqual(model.state.tickedCount, 0, "window \(attempt): ⇧⌘A unticked them")
+
+            XCTAssertTrue(sendCommandKey(try key("r", keyCode: 15, .command, in: window), to: window))
+            spin()
+            XCTAssertEqual(revealed.count, 1, "window \(attempt): ⌘R revealed the selected copy")
+            XCTAssertEqual(model.state.body, .list, "window \(attempt): ⌘R did not check again")
+            XCTAssertTrue(sendCommandKey(try key("R", keyCode: 15, [.command, .shift], in: window), to: window))
+            let deadline = Date().addingTimeInterval(2)
+            while model.state.body == .list, Date() < deadline { spin() }
+            XCTAssertNotEqual(model.state.body, .list, "window \(attempt): ⇧⌘R checked again (no index here)")
+            XCTAssertEqual(revealed.count, 1, "window \(attempt): ⇧⌘R did not reveal")
         }
-        let wrong = lines.filter { $0.contains("shifted=1") }.count
-        print("[DEBUG-cmda] SwiftUI-only: \(wrong)/20 windows ran the ⇧⌘A button for ⌘A\n" + lines.joined(separator: "\n"))
     }
 
     func testCommandWIsTheWindowsCloseNotTheMenus() throws {
@@ -198,13 +172,5 @@ final class CleanUpKeyRoutingTests: XCTestCase {
 
         XCTAssertEqual(ticked(), false, "Space unticked the selected row")
         XCTAssertNil(model.quickLookURL, "Space is not Quick Look")
-    }
-
-    // MARK: [DEBUG-cmda] probes, removed before merge
-
-    private func debugState(_ window: NSWindow) -> String {
-        "active=\(NSApp.isActive) keyIsWindow=\(NSApp.keyWindow === window) windowIsKey=\(window.isKeyWindow) "
-            + "mainIsWindow=\(NSApp.mainWindow === window) "
-            + "firstResponder=\(window.firstResponder.map { "\(type(of: $0))" } ?? "nil")"
     }
 }

@@ -140,6 +140,30 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   `kMDItemLastUsedDate` after Shotkeeper's Open and Quick Look), and whether search results flicker on Quick Look's
   `.updated`. No coalescing was added, because no flicker has been seen.
 
+## Key routing (2026-11-29)
+- 2026-11-29: **the cause of the ⌘A failure on `t3/cleanup`** (`testCommandAIsTheWindowsSelectAllNotTheMenus`, CI runs
+  46204139499 at `b84c300` and 46205183299 at `a087551`): not wave 3, and not the main menu. SwiftUI `keyboardShortcut`
+  buttons on the same letter, one with ⌘ and one with ⇧⌘, run the ⇧⌘ one for a plain ⌘ key in about a third of new
+  windows, and keep that choice for the window. Ticket 05's hidden ⇧⌘A button (Select None) then took ⌘A: in 5 of 15
+  Clean Up windows ⌘A unticked every copy; a bare two-button SwiftUI window did it in 7 of 20 (CI run 46208483919).
+  PR 54's single run passed by chance. Users would hit it: the test's ⌘A has the characters and flags of a real
+  one. Check Again's ⇧⌘R and the hidden ⌘R (Reveal) shared "r" the same way.
+- 2026-11-29: **ruled out with probes** (PR 60's `[DEBUG-cmda]` runs, removed before merge): the CI test host never
+  becomes the active app, even after 5 s of `activate(ignoringOtherApps:)`, so CI always takes the window's
+  `performKeyEquivalent` route; no main menu item sent an action; the window answered ⌘A (`true`); no beep, and a second
+  ⌘A to the same window did the same. The test host's SwiftUI menu has Edit > Select All (⌘A) and no ⌘W item.
+- 2026-11-29: **the fix:** every ⌘ key of the window goes through core `CleanUpKeyMap` (exact modifiers, ⌘ or ⇧⌘;
+  typed ASCII character, else the physical key), matched in `CommandKeyWindow.performKeyEquivalent`
+  (`WindowPresenter.show(commandKeys:)`), which AppKit runs before the main menu. `CleanUpCheck.perform(_:close:)` runs
+  the action. The zero-size `CleanUpKeyCommands` buttons and Check Again's `keyboardShortcut` are gone; the context
+  menu still shows ⌘K, ⌘Y, ⌘R. `WindowPresenter.presentCleanUp` shows the window without a check, so the app test uses
+  the app's own window. Tests: `CleanUpKeyMapTests` (Linux) and
+  `testTheShiftAlwaysPicksBetweenTheTwoKeysOnALetterInNewWindows` (⌘A, ⇧⌘A, ⌘R, ⇧⌘R in 8 new windows; with the old
+  buttons all eight passing had a chance of about 4%).
+- 2026-11-29: **real-Mac check, replacing ticket 05's "zero-size key-command buttons" item:** with the app active and
+  the window key, ⌘A ticks and ⇧⌘A unticks the section (over several openings of the window), ⌘R reveals and ⇧⌘R
+  checks again, ⌘W closes only Clean Up, and ⌘A doesn't reach Edit > Select All. CI can't run this route (above).
+
 ## Verification
 - 2026-11-28 (ticket 01): `SCRATCH=.build/linux-cu-01 scripts/test-linux.sh` green, 857 tests; `scripts/lint.sh` ok.
   `macos-app` CI: see the PR.
@@ -158,3 +182,5 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   (`8e7ef1d`): `ci.yml`'s push trigger lists `'t3/clean-up'`, but the branch is `t3/cleanup`, and no PR is open from
   it. Not worked around; to fix in `ci.yml` or by opening the integration PR.
 - 2026-11-29 (ticket 04): `SCRATCH=.build/linux-cu-04 scripts/test-linux.sh` green, 875 tests; `scripts/lint.sh` ok.
+- 2026-11-29 (key routing fix, PR 60): `SCRATCH=.build/linux-cu-fix-cmd-a scripts/test-linux.sh` green, 963 tests
+  (1 skipped); `scripts/lint.sh` ok. `macos-app` CI: see PR 60.
