@@ -304,7 +304,7 @@ final class CoordinatorFeedbackTests: TempDirectoryTestCase {
         XCTAssertFalse(actions.undoActivity.isRunning)
         XCTAssertFalse(actions.isMovingFiles)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "the Undo ran to its end before the quit")
-        guard case .restored? = await first.value else { return XCTFail("the toast") }
+        guard case .restored = await first.value else { return XCTFail("the toast") }
         XCTAssertNil(actions.startUndo(ids: [UUID()]), "nothing starts while quitting")
     }
 
