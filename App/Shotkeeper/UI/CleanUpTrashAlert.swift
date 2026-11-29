@@ -4,7 +4,7 @@ import ShotkeeperCore
 /// Move to Trash's question as a native sheet alert on the Clean Up window (clean-up design §7).
 ///
 /// - The confirmation: the stack of the first three files as the icon, the title, what, the way back (Undo, never
-///   Finder's Put Back) and the surprises. **Cancel is the default** (↩, and Esc through AppKit's "Cancel" title);
+///   Finder's Put Back) and the surprises. **Cancel is the default** (↩, and Esc through the key monitor);
 ///   Move to Trash is destructive (`hasDestructiveAction`, red text) and answers ⌘⌫, which is ignored for its first
 ///   0.5 s and when it is a key repeat, so holding or double-tapping the key that opened the sheet can't confirm it.
 /// - "Nothing can be moved to the Trash": Check Again (default) and Cancel.
@@ -27,11 +27,15 @@ enum CleanUpTrashAlert {
             alert.messageText = confirmation.title
             alert.informativeText = confirmation.message
             if let icon = stackIcon(confirmation.stackPaths, thumbnail: thumbnail) { alert.icon = icon }
-            let cancel = alert.addButton(withTitle: TrashConfirmation.cancel)  // the first button: default (↩)
+            // AppKit gives a first button titled "Cancel" Esc, not ↩, and then no button is the default. "\r" makes
+            // Cancel the window's default button cell. When the sheet opens, AppKit clears the button's "\r" but keeps
+            // Cancel as `defaultButtonCell`, which ↩ clicks (CI run 46213014174, macOS 26.7; Apple docs
+            // NSWindow.defaultButtonCell). Esc then goes through the key monitor in `ask`.
+            let cancel = alert.addButton(withTitle: TrashConfirmation.cancel)
             cancel.keyEquivalent = "\r"
             let move = alert.addButton(withTitle: TrashConfirmation.confirm)
             move.hasDestructiveAction = true
-            move.keyEquivalent = ""  // only ⌘⌫, through the guard below; never ↩ or Space by habit
+            move.keyEquivalent = ""  // only ⌘⌫, through `keyAnswer`; never ↩ or Space by habit
             move.toolTip = "Move to Trash (⌘⌫)"
         case .nothingToMove(let nothing):
             alert.messageText = nothing.title
@@ -40,6 +44,31 @@ enum CleanUpTrashAlert {
             alert.addButton(withTitle: TrashNothingToMove.cancel)
         }
         return alert
+    }
+
+    /// What the confirmation's key monitor does with a key down.
+    enum KeyAnswer: Equatable {
+        /// Not the alert's key: AppKit handles it as usual.
+        case pass
+        /// Esc: click Cancel. (↩ clicks Cancel through AppKit, as the window's default button.)
+        case cancel
+        /// ⌘⌫ after the guard: click Move to Trash.
+        case moveToTrash
+        /// ⌘⌫ within the guard or on key repeat: do nothing, and don't pass it on, so it can't reach the window's
+        /// Move to Trash… under the sheet.
+        case ignore
+    }
+
+    /// The confirmation's key rules (design §7): only keys aimed at the alert's own window count (another window of
+    /// the app, such as a search panel, keeps its Esc and ⌘⌫); Esc cancels; ⌘⌫ confirms unless it is a key repeat or
+    /// comes within `keyGuard` of the sheet opening.
+    /// - Parameter since: seconds since the sheet opened.
+    static func keyAnswer(_ event: NSEvent, onAlert: Bool, since: TimeInterval) -> KeyAnswer {
+        guard onAlert else { return .pass }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags.isEmpty, event.keyCode == escapeKeyCode { return .cancel }
+        guard flags == .command, event.keyCode == deleteKeyCode else { return .pass }
+        return !event.isARepeat && since >= keyGuard ? .moveToTrash : .ignore
     }
 
     /// Shows the sheet on `window` (or a modal alert when the window is gone) and returns the answer.
@@ -51,16 +80,13 @@ enum CleanUpTrashAlert {
             let shownAt = Date()
             let sheet = alert.window
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                // Only keys aimed at this alert: another window of the app (a search panel) keeps its Esc and ⌘⌫.
-                guard event.window === sheet else { return event }
-                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-                if flags.isEmpty, event.keyCode == escapeKeyCode {  // Esc → Cancel (↩ is Cancel's key equivalent)
-                    cancel.performClick(nil)
-                    return nil
+                switch keyAnswer(event, onAlert: event.window === sheet, since: Date().timeIntervalSince(shownAt)) {
+                case .pass: return event
+                case .cancel: cancel.performClick(nil)
+                case .moveToTrash: move.performClick(nil)
+                case .ignore: break
                 }
-                guard flags == .command, event.keyCode == deleteKeyCode else { return event }
-                if !event.isARepeat, Date().timeIntervalSince(shownAt) >= keyGuard { move.performClick(nil) }
-                return nil  // never passed on: ⌘⌫ must not reach the window's Move to Trash… under the sheet
+                return nil
             }
         }
         defer { if let monitor { NSEvent.removeMonitor(monitor) } }

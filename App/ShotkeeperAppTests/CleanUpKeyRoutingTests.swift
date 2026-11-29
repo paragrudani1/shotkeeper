@@ -222,7 +222,9 @@ final class CleanUpKeyRoutingTests: TempDirectoryTestCase {
             let sheetButtons = buttons(in: try XCTUnwrap(sheet.contentView))
             let cancel = try XCTUnwrap(sheetButtons.first { $0.title == TrashConfirmation.cancel })
             let move = try XCTUnwrap(sheetButtons.first { $0.title == TrashConfirmation.confirm })
-            XCTAssertEqual(cancel.keyEquivalent, "\r", "window \(attempt): Cancel is the default")
+            // An open sheet keeps its default in `defaultButtonCell`, not the button's "\r": AppKit clears the key
+            // equivalent of the default button when the sheet begins (CI run 46213014174). ↩ clicks that cell.
+            XCTAssertTrue(sheet.defaultButtonCell === cancel.cell, "window \(attempt): Cancel is the default (↩)")
             XCTAssertEqual(move.keyEquivalent, "", "window \(attempt): Move to Trash answers only ⌘⌫, with its guard")
 
             // Under the sheet the window's ⌘ keys do nothing: without the guard, ⌘⌫ and ⇧⌘A would reach the model and

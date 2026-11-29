@@ -298,6 +298,15 @@ Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Eve
   - **Design §13:** Cancel is the default with ↩ and Esc; the ⌘⌫ guard (held key, double tap); the stack as the
     alert icon; toasts with the window in front; ⌘Z in the window against the app menu's Undo (`CleanUpKeyMap` since the
     merge of PR 60, see "Key routing").
+- 2026-11-29 (PR 61, CI run 46211473760): **"Cancel is the default" failed in the test, not in the app.** The sheet
+  test read the open sheet's Cancel `keyEquivalent` and got "" in all 8 windows. Probe (CI run 46213014174, macOS
+  26.7.2): `make` leaves Cancel with "\r", and that makes Cancel `window.defaultButtonCell`. `beginSheetModal` then
+  clears the default button's "\r" but keeps `defaultButtonCell` (the same with a button titled "Keep"), and ↩ clicks
+  that cell (Apple docs `NSWindow.defaultButtonCell`). Without the explicit "\r", AppKit gives a first "Cancel" Esc and
+  no default button, so `make` keeps setting it. The sheet test now checks `sheet.defaultButtonCell === cancel.cell`.
+  The ⌘⌫/Esc rules had no test: they moved into `CleanUpTrashAlert.keyAnswer`, tested in `CleanUpTrashAlertTests`
+  (0.5 s guard, key repeat, only the alert's window, Esc, other modifiers). The CI host is never active, so ↩ on the
+  sheet can't be sent there: Design §13's real-Mac check above still covers ↩.
 ## Key routing (2026-11-29)
 - 2026-11-29: **the cause of the ⌘A failure on `t3/cleanup`** (`testCommandAIsTheWindowsSelectAllNotTheMenus`, CI runs
   46204139499 at `b84c300` and 46205183299 at `a087551`): not wave 3, and not the main menu. SwiftUI `keyboardShortcut`

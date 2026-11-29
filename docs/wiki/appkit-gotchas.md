@@ -34,3 +34,7 @@ fixed in `paragrudani1/shotkeeper@544e24a`.
   modifiers (⌘A and ⇧⌘A) in one window. SwiftUI ran the ⇧⌘ button for a plain ⌘ key in about a third of new windows
   (CI run 46208483919). Match such keys in the window's `performKeyEquivalent` with exact modifiers, as the search
   panel (`SearchKeyMap`) and Clean Up (`CleanUpKeyMap`) do.
+- 2026-11-29 (PR 61, CI run 46213014174, macOS 26.7): an `NSAlert`'s default button loses its "\r" `keyEquivalent`
+  when the sheet begins; the window keeps it as `defaultButtonCell`, which ↩ clicks. To check the default on an open
+  alert, compare `alert.window.defaultButtonCell` with the button's cell, not `keyEquivalent`. `addButton` gives a
+  first button titled "Cancel" Esc and makes no button the default: set "\r" yourself to make Cancel the default.
