@@ -60,6 +60,13 @@ final class FolderCapture {
     /// The folder being watched, or the one watching would use (before it starts).
     var folderToWatch: URL { watchedFolder ?? currentWatchedFolder().folder }
 
+    /// Clean Up's watched folder and the screenshot names the watcher accepts there (clean-up spec "scope").
+    var cleanUpWatchedFolder: (folder: URL, detector: ScreenshotDetector) {
+        if let watchedFolder { return (watchedFolder, detector) }
+        let (folder, prefix) = currentWatchedFolder()
+        return (folder, ScreenshotDetector(customPrefix: prefix))
+    }
+
     private func currentWatchedFolder() -> (folder: URL, prefix: String?) {
         let location = ScreenshotLocation.current()
         let prefix = location.namePrefix == ScreenshotLocation.defaultNamePrefix ? nil : location.namePrefix

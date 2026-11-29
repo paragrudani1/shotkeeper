@@ -46,6 +46,7 @@ final class SortExistingRun {
     @ObservationIgnored var watchedFolder: @MainActor () -> URL? = { nil }
     @ObservationIgnored weak var host: (any FileActionsHost)?
     @ObservationIgnored private var task: Task<SortReport, Never>?
+    @ObservationIgnored private var isQuitting = false
 
     /// "Sort Existing Screenshots…": reads the plan off the main actor, then asks (`question`).
     func count(settings: AppSettings, folderName: String) async {
@@ -76,7 +77,7 @@ final class SortExistingRun {
 
     /// The alert's "Sort": moves the files one by one, then shows the toast and the menu's last message.
     func start(_ plan: SortPlan) async {
-        guard phase == .idle, let processor, !plan.moves.isEmpty else { return }
+        guard phase == .idle, let processor, !plan.moves.isEmpty, !isQuitting else { return }
         phase = .sorting(SortProgress(total: plan.moves.count, done: 0))
         // Off the main actor; `self` is held only until the run ends (the coordinator keeps it for the app's life).
         let task = Task.detached {
@@ -97,6 +98,14 @@ final class SortExistingRun {
     /// either moved with its undo record, or untouched.
     func stop() {
         task?.cancel()
+    }
+
+    /// Quitting (final review of PR 65, S4): the run stops after the file in hand, which has its undo record, and this
+    /// returns when it has ended. No run starts afterwards.
+    func finishForQuit() async {
+        isQuitting = true
+        task?.cancel()
+        _ = await task?.value
     }
 
     /// Progress arrives in order from one task, but each hop to the main actor is its own task: never go back.

@@ -22,7 +22,10 @@ macOS menu-bar app that renames, tags and indexes new screenshots using a model 
 - Never install a host Swift toolchain; never use `docker system/image/volume prune`. Keep ≥15 GB disk free.
 
 ## Rules
-- Never delete or overwrite a user file. Moves/renames must fail rather than replace.
+- Never delete or overwrite a user file. Moves/renames must fail rather than replace. **One written exception:**
+  Clean Up may move a screenshot to the Trash, only after the user ticked it and confirmed, only through
+  `FileOrganizer.trash` (core, `FileManager.trashItem`), never outside the watched or organized folders, with an undo
+  record per file (CODING_STANDARDS #1, `docs/specs/clean-up-2026-11.md`). Nothing empties the Trash or deletes from it.
 - No guessing external API schemas: cite `docs/research/` or the live docs in a comment next to request/response code.
 - Never print or commit secrets (`.env*` is gitignored). Cloudflare token lives in Keychain in the app.
 - Every behaviour in core gets a unit test; tests must not need network.

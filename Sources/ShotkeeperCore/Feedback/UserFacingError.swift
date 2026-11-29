@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// A short, readable problem for the UI (toast, menu). Never contains a raw `String(describing: error)`, a path
 /// or a secret.
@@ -86,6 +91,10 @@ public enum UserFacingError {
         case .tooManyCollisions: return "too many files already have that name"
         case .copyVerificationFailed: return "the copy could not be verified, so the file was left in place"
         case .io(let operation, _, let errno): return "the file system refused the \(operation) (error \(errno))"
+        case .trashFailed(_, .noTrashOnVolume, _): return "this disk has no Trash, so the file was left in place"
+        case .trashFailed(_, .permission, _): return "Shotkeeper is not allowed to move the file to the Trash"
+        case .trashFailed(_, .other, _): return "the file could not be moved to the Trash"
+        case .trashedWithoutLocation: return "the file went to the Trash, but Undo can't find it there"
         }
     }
 
@@ -112,6 +121,14 @@ public enum UserFacingError {
         case .notFound, .alreadyUndone: return "that rename was already undone"
         case .fileNotAtDestination: return "the file was moved or renamed since"
         case .originalPathOccupied: return "another file now has the original name"
+        case .folderGone: return "its folder no longer exists, so it's still in the Trash"
+        case .cannotMoveBack(_, let errno) where errno == EPERM || errno == EACCES:
+            return "Shotkeeper can't reach the Trash; nothing changed"
+        case .cannotMoveBack(_, let errno) where errno == EXDEV:
+            return "it's on another disk than its folder, so it was left in the Trash"
+        case .cannotMoveBack(_, let errno): return "it could not be moved back (error \(errno)), so it's still in the Trash"
+        case .trashUnreachable: return "Shotkeeper can't reach the Trash on its disk; nothing changed"
+        case .alreadyBack: return "it's already back in its folder"
         }
     }
 }

@@ -208,17 +208,21 @@ extension ScreenshotProcessor {
     static let undoRecordNotWritten = "the undo record could not be written"
 }
 
-/// What the menu's Undo (⌘Z) takes back: the newest record, or, when that record belongs to a batch (a sort run),
-/// every record of that batch that is still undoable ("Undo Sort: 180 screenshots"; clean-up spec "batch").
+/// What the menu's Undo (⌘Z) takes back: the newest record, or, when that record belongs to a batch (a sort run, a
+/// clean-up Move to Trash), every record of that batch that is still undoable ("Undo Sort: 180 screenshots", "Undo Move
+/// to Trash: 12 screenshots"; clean-up spec "batch"). Records undone or marked gone are not in it.
 public struct UndoAction: Equatable, Sendable {
     /// Oldest first.
     public var records: [UndoRecord]
 
     public init(records: [UndoRecord]) { self.records = records }
 
-    /// The newest record belongs to a batch. Until wave 4 adds an undo record kind, only a sort writes batches, so
-    /// `isBatch` means "a sort run" ("Undo Sort: …"); wave 4 must add the kind before its trash batches reach the menu.
+    /// The newest record belongs to a batch: a sort run when its `kind` is `.move` (only a sort writes move batches),
+    /// a clean-up run when it is `.trash`.
     public var isBatch: Bool { records.last?.batch != nil }
+
+    /// The newest record's kind (one run writes one kind), which names the action in the menu (`MenuText.undoItem`).
+    public var kind: UndoKind? { records.last?.kind }
 }
 
 extension ScreenshotProcessor {
@@ -229,8 +233,15 @@ extension ScreenshotProcessor {
         return UndoAction(records: active.filter { $0.batch == batch })
     }
 
+    /// The kinds of the undoable records among `ids` (read before an Undo, so a failure can be worded by kind).
+    public func undoKinds(of ids: [UUID]) -> Set<UndoKind> {
+        let wanted = Set(ids)
+        return Set(((try? undoLog.records()) ?? []).filter { wanted.contains($0.id) }.map(\.kind))
+    }
+
     /// The menu's Undo: the newest record (throws its `UndoError`, as `undoLast()`), or its whole batch newest first
-    /// (`undo(ids:)`: keeps going after a failure and returns the failed ids).
+    /// in one action (`undo(ids:)`: reads the log once, keeps going after a failure and returns the failed ids).
+    /// The index side of a `.trash` record is clean-up ticket 07's (`undo` branches on kind there).
     public func undoLastAction() throws -> UndoBatchResult {
         guard let action = lastUndoAction() else { throw UndoError.nothingToUndo }
         guard action.isBatch else { return UndoBatchResult(restored: [try undo(id: action.records[0].id)], failed: []) }

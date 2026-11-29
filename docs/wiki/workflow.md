@@ -180,6 +180,10 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   - The spec's other calls stand (two jobs, build without secrets / sign without build tools; Sparkle pinned
     2.10.1; `SUAllowsAutomaticUpdates = false`; no design pass, since the UI is one menu row).
   - Before the app work: Parag must create the self-signed certificate and Sparkle's EdDSA keys (spec checklist P1/P2).
+- 2026-11-28 (`2e88dbc`, clean-up ticket 02): **the user-file rule has its written exception.** AGENTS.md "Rules"
+  first bullet and CODING_STANDARDS #1 now allow one thing: Clean Up moving a ticked, confirmed screenshot to the
+  Trash through `FileOrganizer.trash`, with an undo record. Nothing empties the Trash or deletes. Lint rule `trash`
+  enforces the one caller. Details: [clean-up](clean-up.md).
 - 2026-11-28: **Wave 1 ticket 01** opened as draft PR #13 into `t3/wave1-search` (`3e6fb13`): migration 3
   (four text columns, FTS rebuilt with `recognized_text`, weights 10/6/3/1/2/0.5, three indexes),
   `setRecognizedText(…ifContentHash:)`, `newestPendingTextRow()`. Review started.

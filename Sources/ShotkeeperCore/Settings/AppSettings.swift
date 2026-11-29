@@ -103,6 +103,13 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Sort new screenshots into subfolders of `organizedFolder` (Settings → General, "Sort into subfolders").
     /// Applies only when `moveEnabled` is on and `organizedFolder` is set (`SubfolderRule`).
     public var subfolderRule: SubfolderRule = .off
+    /// When Shotkeeper started recording opens (`last_opened_at`, clean-up ticket 04): the first launch with that
+    /// feature, set once by `startCountingOpens(at:)` and never moved. Nil in a settings file from before it. Clean
+    /// Up's Never opened section says "Opens in Shotkeeper recorded since <date>"; nothing is hidden because of it.
+    public var opensRecordedSince: Date?
+    /// How old a screenshot must be for Clean Up's Never opened section (the window's inline picker, clean-up ticket
+    /// 06). Default 3 months; an unknown stored value falls back to it.
+    public var cleanUpAge: CleanUpAge = .default
 
     public var filenameStyle: FilenameStyle {
         get { FilenameStyle(casing: filenameCasing, datePrefix: filenameDatePrefix) }
@@ -113,6 +120,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     public init() {}
+
+    /// Sets `opensRecordedSince` to `date` the first time (the first launch that records opens); later calls change
+    /// nothing. Returns whether it was set now, so the caller saves only then.
+    @discardableResult
+    public mutating func startCountingOpens(at date: Date) -> Bool {
+        guard opensRecordedSince == nil else { return false }
+        opensRecordedSince = date
+        return true
+    }
 
     public static let defaults = AppSettings()
 
@@ -145,6 +161,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case filenameDatePrefix
         case searchShortcut
         case subfolderRule
+        case opensRecordedSince
+        case cleanUpAge
     }
 
     public init(from decoder: Decoder) throws {
@@ -185,6 +203,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         let shortcut = value(.searchShortcut, s.searchShortcut)
         s.searchShortcut = HotKeyRules.problem(with: shortcut) == nil ? shortcut : .defaultSearch
         s.subfolderRule = value(.subfolderRule, s.subfolderRule)
+        s.opensRecordedSince = value(.opensRecordedSince, s.opensRecordedSince)
+        s.cleanUpAge = value(.cleanUpAge, s.cleanUpAge)
         self = s
     }
 

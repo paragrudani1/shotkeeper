@@ -4,6 +4,35 @@ Release notes for Shotkeeper, newest first. Every release needs a `## <version> 
 workflow fails without one (`shotkeeper-cli release-plan`). The section becomes the GitHub Release text and the notes
 in the app's update window. Write paragraphs and `- ` bullets; inline `code` works, other Markdown shows as plain text.
 
+## 0.4.0 (unreleased)
+
+Clean Up…:
+
+- A new Clean Up… item in the menu opens a window that lists screenshots you may not need, in your watched folder and
+  your organized folder. Nothing moves until you tick files, press Move to Trash… and confirm.
+- Duplicates: screenshots that are exact copies of each other, byte for byte, including copies with different dates
+  or names ("Invoice 2.png"). Each group keeps one copy, the one Shotkeeper named and indexed unless you pick another,
+  and the extra copies are ticked for you.
+- Never opened: screenshots older than 1 month, 3 months, 6 months or 1 year (3 months at first) that you never
+  opened in Shotkeeper or, as far as macOS knows, anywhere else. Nothing here is ticked for you. Opening, Quick Look,
+  revealing, copying, dragging out and renaming a screenshot in Shotkeeper count as opening it from this version on.
+- The list says when files changed while it was open, and a screenshot that changed can't be ticked until you check
+  again.
+
+Move to Trash:
+
+- The confirmation says how many files and how much space, and what will be left in place. Each file is checked
+  again right before it moves: a file that changed, or a copy whose kept copy is gone or different, stays where it is.
+- Files are moved to the Trash, never deleted. Shotkeeper never empties the Trash or removes anything from it.
+- Files on network disks are left alone, with the reason "on a network disk". So are files on a disk without a Trash.
+- One toast says what happened and offers Undo All, and the menu's Undo takes back the whole clean-up while the files
+  are in the Trash. Undo puts each screenshot back where it was, with its name, and search shows it again with its
+  title, tags and text, without analyzing it again. If Undo can't put a file back (the Trash was emptied, another file
+  has its name, its folder is gone), it says why and leaves the file where it is.
+- A screenshot you take back out of the Trash yourself shows in search again without being analyzed: right away if
+  you put it in your watched folder, and at the next launch or the next Clean Up check if you put it back where it
+  was in another folder. Put anywhere else, it isn't followed and stays out of search.
+
 ## 0.3.0 (2026-11-29)
 
 Subfolders:

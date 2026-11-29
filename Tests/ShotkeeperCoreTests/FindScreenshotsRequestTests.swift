@@ -229,6 +229,30 @@ final class FindScreenshotsRequestTests: XCTestCase {
         XCTAssertEqual(Set(try names(FindScreenshotsRequest(text: "pending", limit: 50), in: index)), [])
     }
 
+    /// Shortcuts spec story 19: a screenshot Clean Up moved to the Trash is never returned, although its file still
+    /// exists there. No code of the action's own does this: `ScreenshotIndex.searchSQL`'s `s.status = 'done'` does.
+    func testATrashedRowIsNeverReturnedThoughItsFileExistsInTheTrash() throws {
+        let index = try self.index([shot("kept receipt"), shot("older receipt") { $0.processedAt = at("2026-11-20T12:00:00Z") }])
+        let trashed = try index.save(shot("trashed receipt") { $0.processedAt = at("2026-11-21T15:00:00Z") })
+        XCTAssertTrue(try index.markTrashed(id: trashed, trashPath: "/Users/parag/.Trash/trashed receipt.png"))
+        let inTrash = try index.save(shot("saved trashed receipt") {
+            $0.status = .trashed
+            $0.trashedFrom = self.path("saved trashed receipt")
+        })
+        XCTAssertGreaterThan(inTrash, 0)
+
+        for request in [FindScreenshotsRequest(limit: 50), FindScreenshotsRequest(text: "trashed", limit: 50),
+                        FindScreenshotsRequest(text: "receipt", limit: 50), FindScreenshotsRequest(limit: 1),
+                        FindScreenshotsRequest(date: .today, limit: 50)] {
+            let names = try names(request, in: index)  // every file exists, the trashed ones too
+            XCTAssertFalse(names.contains("trashed receipt"), "\(request)")
+            XCTAssertFalse(names.contains("saved trashed receipt"), "\(request)")
+        }
+        XCTAssertEqual(try names(FindScreenshotsRequest(), in: index), ["kept receipt"], "the newest one skips the trashed row")
+        XCTAssertEqual(try names(FindScreenshotsRequest(text: "receipt", limit: 50), in: index).sorted(),
+                       ["kept receipt", "older receipt"])
+    }
+
     func testAnIndexErrorIsThrown() throws {
         let dir = try TempDir()
         let url = dir.url.appendingPathComponent("index.sqlite")

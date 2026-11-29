@@ -77,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let isDefault = (notification.userInfo?[NSApplication.launchIsDefaultUserInfoKey] as? Bool).map { String($0) } ?? "absent"
         Self.launchLog.info("Launch is default: \(isDefault, privacy: .public)")
         let coordinator = self.coordinator
-        let undo: ([UUID]) -> ToastContent = { ids in coordinator.fileActions.undo(ids: ids) }
+        let undo: @MainActor ([UUID]) async -> ToastContent? = { ids in await coordinator.fileActions.undo(ids: ids) }
         let rename: (RenamedToast, String) -> Result<RenamedToast, UserFacingProblem> = { toast, name in
             coordinator.fileActions.rename(toast, to: name)
         }
@@ -116,6 +116,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                      openRouterModel: request.openRouterModel)
         }
         searchPanel.resultActions.fixSettings = { [weak self] in self?.showSettings(tab: .model) }
+        searchPanel.resultActions.recordOpened = { rowID, action in
+            coordinator.fileActions.recordOpened(rowID: rowID, after: action)
+        }
         searchPanel.resultActions.undoRecord = { id in try coordinator.fileActions.undoFromSearch(recordID: id) }
         coordinator.onAnalyzeAgainJobs = { [weak self] jobs in self?.searchPanel.resultActions.analyzeAgainJobsChanged(jobs) }
         coordinator.onAnalyzeAgainResult = { [weak self] rowID, result in
@@ -190,6 +193,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return String(bytes: bytes, encoding: .macOSRoman) ?? String(code)
     }
 
+    /// Quitting while files move (a Move to Trash run, a sort, an Undo) waits for them, so the app never exits between
+    /// a move and its undo record (final review of PR 65, S4): `.terminateLater`, then `FileActions.finishForQuit()`
+    /// stops a run after the file in hand (an Undo runs to its end), then `reply(toApplicationShouldTerminate: true)`
+    /// (Apple: https://developer.apple.com/documentation/appkit/nsapplicationdelegate/applicationshouldterminate(_:)).
+    /// Sparkle's install and relaunch comes through here too: its installer sends the app a quit Apple event
+    /// (`NSRunningApplication.terminate`, "which gives the application or user a chance to delay or cancel the
+    /// request": Sparkle 2.10.1 `Sparkle/InstallerProgress/InstallerProgressAppController.m`, `sendTerminationSignal`)
+    /// and installs once the process has exited (`Sparkle/Autoupdate/AppInstaller.m`,
+    /// `listenForTerminationWithCompletion:`). Logout and restart send the same event.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let fileActions = coordinator.fileActions
+        guard fileActions.isMovingFiles else { return .terminateNow }
+        Task { @MainActor in
+            await fileActions.finishForQuit()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         // A token typed in Settings and not yet saved is written now (synchronously), before the app exits.
         coordinator.commitAllSecretDrafts()
@@ -220,12 +242,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .recent(let id):
             guard let item = coordinator.recentItems.first(where: { $0.id == id }) else { return }
             let url = URL(fileURLWithPath: item.path)
+            // Recorded only when the file is still there (clean-up ticket 04: "after it succeeds"; review of PR 55).
+            let exists = FileManager.default.fileExists(atPath: url.path)
             if reveal { WorkspaceActions.reveal(url) } else { WorkspaceActions.open(url) }
-        case .undo: coordinator.fileActions.undoLast()
+            if exists { coordinator.fileActions.recordOpened(rowID: id, after: reveal ? .reveal : .open) }
+        case .undo: coordinator.fileActions.startUndoLast()
         case .pause: coordinator.pause(minutes: 10)
         case .resume: coordinator.resume()
         case .processExisting: Task { _ = await coordinator.capture.processExistingScreenshots() }
+        case .cleanUp: showCleanUp()
         case .stopSorting: coordinator.fileActions.sorting.stop()
+        case .stopMovingToTrash: coordinator.fileActions.cleanUp.stopMoving()
         case .readExistingText: confirmReadExistingText()
         case .stopReadingText: Task { await coordinator.existingText.stop() }
         case .search: showSearch()
@@ -256,6 +283,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         Task { await coordinator.existingText.start() }
+    }
+
+    /// "Clean Up…" (clean-up design §4): opens the window, or brings it to the front (`WindowPresenter.showCleanUp`).
+    func showCleanUp() {
+        let actions = CleanUpWindowActions(
+            openSettings: { [weak self] in self?.showSettings(tab: .general) },
+            processExisting: { [coordinator] in Task { _ = await coordinator.capture.processExistingScreenshots() } },
+            close: { [weak windows] in windows?.close(id: CleanUpView.windowID) })
+        windows.showCleanUp(check: coordinator.fileActions.cleanUp, actions: actions)
     }
 
     /// - Parameter tab: switch to this tab, also when the window is already open.

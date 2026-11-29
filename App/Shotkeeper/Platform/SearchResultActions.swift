@@ -44,6 +44,10 @@ final class SearchResultActions {
     var undoRecord: @MainActor (UUID) throws -> URL = { _ in throw FileActions.indexNotOpen }
     /// The last rename (tests await it).
     private(set) var renameRequest: Task<Void, Never>?
+    /// Records that the user opened row `id` (`FileActions.recordOpened(rowID:after:)`, core decides which actions
+    /// count), called once per counted action, after it succeeded: Open, Reveal, Copy Image, Copy Text, Quick Look,
+    /// a drag out. Edit name and Analyze Again record in `FileActions` and the coordinator. Set by the app delegate.
+    var recordOpened: @MainActor (Int64, ScreenshotAction) -> Void = { _, _ in }
     /// Where Copy Image and Copy Text write (tests use a private one).
     var pasteboard: NSPasteboard = .general
 
@@ -55,12 +59,14 @@ final class SearchResultActions {
     func open(_ url: URL) {
         guard fileStillExists(url) else { return }
         WorkspaceActions.open(url)
+        opened(url, .open)
         hidePanel()
     }
 
     func reveal(_ url: URL) {
         guard fileStillExists(url) else { return }
         WorkspaceActions.reveal(url)
+        opened(url, .reveal)
         hidePanel()
     }
 
@@ -70,8 +76,26 @@ final class SearchResultActions {
             report(SearchWindowState.copyFailedMessage)
             return
         }
+        opened(url, .copyImage)
         model.showCopied()
         announce("Copied")
+    }
+
+    /// Quick Look opened on the selected result (Space or ⌘Y; `SearchPanelController`). Moving the selection while
+    /// it shows is not an open.
+    func quickLookOpened() {
+        if let id = model.selected?.id { recordOpened(id, .quickLook) }
+    }
+
+    /// A result (row or preview image) was dragged out and the drop was accepted.
+    func draggedOut(_ url: URL) {
+        opened(url, .dragOut)
+    }
+
+    /// Records an open of the listed result at `url` (a click acts on the row clicked, which may not be selected).
+    private func opened(_ url: URL, _ action: ScreenshotAction) {
+        guard let id = model.state.items.first(where: { $0.path == url.path })?.id else { return }
+        recordOpened(id, action)
     }
 
     /// ⇧⌘C, by the selection's text status (core `CopyTextOutcome`). A row still being read, or never read (read now),
@@ -108,6 +132,7 @@ final class SearchResultActions {
         case .copy(let text):
             // The text goes to the pasteboard only; never into a log or a message.
             guard WorkspaceActions.copyText(text, to: pasteboard) else { return report(SearchWindowState.textFailedMessage) }
+            if let id = model.selected?.id { recordOpened(id, .copyText) }  // a late copy is still for the selection
             model.showTextCopied()
             announce(SearchWindowState.Announcement.textCopied)
         case .noText:

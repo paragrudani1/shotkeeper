@@ -130,7 +130,9 @@ enum ToastPlacement {
 @MainActor
 final class ToastController {
     struct Handlers {
-        var undo: (_ ids: [UUID]) -> ToastContent
+        /// The toast's Undo: the toast to show next, or nil when nothing started (another Undo still runs). Async: the
+        /// files move off the main actor (final review of PR 65, S2).
+        var undo: @MainActor (_ ids: [UUID]) async -> ToastContent?
         var rename: (_ toast: RenamedToast, _ name: String) -> Result<RenamedToast, UserFacingProblem>
         /// Use This Name on an Analyze Again toast (design §7).
         var useSuggestedName: (_ toast: RenamedToast) -> Result<RenamedToast, UserFacingProblem>
@@ -203,18 +205,35 @@ final class ToastController {
                      fixSettings: { [weak self] in
                          self?.dismiss()
                          self?.handlers.fixSettings()
-                     })
+                     },
+                     reveal: { [weak self] in self?.revealInFinder() })
     }
 
-    func undo() {
+    /// "Reveal in Finder" on a "Can't move back" toast (clean-up ticket 09): Finder selects the files in the Trash.
+    /// Not an open of a screenshot (nothing is recorded).
+    func revealInFinder() {
+        guard case .error(let toast)? = model.content, !toast.revealPaths.isEmpty else { return }
+        dismiss()
+        WorkspaceActions.reveal(toast.revealPaths.map { URL(fileURLWithPath: $0) })
+    }
+
+    /// The toast's Undo / Undo All: shows the next toast once the files are back (returned for tests). A second click
+    /// while they move starts nothing (`FileActions.startUndo` answers nil).
+    @discardableResult
+    func undo() -> Task<Void, Never>? {
         let ids: [UUID]
         switch model.content {
         case .renamed(let toast)?: ids = toast.undoRecordIDs
         case .batch(let toast)?: ids = toast.undoRecordIDs
-        default: return
+        case .trashed(let toast)?: ids = toast.undoRecordIDs
+        default: return nil
         }
-        guard !ids.isEmpty else { return }
-        show(handlers.undo(ids), on: nil)
+        guard !ids.isEmpty else { return nil }
+        let undo = handlers.undo
+        return Task { @MainActor [weak self] in
+            guard let next = await undo(ids) else { return }
+            self?.show(next, on: nil)
+        }
     }
 
     func beginEdit() {

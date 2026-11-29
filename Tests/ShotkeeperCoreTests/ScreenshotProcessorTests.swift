@@ -411,6 +411,33 @@ final class ScreenshotProcessorTests: XCTestCase {
         XCTAssertNotNil(try index.lookup(byPath: moved.standardizedFileURL.path), "index follows the move")
     }
 
+    /// Clean-up: a fresh copy of a screenshot whose row is trashed is processed as new, not skipped as
+    /// `.alreadyIndexed`; the trashed row stays for Undo.
+    func testAFreshCopyOfATrashedScreenshotIsProcessed() async throws {
+        settings.mutate { $0.renameEnabled = false }
+        let source = try screenshot()
+        let analyzer = StubAnalyzer([.success(analysis(title: "Invoice")), .success(analysis(title: "Invoice"))])
+        _ = try await processor(analyzer).process(source)
+        let first = try XCTUnwrap(index.lookup(byPath: source.standardizedFileURL.path))
+        XCTAssertTrue(try index.recordOpened(id: first.id, at: now))
+        let trash = dir.url.appendingPathComponent("Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+        let trashed = trash.appendingPathComponent(shotName)
+        try FileManager.default.moveItem(at: source, to: trashed)
+        XCTAssertTrue(try index.markTrashed(id: first.id, trashPath: trashed.path))
+
+        let copy = try screenshot()
+        let outcome = try await processor(analyzer).process(copy)
+        guard case .processed = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(analyzer.calls.get.count, 2, "analyzed as new")
+        let fresh = try XCTUnwrap(index.lookup(byPath: copy.standardizedFileURL.path))
+        XCTAssertNotEqual(fresh.id, first.id)
+        XCTAssertEqual(fresh.status, .done)
+        XCTAssertNil(fresh.lastOpenedAt, "a new row starts never opened")
+        XCTAssertNil(fresh.trashedFrom)
+        XCTAssertEqual(try index.lookup(id: first.id)?.status, .trashed, "the trashed row is kept")
+    }
+
     func testMissingFileIsSkipped() async throws {
         let outcome = try await processor(StubAnalyzer(analysis(title: "x"))).process(dir.url.appendingPathComponent("gone.png"))
         XCTAssertEqual(outcome, .skipped(.missing))

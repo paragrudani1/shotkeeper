@@ -8,7 +8,7 @@ import XCTest
 /// the `Shotkeeper-ui-snapshots` artifact. See docs/wiki/macos-ci.md ("UI snapshots").
 ///
 /// One file per screen (`ToastSnapshots.swift`, `MenuSnapshots.swift`, `SearchSnapshots.swift`, `SetupSnapshots.swift`,
-/// `SettingsSnapshots.swift`), each with its catalog, its fixtures (`extension Fixtures`) and one test. To add a
+/// `SettingsSnapshots.swift`, `CleanUpSnapshots.swift`), each with its catalog, its fixtures (`extension Fixtures`) and one test. To add a
 /// state: add ONE line to that screen's `all`, e.g.
 ///     UISnapshot("search-empty") { SearchView(...) },
 /// A new screen gets its own file and one line in `UISnapshotCatalog.all`.
@@ -16,6 +16,7 @@ import XCTest
 enum UISnapshotCatalog {
     static var all: [UISnapshot] {
         ToastSnapshots.all + MenuSnapshots.all + SearchSnapshots.all + SetupSnapshots.all + SettingsSnapshots.all
+            + CleanUpSnapshots.all
     }
 
     /// `SHOTKEEPER_SNAPSHOT_DIR` (CI passes it as `TEST_RUNNER_SHOTKEEPER_SNAPSHOT_DIR`), else /tmp.

@@ -40,6 +40,15 @@ Lives at `docs/wiki/`, following the convention the user agreed for team-pulse o
   snapshots checked, real-Mac checks in one list, not run (Parag: release 0.3.0, feedback instead) (2026-11-28); PR 48 final review:
   Pause refuses and drops Analyze Again, no menu Undo mid-sort, `place` reverts an unrecorded move, rule Off keeps
   subfolders, Sort Existing skips a watched folder inside the organized folder (2026-11-28).
+- [clean-up](clean-up.md): wave 4 Clean Up (duplicates, Never opened, Move to Trash with Undo All), tickets 01–10
+  (2026-11-28/29): the Trash choke point `FileOrganizer.trash` and the written exception (AGENTS.md, CODING_STANDARDS
+  #1, lint rule `trash`); migrations 5 (`last_opened_at`, `trashed_from`) and 6 (partial index on `trashed_from`), the
+  `trashed` status and the "every entry point requires `done`" rule; which actions count as an open; the plan, scope,
+  hard links and hidden folders; the confirmed-dry-run rule; changed rows locked until Check Again; key routing through
+  `CleanUpKeyMap`; Undo's error order and reconcile (`EPERM` and unmounted disks never count as emptied); ticket 10:
+  main merged, every story and design departure checked, **network disks left in place instead of real-Mac check 4**,
+  the put-back hook for an open window, alert snapshots at their real size, and every real-Mac check in one list, not
+  run (Parag: release 0.4.0 without manual QA, user feedback instead).
 - [shortcuts-spotlight](shortcuts-spotlight.md): wave 3 (Shortcuts actions, Spotlight): Parag's D1 = macOS 15
   and D2 = rely on macOS Spotlight (no Core Spotlight), `[IntentFile]` not `FileEntity`, the privacy rules (on the
   Mac, no `UploadConsent`, counts and timings only in logs); ticket 02's core `FindScreenshotsRequest`, the

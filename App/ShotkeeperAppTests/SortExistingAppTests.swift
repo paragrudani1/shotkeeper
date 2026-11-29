@@ -45,7 +45,7 @@ final class SortExistingAppTests: TempDirectoryTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: organized.appendingPathComponent("Receipts/Invoice.png").path))
         XCTAssertEqual(MenuViewState.make(from: coordinator).undoTitle, "Undo Sort: 2 screenshots")
 
-        coordinator.fileActions.undoLast()
+        await coordinator.fileActions.undoLast()
         guard case .restored(let restored)? = toasts.last else { return XCTFail("the Moved back toast") }
         XCTAssertEqual(restored.label, "Moved back")
         XCTAssertEqual(restored.title, "2 screenshots are back where they were")
@@ -67,7 +67,7 @@ final class SortExistingAppTests: TempDirectoryTestCase {
         guard case .batch(let toast)? = toasts.last else { return XCTFail("the summary toast") }
         XCTAssertEqual(toast.title, "Sorted 2 screenshots")
 
-        coordinator.fileActions.undoLast()
+        await coordinator.fileActions.undoLast()
         guard case .restored(let restored)? = toasts.last else { return XCTFail("the Moved back toast") }
         XCTAssertEqual(restored.label, "Moved back")
         XCTAssertEqual(toasts.count, 2)
@@ -86,7 +86,7 @@ final class SortExistingAppTests: TempDirectoryTestCase {
         let running = MenuViewState.make(from: coordinator)
         XCTAssertFalse(running.canUndo)
         XCTAssertFalse(running.rows.contains(.undo), "⌘Z does nothing either")
-        coordinator.fileActions.undoLast()
+        await coordinator.fileActions.undoLast()
         XCTAssertTrue(FileManager.default.fileExists(atPath: organized.appendingPathComponent("Receipts/Invoice.png").path),
                       "nothing undone")
 

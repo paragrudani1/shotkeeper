@@ -6,26 +6,48 @@ import SwiftUI
 @MainActor
 final class WindowPresenter {
     private var windows: [String: NSWindow] = [:]
+    private var closeObservers: [String: any NSObjectProtocol] = [:]
 
-    func show<Content: View>(id: String, title: String, size: NSSize, resizable: Bool = true,
+    /// - Parameters:
+    ///   - minSize: the smallest content size the user can resize to; nil leaves AppKit's default.
+    ///   - frameAutosaveName: remembers the window's frame between openings and launches.
+    ///   - onClose: called every time the window closes, however it is closed: `close(id:)`, the close button,
+    ///     File > Close (⌘W from the main menu). Set when the window is built; a later `show` keeps the first one.
+    ///   - commandKeys: sees the window's ⌘ keys before SwiftUI and the main menu (`CommandKeyWindow`); true consumes
+    ///     the key. Set when the window is built.
+    func show<Content: View>(id: String, title: String, size: NSSize, resizable: Bool = true, minSize: NSSize? = nil,
+                             frameAutosaveName: String? = nil, onClose: (@MainActor () -> Void)? = nil,
+                             commandKeys: (@MainActor (NSEvent) -> Bool)? = nil,
                              @ViewBuilder content: () -> Content) {
         if let window = windows[id] {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
             return
         }
-        let window = NSWindow(contentViewController: NSHostingController(rootView: content()))
+        let window = CommandKeyWindow(contentViewController: NSHostingController(rootView: content()))
+        window.commandKeyHandler = commandKeys
         window.title = title
         window.styleMask = resizable ? [.titled, .closable, .miniaturizable, .resizable] : [.titled, .closable, .miniaturizable]
         window.isReleasedWhenClosed = false
         window.setContentSize(size)
+        if let minSize { window.contentMinSize = minSize }
         window.center()
+        if let frameAutosaveName { window.setFrameAutosaveName(frameAutosaveName) }  // applies a saved frame
         windows[id] = window
+        if let onClose {
+            // Posted synchronously on the main thread by `NSWindow.close`, which every close path ends in.
+            closeObservers[id] = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification, object: window, queue: nil
+            ) { _ in MainActor.assumeIsolated { onClose() } }
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
 
     func isShown(id: String) -> Bool { windows[id]?.isVisible == true }
+
+    /// The window shown for `id`, also after the close button closed it (tests send it events).
+    func window(id: String) -> NSWindow? { windows[id] }
 
     /// Brings a shown (or minimized) window to the front, keeping its content. False when it is closed or was never
     /// shown.
@@ -41,6 +63,24 @@ final class WindowPresenter {
     func close(id: String) {
         windows[id]?.close()
         windows[id] = nil
+        if let observer = closeObservers.removeValue(forKey: id) { NotificationCenter.default.removeObserver(observer) }
+    }
+}
+
+/// A window whose ⌘ keys go to `commandKeyHandler` first. AppKit offers a ⌘ key to the key window's
+/// `performKeyEquivalent` before the main menu (Cocoa Event Handling Guide, "Handling Key Equivalents"), so the window's
+/// keys win over the menu's Select All and Close, and the match is exact: SwiftUI `keyboardShortcut` buttons on one
+/// letter with and without ⇧ can run the wrong one (`CleanUpKeyMap`, docs/wiki/clean-up.md "Key routing").
+final class CommandKeyWindow: NSWindow {
+    var commandKeyHandler: (@MainActor (NSEvent) -> Bool)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // The IME guard (appkit-gotchas): keys belong to an input method while it composes.
+        let composing = (firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false
+        // With a sheet attached (Move to Trash's question), the keys are the sheet's: ⌘A or ⌘⌫ must not change the
+        // window under it.
+        if event.type == .keyDown, !composing, attachedSheet == nil, commandKeyHandler?(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
     }
 }
 

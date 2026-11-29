@@ -29,6 +29,8 @@ extension ScreenshotProcessor {
         /// Every rename/move failed: the file kept its name and place (note "kept name: rename failed (…)").
         /// Analyze Again reports that as `TitleKeptReason.renameFailed`.
         var failed = false
+        /// The put-back rule brought a trashed row back for this file (`putBackIfReturnedFromTrash`).
+        var putBackFromTrash = false
     }
 
     /// The pipeline's move rule: nil when moving is off or no organized folder is set (the file stays in its folder);

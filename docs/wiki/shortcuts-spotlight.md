@@ -424,3 +424,8 @@ On `t3/wave3` at `635ac44` (merge of main with docs PR 51 first, then one fix co
   the ticket 03 real-Mac check above and stay until then (PR 52 final review).
 - Still open from the list above: `supportedModes` in the metadata output, a `FrontAppTracker` fallback seam, Esc
   burying Settings.
+- 2026-11-29: **story 19 closed** on `t3/cleanup` (the merge of main, which has wave 3, into clean-up, which has
+  ticket 01's `trashed` status). `FindScreenshotsRequestTests.testATrashedRowIsNeverReturnedThoughItsFileExistsInTheTrash`:
+  a row moved by `markTrashed` and a row saved as `trashed` are left out of every request (blank, text, newest one,
+  today) while `fileExists` says yes for every file, the Trash ones too. No code change: the only filter is still
+  `s.status = 'done'` in `ScreenshotIndex.searchSQL`. The list item 19 above stays as written then.

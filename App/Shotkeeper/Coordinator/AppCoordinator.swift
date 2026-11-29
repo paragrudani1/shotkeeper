@@ -145,6 +145,15 @@ final class AppCoordinator {
         capture.host = self
         fileActions.host = self
         fileActions.sorting.watchedFolder = { [weak self] in self?.capture.folderToWatch }
+        // Clean Up's scope: the organized folder from the settings snapshot, the watched folder and its screenshot
+        // names from the watcher (clean-up spec "Where clean-up looks").
+        fileActions.cleanUp.scope = { [weak self] in
+            guard let self else { return nil }
+            let watched = self.capture.cleanUpWatchedFolder
+            return CleanUpScope(settings: self.settings, watchedFolder: watched.folder, detector: watched.detector)
+        }
+        fileActions.cleanUp.ageSetting = { [weak self] in self?.settings.cleanUpAge ?? .default }
+        fileActions.cleanUp.saveAge = { [weak self] age in self?.updateSettings { $0.cleanUpAge = age } }
         existingText.host = self
 
         openStorage()
@@ -245,6 +254,15 @@ final class AppCoordinator {
                 index: index, undoLog: undoLog)
             self.processor = processor
             fileActions.processor = processor
+            fileActions.cleanUp.index = index  // the Clean Up list's out-of-date feed (clean-up ticket 08)
+            // The first launch that can record opens says so once (clean-up ticket 04); never moved later.
+            var counting = settings
+            if counting.startCountingOpens(at: Date()) {
+                settings = counting  // also in memory: a later Settings change saves from this value
+                do { try settingsStore.save(counting) } catch {
+                    lastMessage = "Could not save settings: \(StatusText.describe(error))"
+                }
+            }
             textRunner = TextRecognitionRunner(index: index, recognizer: VisionTextRecognizer())
             existingText.attach(index: index, stateFile: AppPaths.readExistingTextFile(in: supportDirectory))
         } catch {
@@ -268,7 +286,18 @@ final class AppCoordinator {
             await existingText.resume()
             await textRunner?.start()
         }
+        reconcileTrash()
         startWatchingIfReady()
+    }
+
+    /// At launch (clean-up ticket 09): settles rows of files Clean Up moved to the Trash that left it some other way
+    /// (emptied, Finder's Put Back), off the main actor; then the menu's Undo target follows its `gone` lines.
+    private func reconcileTrash() {
+        guard let processor else { return }
+        Task { [weak self] in
+            await Task.detached { processor.reconcileTrash() }.value
+            self?.refreshHistory()
+        }
     }
 
     /// Starts the watcher (and re-queues interrupted work) once services run and the backend is usable.
@@ -321,6 +350,7 @@ final class AppCoordinator {
             Task { await queue.setRequestsPerMinute(rate) }
         }
         if new.watchedFolderOverride != old.watchedFolderOverride { capture.watchedFolderSettingChanged() }
+        fileActions.cleanUp.settingsChanged()  // the folders Clean Up's list was made from (clean-up ticket 08)
         if new.idleTimeoutMinutes != old.idleTimeoutMinutes {
             let minutes = new.idleTimeoutMinutes
             Task { await localRuntime.setIdleTimeout(minutes: minutes) }
@@ -552,6 +582,7 @@ final class AppCoordinator {
     /// One pipeline event, on the main actor. Internal so tests can drive it without a model.
     func handle(_ event: ScreenshotEvent, now: Date = Date()) {
         for observer in eventObservers.values { observer(event) }
+        if case .processed(let report) = event, report.putBackFromTrash { fileActions.cleanUp.fileCameBackFromTrash() }
         if case .processed(let report) = event, case .processed = report.outcome {
             message.clearAfterSuccess()
             refreshHistory()
@@ -565,8 +596,9 @@ final class AppCoordinator {
                 onRenameSound?()
             }
             if settings.showRenameToast { onToast?(content) }
-        case .error, .restored:
+        case .error, .restored, .trashed:
             // Errors are shown even with rename toasts off: the setting is about confirmations, not problems.
+            // (`.trashed` never comes from the pipeline; a Move to Trash run shows its toast through `showToast`.)
             onToast?(content)
         }
     }
@@ -825,6 +857,7 @@ extension AppCoordinator {
             analyzeAgain.finished(rowID)
             switch report.outcome {
             case .updated:
+                fileActions.recordOpened(rowID: rowID, after: .analyzeAgain)  // counts once its result is saved
                 message.clearAfterSuccess()
                 refreshHistory()  // the menu's "Undo: <new title>"
             case .notSaved(.some, _, _):

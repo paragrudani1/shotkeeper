@@ -5,6 +5,8 @@ public enum ToastContent: Equatable, Sendable {
     case renamed(RenamedToast)
     case restored(RestoredToast)
     case batch(BatchToast)
+    /// The summary of a clean-up Move to Trash run (`TrashText.toast`).
+    case trashed(TrashToast)
     case error(ErrorToast)
 }
 
@@ -171,26 +173,41 @@ public struct RestoredToast: Equatable, Sendable {
     /// "Moved back" (wave 2 design §7): the undone records came from a sort, or each only moved its file (same name,
     /// other folder).
     public var movedBack: Bool
-    /// The undone records came from one sort run (they share one `UndoRecord.batch`): "will not sort these files
-    /// again". A sort that hit a clash ("Invoice 2.png") is still a sort, so its toast still says "Moved back".
+    /// The undone records came from one sort run (they share one `UndoRecord.batch` and are `.move` records): "will
+    /// not sort these files again". A sort that hit a clash ("Invoice 2.png") is still a sort, so its toast still says "Moved back".
     public var fromSort: Bool
+    /// Every undone record was a move to the Trash (clean-up design §8 "Moved back"): "back where they were", and
+    /// nothing about Shotkeeper leaving them alone (putting a file back from the Trash doesn't flag it).
+    public var fromTrash: Bool
+    /// `fromTrash`: how many came back with their search entry (`UndoBatchResult.backInSearch`); the batch subline
+    /// says "in search again" only when over 0.
+    public var backInSearch: Int
+    /// `fromTrash`: why each file that didn't come back failed (`UndoBatchResult.failures`), for the subline's
+    /// reasons (clean-up ticket 09). Empty: the general line.
+    public var failures: [UndoFailure]
 
     public init(restoredPaths: [String], failedCount: Int = 0) {
         self.restoredPaths = restoredPaths
         self.failedCount = failedCount
         movedBack = false
         fromSort = false
+        fromTrash = false
+        backInSearch = 0
+        failures = []
     }
 
-    /// From the undone records: "Moved back" for a sort run, or when no name changed.
-    public init(restored: [UndoRecord], failedCount: Int = 0) {
+    /// From the undone records: "Moved back" for a sort run, a clean-up run, or when no name changed.
+    public init(restored: [UndoRecord], failedCount: Int = 0, backInSearch: Int = 0, failures: [UndoFailure] = []) {
         self.init(restoredPaths: restored.map(\.from), failedCount: failedCount)
+        fromTrash = !restored.isEmpty && restored.allSatisfy { $0.kind == .trash }
+        self.backInSearch = backInSearch
+        self.failures = failures
         // Decided by where the records came from, not by each one's names: a sort's "Name 2" clash renamed that
-        // file, yet Undo All of the sort is still "Moved back" (review of PR #41). Until wave 4 adds an undo record
-        // kind, only a sort writes a batch.
+        // file, yet Undo All of the sort is still "Moved back" (review of PR #41). Only a sort writes a batch of
+        // `.move` records; the wording for `.trash` records is clean-up ticket 07's.
         let batches = Set(restored.map(\.batch))
-        fromSort = batches.count == 1 && !batches.contains(nil)
-        movedBack = fromSort || (!restored.isEmpty && restored.allSatisfy {
+        fromSort = batches.count == 1 && !batches.contains(nil) && restored.allSatisfy { $0.kind == .move }
+        movedBack = fromSort || fromTrash || (!restored.isEmpty && restored.allSatisfy {
             let from = URL(fileURLWithPath: $0.from), to = URL(fileURLWithPath: $0.to)
             return from.lastPathComponent == to.lastPathComponent
                 && from.deletingLastPathComponent().path != to.deletingLastPathComponent().path
@@ -214,6 +231,19 @@ public struct RestoredToast: Equatable, Sendable {
             : "Restored \(restoredPaths.count) of \(MenuText.screenshots(total))"
     }
     public var subline: String {
+        if fromTrash {
+            if failedCount > 0 {
+                // Each reason in its own words (ticket 09, design §8); the general line when a reason is unknown
+                // (e.g. a record undone meanwhile), neutral because a file may still be in the Trash.
+                if failures.count == failedCount, let reasons = MoveBackText.partialSubline(failures) { return reasons }
+                return "\(failedCount) couldn't be moved back; any still in the Trash stay there."
+            }
+            if isSingle {
+                let folder = URL(fileURLWithPath: restoredPaths[0]).deletingLastPathComponent().lastPathComponent
+                return "Back in “\(folder)”."
+            }
+            return backInSearch > 0 ? "They're in search again with their titles and tags." : "They're back as they were."
+        }
         if movedBack {
             if failedCount > 0 { return "\(failedCount) could not be moved back: moved, renamed or name taken" }
             if isSingle {
@@ -227,6 +257,15 @@ public struct RestoredToast: Equatable, Sendable {
     }
 }
 
+extension RestoredToast {
+    /// Every record of an Undo failed, so nothing came back: why, by the records' kind. A Trash record's file may still
+    /// be in the Trash (`UndoError.cannotMoveBack`), so it isn't "moved or renamed since". For `.trash` records with
+    /// known reasons the app shows `MoveBackText.errorToast` instead (ticket 09); this is its fallback.
+    public static func nothingUndone(fromTrash: Bool) -> String {
+        fromTrash ? "none could be moved back; any still in the Trash stay there" : "the files were moved or renamed since"
+    }
+}
+
 extension ToastContent {
     /// Shown even when "Show a toast after each rename" is off. That setting is about confirmations of automatic
     /// renames; a sort the user started always shows its result (chief of staff, 2026-11-28): the sort's summary,
@@ -236,7 +275,9 @@ extension ToastContent {
         switch self {
         case .error: return true
         case .batch(let toast): return toast.kind == .sorted
-        case .restored(let toast): return toast.fromSort
+        // Clean-up: the user asked for this move and its Undo (clean-up design §8).
+        case .trashed: return true
+        case .restored(let toast): return toast.fromSort || toast.fromTrash
         // The user asked to analyze this one screenshot again: the answer is not an unrequested confirmation.
         case .renamed(let toast): return toast.analyzedAgain != nil
         }
@@ -246,7 +287,9 @@ extension ToastContent {
     /// finished sort. Nil for the others, which VoiceOver reads from the toast itself.
     public var announcement: String? {
         switch self {
+        case .restored(let toast) where toast.fromTrash: return "\(toast.label). \(toast.title)"
         case .restored(let toast) where toast.movedBack: return toast.label
+        case .trashed(let toast): return "\(toast.title). \(toast.subline)"
         case .batch(let toast) where toast.kind == .sorted: return toast.title
         case .renamed(let toast) where toast.analyzedAgain != nil: return toast.accessibilityLabel
         default: return nil
@@ -314,6 +357,8 @@ public struct BatchToast: Equatable, Sendable {
 public struct ErrorToast: Equatable, Sendable {
     public enum Action: String, Equatable, Sendable {
         case rename, undo, sort
+        /// A Move to Trash run moved nothing: "No screenshots were moved to the Trash: …" (clean-up design §8).
+        case trash
         /// Analyze Again threw: "Could not analyze again: …".
         case analyzeAgain
         /// Analyze Again was refused: "Not analyzed: …".
@@ -322,14 +367,20 @@ public struct ErrorToast: Equatable, Sendable {
         case analyzeAgainDropped
         /// Analyze Again's result was not saved and the file was not moved: "Not saved: …".
         case notSaved
+        /// Undo couldn't put files back from the Trash (clean-up ticket 09, design §8 "Can't move back"): the
+        /// problem's message is the whole title, already in sentences (`MoveBackText.errorToast`).
+        case moveBack
     }
 
     public var action: Action
     public var problem: UserFacingProblem
+    /// Files in the Trash that "Reveal in Finder" selects (design §8: name taken, folder gone); empty for no button.
+    public var revealPaths: [String]
 
-    public init(_ action: Action, _ problem: UserFacingProblem) {
+    public init(_ action: Action, _ problem: UserFacingProblem, revealPaths: [String] = []) {
         self.action = action
         self.problem = problem
+        self.revealPaths = revealPaths
     }
 
     /// "Could not rename: Cloudflare API token is not set"
@@ -338,14 +389,20 @@ public struct ErrorToast: Equatable, Sendable {
         case .rename: return "Could not rename: \(problem.message)"
         case .undo: return "Could not undo: \(problem.message)"
         case .sort: return "Could not sort: \(problem.message)"
+        case .trash: return "No screenshots were moved to the Trash: \(problem.message)."
         case .analyzeAgain: return "Could not analyze again: \(problem.message). The screenshot is unchanged."
         case .notAnalyzed: return "Not analyzed: \(problem.message)."
         case .analyzeAgainDropped: return "The destination changed. Analyze again."
         case .notSaved: return "Not saved: \(problem.message). Analyze again to try once more."
+        case .moveBack: return problem.message
         }
     }
     /// "Fix Settings…" when the fix is in Settings, else nil.
     public var fixTitle: String? { problem.needsSettings ? "Fix Settings…" : nil }
+    /// "Reveal in Finder" when there are files to show in the Trash (design §8: the error toast's button slot).
+    public var revealTitle: String? { revealPaths.isEmpty || fixTitle != nil ? nil : "Reveal in Finder" }
+    /// The title's line limit: "Can't move back" titles are up to three sentences (design §8).
+    public var titleLineLimit: Int { action == .moveBack ? 6 : 3 }
 }
 
 /// What the pipeline reports to the toast.
