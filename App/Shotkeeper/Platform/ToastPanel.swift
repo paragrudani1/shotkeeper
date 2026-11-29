@@ -211,6 +211,7 @@ final class ToastController {
         switch model.content {
         case .renamed(let toast)?: ids = toast.undoRecordIDs
         case .batch(let toast)?: ids = toast.undoRecordIDs
+        case .trashed(let toast)?: ids = toast.undoRecordIDs
         default: return
         }
         guard !ids.isEmpty else { return }

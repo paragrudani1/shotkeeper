@@ -1,4 +1,9 @@
 import XCTest
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 @testable import ShotkeeperCore
 
 final class UndoLogTests: XCTestCase {
@@ -205,7 +210,7 @@ final class UndoLogTests: XCTestCase {
         return (from, to, try log.appendTrash(from: from, to: to, at: t0, batch: batch))
     }
 
-    func testATrashRecordRoundTripsAndIsUndoneByTheMoveBackUntilTicket07() throws {
+    func testATrashRecordRoundTripsAndIsUndoneByTheRenameBackFromTheTrash() throws {
         let batch = UUID()
         let move = try trashed("Invoice.png", log: UndoLog(fileURL: logURL), batch: batch)
 
@@ -231,10 +236,38 @@ final class UndoLogTests: XCTestCase {
         XCTAssertEqual(try log.records(), [move.record], "still undoable")
 
         try FileManager.default.removeItem(at: move.from)   // the test's own file
+        let otherVolume = UndoLog(fileURL: logURL, organizer: FileOrganizer(renameNoReplace: { _, _ in EXDEV }))
+        XCTAssertThrowsError(try otherVolume.undo(id: move.record.id)) {
+            XCTAssertEqual($0 as? UndoError, .cannotMoveBack(move.from.path, errno: EXDEV))
+        }
+        XCTAssertEqual(read(move.to), "Invoice.png", "EXDEV: reported, still in the Trash, nothing copied")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: move.from.path))
+        XCTAssertEqual(try log.records(), [move.record], "still undoable")
         XCTAssertEqual(try log.undo(id: move.record.id), move.record)
         XCTAssertEqual(read(move.from), "Invoice.png")
         XCTAssertFalse(FileManager.default.fileExists(atPath: move.to.path))
         XCTAssertEqual(try log.records(), [])
+    }
+
+    /// A trash record's undo never recreates the folder the file came from (research §3): the file stays in the Trash.
+    func testUndoingATrashRecordNeverRecreatesItsFolder() throws {
+        let log = UndoLog(fileURL: logURL)
+        let folder = dir.url.appendingPathComponent("Receipts", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let from = folder.appendingPathComponent("Invoice.png").standardizedFileURL
+        try Data("img".utf8).write(to: from)
+        let to = dir.url.appendingPathComponent("Trash/Invoice.png").standardizedFileURL
+        try FileOrganizer().move(from, to: to)
+        let record = try log.appendTrash(from: from, to: to, at: t0)
+        try FileManager.default.removeItem(at: folder)
+
+        XCTAssertThrowsError(try log.undo(id: record.id)) {
+            XCTAssertEqual($0 as? UndoError, .cannotMoveBack(from.path, errno: ENOENT))
+        }
+        XCTAssertEqual(try log.undo(ids: [record.id]).failed, [record.id])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertEqual(read(to), "img")
+        XCTAssertEqual(try log.records(), [record])
     }
 
     func testRecordsOfOneRunShareTheirBatch() throws {

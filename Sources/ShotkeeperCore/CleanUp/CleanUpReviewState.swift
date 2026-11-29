@@ -43,6 +43,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
         case searchWillShow
         case stillBeingNamed
         case restoredWithUndo
+        /// The last Move to Trash run left this file (design §6 "Finished"): "Left in place: <reason>".
+        case leftInPlace(TrashLeftReason)
 
         public var text: String {
             switch self {
@@ -50,11 +52,35 @@ public struct CleanUpReviewState: Equatable, Sendable {
             case .searchWillShow: return CleanUpText.searchWillShow
             case .stillBeingNamed: return CleanUpText.stillBeingNamed
             case .restoredWithUndo: return CleanUpText.restoredWithUndo
+            case .leftInPlace(let reason): return TrashText.leftInPlaceNote(reason)
             }
         }
 
-        /// "Search will show this copy" is brand text; the others are secondary.
+        /// "Search will show this copy" is brand text; "Left in place: …" is warning text; the others are secondary.
         public var isBrand: Bool { self == .searchWillShow }
+        public var isWarning: Bool { if case .leftInPlace = self { true } else { false } }
+    }
+
+    /// The Move to Trash run (ticket 07; design §5.6, §6 "Moving" and "Finished", §7).
+    public enum TrashRun: Equatable, Sendable {
+        case none
+        /// The dry run before the confirmation, over `count` ticked files ("Checking 12 files…" after 0.3 s).
+        case checking(count: Int)
+        /// Files are moving: the list is dimmed and disabled; the footer has progress and Stop.
+        case moving(TrashProgress)
+        /// The run ended: its footer line and Undo All stay until the user ticks something or checks again.
+        case finished(TrashReport)
+        /// Undo All of the run (or the menu's Undo of it) put `count` files back: "12 screenshots are back where they
+        /// were." It stays through the check the window runs next (design §10).
+        case movedBack(count: Int)
+    }
+
+    /// The footer's right-hand button (design §5.6).
+    public enum FooterButton: Equatable, Sendable {
+        case moveToTrash
+        case stop
+        case undoAll
+        case none
     }
 
     /// One copy in a duplicate group, as the row shows it.
@@ -107,6 +133,7 @@ public struct CleanUpReviewState: Equatable, Sendable {
     }
 
     public private(set) var phase: Phase = .checking(nil)
+    public private(set) var trashRun: TrashRun = .none
     public private(set) var showOnlyTicked = false
     /// The selected file row's path (never a header or group title).
     public private(set) var selection: String?
@@ -128,6 +155,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
     /// Ticks and Keep choices from the last list, for Check Again: keyed by path and fingerprint.
     private var rememberedTicks: [String: Bool] = [:]
     private var rememberedKeeps: Set<String> = []
+    /// Files the last run left, with why (the row note); cleared by the next check.
+    private var leftReasons: [String: TrashLeftReason] = [:]
 
     public init(watchedName: String?, organizedName: String?, sameFolder: Bool = false,
                 format: CleanUpFormat = CleanUpFormat()) {
@@ -142,7 +171,7 @@ public struct CleanUpReviewState: Equatable, Sendable {
             && lhs.watchedName == rhs.watchedName && lhs.organizedName == rhs.organizedName
             && lhs.sameFolder == rhs.sameFolder && lhs.format == rhs.format && lhs.keepByGroup == rhs.keepByGroup
             && lhs.chosenKeeps == rhs.chosenKeeps && lhs.ticked == rhs.ticked && lhs.tickOrder == rhs.tickOrder
-            && lhs.lingering == rhs.lingering
+            && lhs.lingering == rhs.lingering && lhs.trashRun == rhs.trashRun && lhs.leftReasons == rhs.leftReasons
     }
 
     public var plan: CleanUpPlan? {
@@ -175,6 +204,8 @@ public struct CleanUpReviewState: Equatable, Sendable {
         phase = .checking(nil)
         showOnlyTicked = false
         lingering = []
+        leftReasons = [:]
+        if case .movedBack = trashRun {} else { trashRun = .none }
     }
 
     public mutating func report(_ progress: CleanUpProgress) {
@@ -334,8 +365,60 @@ public struct CleanUpReviewState: Equatable, Sendable {
     /// The footer's Show Only Ticked / Show All button shows while something is ticked or the filter is on.
     public var showsTickedToggle: Bool { tickedCount > 0 || showOnlyTicked }
 
-    /// Move to Trash… stays disabled until ticket 07 wires the run.
-    public var canMoveToTrash: Bool { false }
+    /// Move to Trash… (and ⌘⌫): something is ticked in a listed plan, and no dry run or run is going.
+    public var canMoveToTrash: Bool {
+        guard body == .list, tickedCount > 0 else { return false }
+        switch trashRun {
+        case .checking, .moving: return false
+        case .none, .finished, .movedBack: return true
+        }
+    }
+
+    /// Files are moving: the list is dimmed to 50% and disabled (design §6 "Moving").
+    public var isMoving: Bool { if case .moving = trashRun { true } else { false } }
+
+    /// The run's progress, for the footer and the menu ("Moving to the Trash: 8 left"); nil when none runs.
+    public var trashProgress: TrashProgress? { if case .moving(let progress) = trashRun { progress } else { nil } }
+
+    /// The footer's left text: the run's line while one is checking (the app shows it after 0.3 s), moving, done or
+    /// moved back; else "12 ticked, 34.2 MB" (`footerText`).
+    public var footerStatus: String {
+        switch trashRun {
+        case .none: return footerText
+        case .checking(let count): return TrashText.checking(count)
+        case .moving(let progress): return TrashText.moving(progress)
+        case .finished(let report): return TrashText.done(report)
+        case .movedBack(let count): return TrashText.backWhereTheyWere(count)
+        }
+    }
+
+    public var footerButton: FooterButton {
+        switch trashRun {
+        case .none, .checking: return .moveToTrash
+        case .moving: return .stop
+        case .finished(let report): return report.undoRecordIDs.isEmpty ? .moveToTrash : .undoAll
+        case .movedBack: return .none
+        }
+    }
+
+    /// The finished run's undo records (the footer's Undo All); empty otherwise.
+    public var finishedUndoRecordIDs: [UUID] {
+        if case .finished(let report) = trashRun { report.undoRecordIDs } else { [] }
+    }
+
+    /// The ticked files in list order, each with its reason; a duplicate carries its group's current Keep copy.
+    public var trashSelection: TrashSelection {
+        guard let plan else { return TrashSelection(items: []) }
+        var items: [TrashSelection.Item] = []
+        for group in plan.duplicateGroups {
+            guard let keepPath = keepByGroup[group.id], let keep = group.copies.first(where: { $0.path == keepPath })
+            else { continue }
+            for copy in group.copies where copy.path != keepPath && ticked.contains(copy.path) {
+                items.append(TrashSelection.Item(candidate: copy, reason: .duplicate(keep: keep)))
+            }
+        }
+        return TrashSelection(items: items)
+    }
 
     public func canSelectAll(_ section: CleanUpSection) -> Bool {
         tickable(in: section).contains { !ticked.contains($0) }
@@ -353,6 +436,86 @@ public struct CleanUpReviewState: Equatable, Sendable {
     /// The copy listed at `path`, nil when it isn't listed.
     public func candidate(_ path: String) -> CleanUpCandidate? { candidates[path]?.candidate }
 
+    // MARK: Move to Trash
+
+    /// Move to Trash… pressed: the dry run starts.
+    public mutating func beginTrashCheck() {
+        guard canMoveToTrash else { return }
+        trashRun = .checking(count: tickedCount)
+    }
+
+    /// The dry run ended without a run (Cancel, or nothing could move).
+    public mutating func endTrashCheck() {
+        if case .checking = trashRun { trashRun = .none }
+    }
+
+    /// The confirmation for a dry run (design §7), or nil when nothing would move (`nothingToMove(for:)`).
+    public func confirmation(for report: TrashReport) -> TrashConfirmation? {
+        guard !report.moved.isEmpty else { return nil }
+        let paths = report.moved.map(\.from)
+        let copies = paths.filter { candidates[$0] != nil }.count
+        var oneName: String?
+        var oneKeptFolder: String?
+        if paths.count == 1, let candidate = candidates[paths[0]]?.candidate {
+            oneName = candidate.title ?? candidate.url.deletingPathExtension().lastPathComponent
+            if let group = candidates[paths[0]]?.group, let keepPath = keepByGroup[group],
+               let keep = candidates[keepPath]?.candidate {
+                oneKeptFolder = folder(keep)
+            }
+        } else if paths.count == 1 {
+            oneName = report.moved[0].title ?? URL(fileURLWithPath: paths[0]).deletingPathExtension().lastPathComponent
+        }
+        return TrashText.confirmation(report, copies: copies, neverOpened: paths.count - copies, oneName: oneName,
+                                      oneKeptFolder: oneKeptFolder)
+    }
+
+    public func nothingToMove(for report: TrashReport) -> TrashNothingToMove { TrashText.nothingToMove(report) }
+
+    /// Move to Trash confirmed: `total` files will be tried.
+    public mutating func startMoving(total: Int) {
+        trashRun = .moving(TrashProgress(total: total, done: 0))
+        lingering = []
+    }
+
+    /// Progress from the run; never goes back.
+    public mutating func report(_ progress: TrashProgress) {
+        guard case .moving(let current) = trashRun, progress.done > current.done else { return }
+        trashRun = .moving(progress)
+    }
+
+    /// The run ended (design §6 "Finished"): moved rows leave the list, and a group with only its kept copy left
+    /// leaves too. Files left in place stay, unticked, with "Left in place: <reason>".
+    public mutating func finishMoving(_ report: TrashReport) {
+        trashRun = .finished(report)
+        // A file in the Trash without an undo record is gone from its folder too: it leaves the list like a moved one.
+        let moved = Set(report.moved.map(\.from) + report.left.filter(\.reason.isInTrash).map(\.path))
+        for left in report.left where !left.reason.isInTrash {
+            leftReasons[left.path] = left.reason
+            untick(left.path)
+        }
+        guard let plan, !moved.isEmpty else { return }
+        var next = plan
+        next.duplicateGroups = plan.duplicateGroups.compactMap { group in
+            var group = group
+            group.copies.removeAll { moved.contains($0.path) }
+            return group.copies.count > 1 ? group : nil
+        }
+        let kept = Set(next.duplicateGroups.map(\.id))
+        for (path, entry) in candidates where moved.contains(path) || !kept.contains(entry.group) {
+            candidates[path] = nil
+            untick(path)
+        }
+        keepByGroup = keepByGroup.filter { kept.contains($0.key) }
+        chosenKeeps = chosenKeeps.filter { kept.contains($0) }
+        if let selection, candidates[selection] == nil { self.selection = nil }
+        phase = .listed(next)
+    }
+
+    /// Undo All of the run (toast, footer, ⌘Z) put `count` files back. The app checks again next (design §10).
+    public mutating func noteMovedBack(count: Int) {
+        trashRun = .movedBack(count: count)
+    }
+
     // MARK: Actions
 
     /// Space, or a click on the checkbox.
@@ -365,6 +528,7 @@ public struct CleanUpReviewState: Equatable, Sendable {
         case .restoredByUndo: return .restoredByUndo
         case .rowless, .indexed: break
         }
+        clearRunLine()
         if ticked.contains(path) {
             untick(path)
             if showOnlyTicked { lingering.insert(path) }
@@ -411,12 +575,14 @@ public struct CleanUpReviewState: Equatable, Sendable {
 
     /// Select All: ticks every extra copy in `section` that may be ticked. Keep is untouched.
     public mutating func selectAll(_ section: CleanUpSection) {
+        clearRunLine()
         for path in tickable(in: section) where !ticked.contains(path) { tick(path) }
         lingering = []
     }
 
     /// Select None: unticks every copy in `section`.
     public mutating func selectNone(_ section: CleanUpSection) {
+        clearRunLine()
         for path in tickable(in: section) where ticked.contains(path) {
             untick(path)
             if showOnlyTicked { lingering.insert(path) }
@@ -452,6 +618,14 @@ public struct CleanUpReviewState: Equatable, Sendable {
     }
 
     // MARK: Private
+
+    /// The done or moved-back line stays until the user ticks something (design §5.6).
+    private mutating func clearRunLine() {
+        switch trashRun {
+        case .finished, .movedBack: trashRun = .none
+        case .none, .checking, .moving: break
+        }
+    }
 
     private mutating func clearList() {
         keepByGroup = [:]
@@ -499,15 +673,16 @@ public struct CleanUpReviewState: Equatable, Sendable {
         case .restoredByUndo: note = isKeep ? nil : .restoredWithUndo
         case .stillBeingNamed: note = .stillBeingNamed
         }
+        let left = leftReasons[copy.path].map(Note.leftInPlace)
         let isTicked = ticked.contains(copy.path)
         let date = format.date(copy.capturedAt)
         var label = [copy.url.lastPathComponent, "in \(spokenFolder(copy))", date,
                      isKeep ? "kept" : (isTicked ? "ticked" : "not ticked")]
-        if let note { label.append(note.text.lowercased()) }
+        if let note = left ?? note { label.append(note.text.lowercased()) }
         return CopyRow(path: copy.path, name: copy.url.lastPathComponent, folder: folder(copy),
                        folderHelp: copy.url.deletingLastPathComponent().path, date: date, isKeep: isKeep,
                        keepHelp: isKeep ? CleanUpText.keepHelp(keepReason) : nil, isTicked: isTicked,
-                       canTick: !isKeep && copy.canBeTicked, note: note, isSelected: selection == copy.path,
+                       canTick: !isKeep && copy.canBeTicked, note: left ?? note, isSelected: selection == copy.path,
                        accessibilityLabel: label.joined(separator: ", "))
     }
 

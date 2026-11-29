@@ -28,6 +28,26 @@ public enum ContentDigest {
         return hash
     }
 
+    /// Whether `a` and `b` hold exactly the same bytes: the guarantee before Clean Up moves a duplicate to the Trash
+    /// (clean-up spec "Exact duplicates", step 4). Streamed in 1 MiB chunks, so neither file is read whole; stops at
+    /// the first difference. A file that can't be read throws.
+    public static func identical(_ a: URL, _ b: URL) throws -> Bool {
+        let first = try FileHandle(forReadingFrom: a)
+        defer { try? first.close() }
+        let second = try FileHandle(forReadingFrom: b)
+        defer { try? second.close() }
+        var same = true
+        var more = true
+        while more, same {
+            try drainingAutoreleased {
+                let x = try first.read(upToCount: chunkSize) ?? Data()
+                let y = try second.read(upToCount: chunkSize) ?? Data()
+                if x != y { same = false } else if x.isEmpty { more = false }
+            }
+        }
+        return same
+    }
+
     /// On Darwin, each 1 MiB chunk `FileHandle` returns can be autoreleased: a walk of thousands of files on a
     /// detached task would hold them all until it ends. A pool per chunk frees each one as soon as it is hashed.
     private static func drainingAutoreleased(_ body: () throws -> Void) rethrows {

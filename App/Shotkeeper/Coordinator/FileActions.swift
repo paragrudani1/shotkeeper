@@ -32,7 +32,10 @@ final class FileActions {
         }
     }
     weak var host: (any FileActionsHost)? {
-        didSet { sorting.host = host }
+        didSet {
+            sorting.host = host
+            cleanUp.host = host
+        }
     }
     /// "Sort Existing Screenshots…" (`FileActions+Subfolders.swift`; observable for Settings and the menu).
     let sorting = SortExistingRun()
@@ -43,12 +46,25 @@ final class FileActions {
 
     static let indexNotOpen = UserFacingProblem(message: "the index is not open")
 
+    init() {
+        // The Clean Up window's Undo All and ⌘Z are the toast's and the menu's actions (clean-up design §5.6, §10).
+        cleanUp.undo = { [weak self] ids in
+            guard let self else { return }
+            self.host?.showToast(self.undo(ids: ids))
+        }
+        cleanUp.undoLast = { [weak self] in self?.undoLast() }
+    }
+
+    /// No Undo while a run moves files (a sort, or a clean-up Move to Trash): it would take back part of the run while
+    /// the run goes on. The menu disables its row then; the run's one Undo All comes after it.
+    var isRunGoing: Bool { sorting.progress != nil || cleanUp.state.isMoving }
+
     /// The menu's Undo (⌘Z): the most recent rename or move ("Undo: <title>", "Undo Move: <title>"), or the whole
     /// last batch in one action: a sort ("Undo Sort: 180 screenshots") or a clean-up Move to Trash ("Undo Move to
-    /// Trash: 12 screenshots"; its toast wording is clean-up ticket 07's). Shows the "restored" or "Moved back" toast. Does nothing while a sort
-    /// runs (the menu disables the row then): it would undo part of the run while the run goes on.
+    /// Trash: 12 screenshots"). Shows the "restored" or "Moved back" toast. Does nothing while a sort or a Move to
+    /// Trash runs (`isRunGoing`; the menu disables the row then).
     func undoLast() {
-        guard let processor, sorting.progress == nil else { return }
+        guard let processor, !isRunGoing else { return }
         do {
             let result = try processor.undoLastAction()
             host?.refreshHistory()
@@ -57,7 +73,9 @@ final class FileActions {
                 return
             }
             host?.clearMessageAfterSuccess()
-            host?.showToast(.restored(RestoredToast(restored: result.restored, failedCount: result.failed.count)))
+            host?.showToast(.restored(RestoredToast(restored: result.restored, failedCount: result.failed.count,
+                                                    backInSearch: result.backInSearch)))
+            noteMovedBack(result.restored)
         } catch {
             host?.lastMessage = StatusText.describe(error)
         }
@@ -71,6 +89,7 @@ final class FileActions {
             do {
                 let record = try processor.undo(id: ids[0])
                 host?.clearMessageAfterSuccess()
+                noteMovedBack([record])
                 return .restored(RestoredToast(restored: [record]))
             } catch {
                 return .error(ErrorToast(.undo, UserFacingError.problem(for: error)))
@@ -81,7 +100,15 @@ final class FileActions {
             return .error(ErrorToast(.undo, UserFacingProblem(message: "the files were moved or renamed since")))
         }
         host?.clearMessageAfterSuccess()
-        return .restored(RestoredToast(restored: result.restored, failedCount: result.failed.count))
+        noteMovedBack(result.restored)
+        return .restored(RestoredToast(restored: result.restored, failedCount: result.failed.count,
+                                       backInSearch: result.backInSearch))
+    }
+
+    /// Files a clean-up run moved to the Trash are back: the open Clean Up window says so and checks again.
+    private func noteMovedBack(_ restored: [UndoRecord]) {
+        let fromTrash = restored.filter { $0.kind == .trash }.count
+        if fromTrash > 0 { cleanUp.movedBack(count: fromTrash) }
     }
 
     /// The toast's "Edit name": rename through the pipeline's rules, update the index, write an undo record.

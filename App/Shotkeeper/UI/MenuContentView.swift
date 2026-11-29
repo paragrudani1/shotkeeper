@@ -40,6 +40,9 @@ struct MenuViewState {
     /// Files left in a "Sort Existing Screenshots…" run; nil when none runs. While set, the status line reads
     /// "Sorting into subfolders: N left" and "Stop Sorting" shows under Process Existing Screenshots… (design §4).
     var sortingLeft: Int?
+    /// Files left in a clean-up Move to Trash run; nil when none runs. While set, the status line reads "Moving to the
+    /// Trash: N left" and "Stop Moving to Trash" shows under Clean Up… (clean-up design §9).
+    var trashingLeft: Int?
     /// "Check for Updates…" is enabled (Sparkle's `canCheckForUpdates`): false until the updater started and while a
     /// check or an install runs. The row is always shown, also before setup.
     var canCheckForUpdates = false
@@ -54,6 +57,7 @@ struct MenuViewState {
         if showsPauseResume { rows.append(isPaused ? .resume : .pause) }
         if showsProcessExisting { rows.append(.processExisting) }
         if showsCleanUp { rows.append(.cleanUp) }
+        if trashingLeft != nil { rows.append(.stopMovingToTrash) }
         if sortingLeft != nil { rows.append(.stopSorting) }
         if readingTextLeft != nil {
             rows.append(.stopReadingText)
@@ -83,7 +87,8 @@ struct MenuViewState {
                                     notWatchingReason: coordinator.notWatchingReason,
                                     skippingForConsent: coordinator.isSkippingForConsent,
                                     readingTextLeft: coordinator.existingText.progress?.left,
-                                    sortingLeft: coordinator.fileActions.sorting.progress?.left, now: now),
+                                    sortingLeft: coordinator.fileActions.sorting.progress?.left,
+                                    trashingLeft: coordinator.fileActions.cleanUp.state.trashProgress?.left, now: now),
             message: coordinator.lastMessage,
             showsFixSettings: isError,
             // Also after consent while no backend is usable yet (step 3 skipped): setup is where that is fixed.
@@ -93,9 +98,9 @@ struct MenuViewState {
             recents: coordinator.recentItems,
             now: now,
             undoTitle: MenuText.undoItem(action: coordinator.undoAction),
-            // Not while a sort runs: Undo would take back the files moved so far while the run goes on. The run's
-            // one Undo All comes after it (spec "one Undo All"; design §4 shows only Stop Sorting meanwhile).
-            canUndo: coordinator.undoAction != nil && coordinator.fileActions.sorting.progress == nil,
+            // Not while a sort or a Move to Trash runs: Undo would take back the files moved so far while the run goes
+            // on. The run's one Undo All comes after it (wave 2 spec "one Undo All"; clean-up ticket 07).
+            canUndo: coordinator.undoAction != nil && !coordinator.fileActions.isRunGoing,
             isPaused: coordinator.isPaused,
             searchShortcut: coordinator.activeSearchShortcut?.display,
             version: version,
@@ -105,6 +110,7 @@ struct MenuViewState {
             showsReadExistingText: coordinator.existingText.countToRead > 0,
             readingTextLeft: coordinator.existingText.progress?.left,
             sortingLeft: coordinator.fileActions.sorting.progress?.left,
+            trashingLeft: coordinator.fileActions.cleanUp.state.trashProgress?.left,
             canCheckForUpdates: coordinator.updates.canCheckForUpdates)
     }
 
@@ -115,6 +121,7 @@ struct MenuViewState {
 
 enum MenuRowID: Hashable {
     case fixSettings, finishSetup, recent(Int64), undo, pause, resume, processExisting, cleanUp, stopSorting
+    case stopMovingToTrash
     case readExistingText
     case stopReadingText
     case search, settings, about, checkForUpdates, quit
@@ -191,6 +198,7 @@ struct MenuContentView: View {
             }
             if state.showsProcessExisting { row(.processExisting, "Process Existing Screenshots…") }
             if state.showsCleanUp { row(.cleanUp, CleanUpText.menuItem) }
+            if state.trashingLeft != nil { row(.stopMovingToTrash, TrashText.stopItem) }
             if state.sortingLeft != nil { row(.stopSorting, SortText.stopItem) }
             if state.readingTextLeft != nil {
                 row(.stopReadingText, MenuText.stopReadingTextItem)
