@@ -985,3 +985,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   months), so changing the age reads no files. `cleanUpAge` decodes safely. Owed by whichever of 06 and 07 merges
   second: the window test for ticked never-opened rows in a run, and removing trashed files from `neverOpenedPool`. A
   high-effort review started.
+- 2026-11-29: PR 61's macos-app run at `cba398b` compiled but failed two app tests:
+  - the new `CleanUpAppTests.testUndoIsOffWhileARunMovesFiles`: the menu status showed "Cloudflare account ID is not
+    set" instead of "Moving to the Trash: 8 left", so the test host has no backend and a settings problem outranks
+    the run line. Real app behaviour or a test fixture? To settle with the fix agent's report.
+  - `CleanUpKeyRoutingTests` ⌘A again, a second time. The ⌘A agent is on it.
