@@ -1086,3 +1086,14 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   Move to Trash leaves files on non-local volumes in place, using `volumeIsLocalKey` through a core seam, as a recorded
   deviation. Ticket 10 also adds the 08→09 `noteOtherChange()` hook, fixes the 112-px alert snapshots, and adds the
   CHANGELOG 0.4.0 section.
+- 2026-11-29: The clean-up 10 agent merged main into `t3/cleanup` (`98fca52`, no conflicts; migrations 1–6) and
+  opened PR 65 (`t3/cleanup` → main, head `739242a`, 1101 Linux tests). Changes:
+  - The 08→09 put-back hook (`putBackFromTrash` → "Files changed…").
+  - Network volumes are excluded via `volumeIsLocalKey`; an unreadable disk counts as not local.
+  - All four alert snapshots were 112 px and empty. They're now attached as offscreen sheets, with a backdrop that
+    grows to fit and a size test.
+  - Every story is ticked or given a dated deviation.
+  - One real-Mac list, marked not run.
+  - CHANGELOG `## 0.4.0 (unreleased)`.
+
+  A high-effort final review started.
