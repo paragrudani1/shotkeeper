@@ -946,3 +946,8 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   (5,040,879 bytes) and `appcast.xml`. The live appcast has version 300 and short version 0.3.0, with an
   `edSignature`. It's the first update an installed 0.2.0 can find through Check for Updates…, which makes it real-Mac
   check P5 (0.2.0 → 0.3.0) when Parag updates. Waves 2 and 3 are in; Parag reports problems as feedback.
+- 2026-11-29: The merge agent merged main into `t3/cleanup` (`a720b4e`; lint self-test count 51) and closed wave 3
+  story 19 with a test (`8e7ef1d`). 946 Linux tests passed. CI never ran, because `ci.yml`'s push trigger listed
+  `t3/clean-up` while the branch is `t3/cleanup`. So every earlier merge into `t3/cleanup` also ran no push CI; only
+  the PR runs covered it. I fixed the trigger on `t3/cleanup` directly (`b84c300`, run 46204139499) and opened PR 59
+  for main. Lesson: when cutting an integration branch, check that `ci.yml`'s push trigger names it.
