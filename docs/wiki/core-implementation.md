@@ -8,7 +8,7 @@ Files/index/queue/pipeline/settings/runtime task, 2026-11-21. Commits: `8c40267`
   hard links. No C shim target, so `Package.swift` is unchanged. Darwin uses `renamex_np(RENAME_EXCL)`; that branch is
   compiled only in macOS CI.
 - 2026-11-21 (`8c40267`): `Files/_FilenameSanitizerStub.swift` stands in for the analyzers task's `FilenameSanitizer`.
-  Delete it at merge. Core uses only `stem(from:maxLength:)`.
+  Delete it at merge. Core uses only `stem(from:maxLength:)`. *Deleted 2026-11-21 in the core merge (`b4faab3`).*
 - 2026-11-21 (`8c40267`): queue holds instead of failing on `unauthorized`/`notConfigured` (`.error(message)` until
   `resume()`), so a bad token does not mark every screenshot failed. `unreachable` → `.offline` hold that uses no attempts.
 - 2026-11-21 (`8c40267`): "pause" in `ExcludeRules` stores `pausedFrom` + `pausedUntil`. A screenshot is skipped if it

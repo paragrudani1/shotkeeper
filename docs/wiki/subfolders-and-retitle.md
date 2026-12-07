@@ -1,8 +1,9 @@
 # Wave 2: subfolders, Edit name and Analyze Again
 
 Spec `../specs/subfolders-and-retitle-2026-11.md`, design `../design/subfolders-and-retitle.md` and tickets in
-`../specs/subfolders-and-retitle-2026-11/tickets/` (all on `t3/roadmap-2026-11` until they merge). Integration
-branch `t3/wave2`. API map: [../core-api.md](../core-api.md). Each ticket appends its dated lines here; the page is
+`../specs/subfolders-and-retitle-2026-11/tickets/` (all on `t3/roadmap-2026-11` until they merge; *on main: the
+spec since 2026-11-28, PR #12 (`74a641f`), the design and tickets since 2026-11-29, PR #51 (`120b707`)*).
+Integration branch `t3/wave2`. API map: [../core-api.md](../core-api.md). Each ticket appends its dated lines here; the page is
 not created twice.
 
 ## Decisions
@@ -367,6 +368,7 @@ not created twice.
   clears the pending rename (path matches), and the next refresh that drops the row (title no longer matches) neither
   moves the selection by the "no longer matches" rule nor announces it. The window is microseconds (debounce 0 in
   tests); not worked around. Fix: one index write for path and title.
+  *Closed 2026-11-28 by ticket 08's review item 3 below (`ScreenshotIndex.recordRename`).*
 - 2026-11-28 (ticket 08): **Analyze Again in the search window.** Core `Search/AnalyzeAgain.swift`:
   `AnalyzeAgainAvailability(settings:readiness:)` (UI only, from `BackendGate.readiness`: ready = set up and allowed, or
   local), the ✦ button state, `pressAnalyzeAgain()`, the queue states' lines (`setAnalyzeAgainJobs`), every outcome's

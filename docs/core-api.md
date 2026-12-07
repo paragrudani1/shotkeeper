@@ -120,11 +120,10 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     (`.originalPathOccupied`, `.fileNotAtDestination`, …). Prefer `ScreenshotProcessor.undoLast()`, which also fixes the index.
   - `FinderMetadata`: attribute names, `tagsPayload`, `commentPayload`, `decode*`, `mergedTags`, `apply(tags:comment:to:using:)`.
     Note: Finder's Get Info shows comments from `.DS_Store`, so an xattr-only comment may not appear there; Spotlight indexes it.
-  - `_FilenameSanitizerStub.swift`: delete at merge (the analyzers task owns `FilenameSanitizer`).
 - **Index/**
   - `ScreenshotIndex`: `save(_:) -> id` (upsert by path), `updatePath(from:to:)`, `lookup(id:)`, `lookup(byPath:)`, `lookup(byHash:)`,
     `recent(limit:)`, `recentProcessed(limit:)` (`done` only), `entries(withStatus:limit:)`, `search(_:limit:)` (empty → recent),
-    `stats()`, `markRestoredByUndo(path:)`. Thread-safe. Schema version 5 (2 added `restored_by_undo`; 3 adds the
+    `stats()`, `markRestoredByUndo(path:)`. Thread-safe. Schema version 6 (2 added `restored_by_undo`; 3 adds the
     recognized-text columns and `text_status_before_run`, rebuilds FTS with `recognized_text`, and adds the filter and
     pending-text indexes; 4 adds `title_source` and sets it to `user` where `note` is "renamed by the user" or ends
     with "; renamed by the user", other rows NULL; 5 adds `last_opened_at REAL` and `trashed_from TEXT`, NULL for
@@ -663,7 +662,9 @@ Change the rate with `queue.setRequestsPerMinute(_:)` (in place; queued jobs and
     `granting(_:expectedEndpoint:in:at:)` (rounded up to the next whole second) for Settings' confirmation. Grants:
     `AppSettings.uploadGrants`, `CustomEndpointIdentity` (scheme + host + port).
   - `SetupFlow` (5 `SetupStep`s, `showsBack`, `primary` title/enabled/`SetupPrimaryAction`, `advance()`, `back()`,
-    `choose(_:)`), `SetupCards.make(physicalMemoryBytes:)` (the two step-3 cards), `ClairicPricing.perThousandText()`,
+    `choose(_:)`), `SetupCards.make(physicalMemoryBytes:)` (the step-3 cards:
+    Clairic, OpenRouter, local, plus a custom-endpoint card when that is the current backend),
+    `ClairicPricing.perThousandText()`,
     `TryIt.apply(_:entry:to:)` (step 4 from a `ScreenshotEvent`), `ConnectionTestText.failure(_:backend:)`.
 - **Brand/**
   - `IconGeometry.appIcon` / `.menuBarGlyph`: unit-square corners and sparkle of the app icon and the menu bar glyph.

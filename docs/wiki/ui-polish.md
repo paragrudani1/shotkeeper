@@ -683,6 +683,7 @@ Facts and sources: `../research/icon-composer.md`.
   similar-looking version ... for previous releases" (research note). So the request "keep the AppIcon set as the
   fallback for macOS 14–25" cannot be met with a supported setup. The appiconset stays in the repo and the target
   (inert, no warning); deleting `AppIcon.icon` brings it back as the only icon. Decide with Parag.
+  *Answered 2026-11-22: Parag chose option A (see "PR 4: icon decision" below).*
 - 2026-11-22 (run 44986298454): the generated fallback icon (`bundle-icon_*.png` = `actool-*-icon_*.png`) shows the
   glass treatment baked in: white corners and sparkle with a soft highlight and a faint glassy triangle inside each
   corner's bend. `applicationIconImage` looks the same in light and dark; CI cannot render clear or tinted (no

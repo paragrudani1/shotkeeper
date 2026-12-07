@@ -1,6 +1,7 @@
 # Clean Up (wave 4)
 
-Spec `../specs/clean-up-2026-11.md` (on `t3/roadmap-2026-11` until it merges), tickets in
+Spec `../specs/clean-up-2026-11.md` (on `t3/roadmap-2026-11` until it merges; *merged 2026-11-29, PR #51,
+`120b707`*), tickets in
 `../specs/clean-up-2026-11/tickets/`, Trash research [../research/trash-and-last-used.md](../research/trash-and-last-used.md).
 Integration branch `t3/cleanup`, cut at `08a677e` (main with waves 1 and 2). Every ticket appends dated lines here.
 

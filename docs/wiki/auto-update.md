@@ -353,7 +353,7 @@ Done by the Mac agent on Parag's MacBook Air, with Parag's authorisation (see [w
   Sparkle's `bin/` in the artifact and job 2 uses "`generate_appcast` from job 1"; both are replaced by the above.
   Job 2 still runs "only system tools plus Sparkle's `generate_appcast`", now with `curl` and `plutil` too. Ticket 09's
   checkbox "one artifact (`ditto`-archived app, Sparkle `bin/`, plan output)" describes the old flow (the tickets are
-  on `t3/roadmap-2026-11`, not on this branch).
+  on `t3/roadmap-2026-11`, not on this branch; *on main since 2026-11-29, PR #51, `120b707`*).
 - **2026-11-28: `sparkle:edSignature` must be an ed25519 signature.** `make-appcast.sh` used to accept any base64.
   Now the value must be exactly 88 characters, `[A-Za-z0-9+/]{86}==`, and decode to 64 bytes (an ed25519 signature
   is 64 bytes, RFC 8032). Self-test cases: 44 characters (32 bytes), 88 without `==`, a non-base64 character, 92
