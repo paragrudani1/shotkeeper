@@ -48,6 +48,9 @@ Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration bran
   `AnalysisContext` or a prompt (either backend, wave 2's re-analyse included), Finder tags or comment, the undo log,
   `note`, `text_error`, `lastError`, a log, or CLI output. Reviewers check it under CODING_STANDARDS #2, and no new
   send path may carry it. Today core and the app log nothing, and the CLI does not read the index.
+  *Superseded 2026-11-28 (`f075989`): the app logs file counts and timings in `shortcuts` and launch diagnostics in
+  `launch`. On 2026-11-29 (`6de8dff`), Clean Up added the `clean-up` category for Trash failure reasons and error
+  codes. These logs exclude recognized text.*
   `testASuccessfulAnalysisQueuesTheTextAndTheAnalyzerGetsNoRecognizedText` pins `AnalysisContext` to its two fields.
 - 2026-11-28 (`1d9f0e2`): **the runner.** `TextRecognitionRunner` (core actor). `start()` subscribes to `changes()`
   first, then reads every `pending` row, newest first, one at a time, in a utility-priority task. Each change wakes
@@ -624,6 +627,8 @@ Tickets in `../specs/search-filters-and-text-2026-11/tickets/`. Integration bran
 - 2026-11-28: the consolidated real-Mac checklist for wave 1 is [mac-checklist-wave1](mac-checklist-wave1.md).
 - 2026-11-28: README describes wave 1. It makes no claim that macOS Spotlight finds text inside screenshots: that
   check is still pending.
+  *Superseded 2026-11-29 (`5984be7`, PR #67): the overnight check was inconclusive about image text. See
+  [Ticket 05: README Spotlight wording](shortcuts-spotlight.md#ticket-05-readme-spotlight-wording-2026-11-29).*
 - 2026-11-28: **`testAnOpenPanelSearchesAgainAtLocalMidnight` failed once in CI (run 46199183050, attempt 2): a race
   in the test, not the time of day.** The clock, the calendar and the midnight wait all came from the injected values;
   the failure at 23:15 UTC (00:15 in Berlin, the test's zone) was a coincidence. The fake sleep returned at once, so

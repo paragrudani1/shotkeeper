@@ -96,6 +96,9 @@ Recorded in [workflow](workflow.md) ("Auto-update spec", 2026-11-28); copied her
   bundle", only the app is signed (today, until ticket 07). An XPC service that is missing is skipped with a line
   (Sparkle allows removing them). Sparkle present without `Versions/B`, `Autoupdate` or `Updater.app` fails before
   anything is signed: a new Sparkle layout must be a reviewed script change, not a silent skip.
+  *Superseded 2026-11-28 (`081a8ec`): ticket 07 embeds Sparkle 2.10.1. The signing script (`805c9c7`) signs
+  `Installer.xpc` and `Downloader.xpc` when present, then `Autoupdate`, `Updater.app` and `Sparkle.framework`, all
+  with Hardened Runtime. It signs `Shotkeeper.app` last with Hardened Runtime off.*
 - **Verification**: `codesign --verify --deep --strict --verbose=2`, then for each signed Sparkle item "Hardened
   Runtime on" and for the app "off" (from the `CodeDirectory … flags=…(…)` line of `codesign --display
   --verbose=1`; only the flags are printed), then `codesign --display -r -` to the log. With `-` the script prints
