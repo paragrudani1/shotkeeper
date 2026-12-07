@@ -68,7 +68,8 @@ Retrospective on the implementer session for PR 45 (branch `t3/w2-08-analyze-aga
   ReadExistingText 1, Reanalyze 1) wait with no bound. Change: add a `TestSupport` helper that collects changes up to a
   sentinel or a count, with a timeout through `XCTestExpectation`/`fulfillment(of:timeout:)`, which Linux XCTest has. Add
   a lint rule that sends `for await` in `Tests/` through the helper. That is mechanical, so it goes in `lint.sh`, not
-  `CODING_STANDARDS.md`. `lint.sh` currently skips tests.
+  `CODING_STANDARDS.md`. `lint.sh` currently skips tests. *Superseded 2026-11-28 (`f41b932`): done; lint rule
+  `test-await-loop` checks `Tests/` and `collectOrFail` is the helper ([environment](environment.md)).*
 - Cost: about 1 hour, mostly migrating the 12 sites. Benefit: a changed expectation fails in seconds with a message
   instead of hanging. With candidate 1 in place, the gain is smaller, so do candidate 1 first.
 

@@ -1,9 +1,9 @@
 # Wave 3: Shortcuts actions and Spotlight (2026-11-28)
 
 Implementation notes and deviations for the [wave 3 spec](../specs/shortcuts-spotlight-2026-11.md) and its tickets in
-`../specs/shortcuts-spotlight-2026-11/tickets/` (both on `t3/roadmap-2026-11` until it merges). Integration branch
-`t3/wave3`, cut from `t3/wave2`. API map: [../core-api.md](../core-api.md). The spec's requirements are not edited;
-deviations go here. Ticket 02 created this page; later tickets append dated lines.
+`../specs/shortcuts-spotlight-2026-11/tickets/` (both on `t3/roadmap-2026-11` until it merges; *merged 2026-11-29,
+PR #51, `120b707`*). Integration branch `t3/wave3`, cut from `t3/wave2`. API map: [../core-api.md](../core-api.md).
+The spec's requirements are not edited; deviations go here. Ticket 02 created this page; later tickets append dated lines.
 
 ## Decisions (Parag, 2026-11-28)
 - 2026-11-28: **D1 = require macOS 15**, against the spec's recommendation to keep 14. PR #31, merged into main as
@@ -238,9 +238,9 @@ deviations go here. Ticket 02 created this page; later tickets append dated line
 ## Ticket 06: integrate and verify (2026-11-28)
 
 ### Spec stories against the code
-Each story of `../specs/shortcuts-spotlight-2026-11.md` (on `t3/roadmap-2026-11`) and what meets it. Unless marked,
-the tests are core `FindScreenshotsRequestTests`. "App" means an app test or CI step (macOS only). "Real Mac" means a
-real-Mac check below, not run (deviation below).
+Each story of `../specs/shortcuts-spotlight-2026-11.md` (on `t3/roadmap-2026-11`; *on main since 2026-11-29,
+PR #51*) and what meets it. Unless marked, the tests are core `FindScreenshotsRequestTests`. "App" means an app test
+or CI step (macOS only). "Real Mac" means a real-Mac check below, not run (deviation below).
 
 Shortcuts action
 1. `FindScreenshotsIntent`; the CI step "Check App Intents metadata" fails if it is missing. Seen in the editor's
@@ -275,6 +275,7 @@ Shortcuts action
     `skipped`), so the "trashed rows are not returned" test can't exist. It stays owed by whichever lands second of
     wave 3 and clean-up's status ticket (tickets README, ownership rules). `index.search` returns `done` rows only, so
     a `trashed` status would be left out without code changes. The test proves that.
+    *Closed 2026-11-29 (`8e7ef1d`): see "story 19 closed" below.*
 20. The same test as 18.
 21. Frozen identifiers: the CI step checks both intents' parameter names, `openAppWhenRun` and the App Shortcut.
     App `ShortcutsOptionsTests` pins every raw value. A saved shortcut after an update N → N+1: real Mac, owed with
@@ -300,6 +301,7 @@ System search (D2 = A)
     on the probe. The overnight check runs 2026-11-29 08:00 UTC, and ticket 05 records the result and writes the
     README "Spotlight" paragraph. Until then no README, wiki, CHANGELOG or PR text says Spotlight finds text inside
     screenshots. Shotkeeper's own search and Find Screenshots do search recognized text (wave 1).
+    *Answered 2026-11-29 (`5984be7`): not found, or unclear; see "Ticket 05: README Spotlight wording" below.*
 32. D2 = A: Shotkeeper adds no Spotlight items, so each screenshot appears once.
 33–39. Moot under D2 = A (tickets README).
 
@@ -349,6 +351,9 @@ Privacy and control
 These would run on the self-signed release build (the certificate exists since 0.2.0). The shortcuts `SK Find`,
 `SK Find 3`, `SK Search` and `SK Search empty` are described in PR #34 and PR #38. Test screenshots come from the
 agent, never from Parag's own files.
+*Superseded 2026-11-30 ([../research/app-intents-signing.md](../research/app-intents-signing.md), `d5e4ebb`): on the
+self-signed build `linkd` rejects both actions (`LNConnectionErrorDomain` 1200, `requiresValidatedBundle`), so the
+action checks below cannot pass until the app is signed with a certificate that carries a Team ID.*
 
 ### Ticket 03: Find Screenshots
 - The action appears under Shotkeeper in the editor's action search; note what the result variable is called.

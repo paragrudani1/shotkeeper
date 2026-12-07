@@ -470,6 +470,9 @@ How feature work and wiki upkeep are organised. Related: [index](index.md), [env
   search ("Search for apps and actions"), not in the main window's search, which only finds the user's own
   shortcuts. The chief of staff's first instructions to Parag were wrong on this point. The probe app is being
   removed; branch `t3/probe-shortcuts` can be deleted after.
+  *Superseded 2026-11-30 ([../research/app-intents-signing.md](../research/app-intents-signing.md), `d5e4ebb`): the gate
+  proved only that the actions are listed. On the self-signed 0.4.0 both actions fail with "Shortcuts couldn't
+  communicate with the app" (`LNConnectionErrorDomain` 1200): `linkd` runs only an app whose signature carries a Team ID.*
 - 2026-11-28: PR #18 (ticket 04) got the measured settings, the shared "file missing" constant and a
   slow-first-read test (`aa0901b`), and CI is green. It had never been reviewed, so a review started before merge.
 - 2026-11-28: Probe app removed from Parag's Mac (bundle id checked before deletion; `lsregister -u`; no process left).

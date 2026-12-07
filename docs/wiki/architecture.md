@@ -12,7 +12,7 @@
   - `shotkeeper-cli`: Linux-capable CLI used to run live analyzer calls from this box.
   - macOS app (XcodeGen `project.yml`): AppKit/SwiftUI, FSEvents watcher, ImageIO downscale, xattrs, Keychain, SMAppService,
     hotkey, process management for `mlx_lm.server`. Depends on the local package.
-- Seams in core (protocols the app implements): `ScreenshotAnalyzer`, image preparation, file-metadata writing (xattrs), credentials,
+- 2026-11-21 (`f167ca1`): seams in core (protocols the app implements): `ScreenshotAnalyzer`, image preparation, file-metadata writing (xattrs), credentials,
   clock/sleep for queue tests, HTTP transport for analyzer tests.
 - 2026-11-21 (app phase 1, branch `app/phase1`): the app target `Shotkeeper` builds in **Swift 6 language mode**
   (`SWIFT_VERSION: "6.0"` in `App/project.yml`). C callbacks (FSEvents, Carbon hotkey) are file-level nonisolated
@@ -30,8 +30,8 @@
   Not yet verified: a live Clairic call (no credentials), any run on a real Mac, the local MLX runtime.
 - 2026-11-28: **Minimum raised to macOS 15** (Parag, wave 3 decision D1, against the recommendation to keep 14).
   Source: the 2026-11-28 "Wave 3 decisions" line in [workflow](workflow.md), on branch `t3/roadmap-2026-11` until it
-  merges. Changed: `Package.swift` `.macOS(.v15)`, `App/project.yml` deployment target 15.0, the CI actool
-  `--minimum-deployment-target`, README and the AGENTS.md availability example. No `#available`/`@available(macOS …)`
+  merges (*merged 2026-11-29, PR #51, `120b707`*). Changed: `Package.swift` `.macOS(.v15)`, `App/project.yml`
+  deployment target 15.0, the CI actool `--minimum-deployment-target`, README and the AGENTS.md availability example. No `#available`/`@available(macOS …)`
   checks existed, so none were removed. Supersedes story 50 of the wave 1 spec ("as a user on macOS 14") and the
   "Vision runs on macOS 14" check in wave 1 ticket 04: there are no macOS 14 users now. Research notes that say
   "targets 14.0" are dated snapshots and stay as written.

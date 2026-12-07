@@ -73,7 +73,8 @@ it, so a part never reaches into coordinator internals.
   - `analyze`: the developer CLI, `ManagedLocalAnalyzer` (it forwards its own `analyze`), and Test Connection (a
     generated image).
   - Per-line markers rather than per-file: a new delete in the same file still fails.
-- Tests are not linted (they delete their temp folders).
+- Tests are not linted (they delete their temp folders). *Superseded 2026-11-28: rule `test-await-loop` (`f41b932`)
+  checks only `Tests/`, and rules `trash` and `sparkle-import` check `Tests/` too (`scripts/lint.sh` at `f13ea30`).*
 
 ## Feature 7 dropped (2026-11-28)
 - Parag dropped feature 7 (clipboard images and screen recordings as capture sources) on 2026-11-28. The capture type
@@ -118,3 +119,5 @@ Review of PR 10 at `06d1aea` (no blockers). Branch `t3/prefactor-app-fix`, merge
 - 2026-11-28: the push used `gh-shotkeeper auth git-credential`. The clone's own credential helper and the token file
   that `gh-shotkeeper` reads both point at a missing secrets file. `gh-shotkeeper` printed the `cat` error and still
   worked, which suggests it fell back to the default `gh` login. Reported in the PR handoff.
+  *Answered 2026-11-28 ([environment](environment.md)): it had fallen back to the machine's `gh` login; Parag chose
+  that login for Shotkeeper and `gh-shotkeeper` is now plain `gh` with `GH_REPO`.*

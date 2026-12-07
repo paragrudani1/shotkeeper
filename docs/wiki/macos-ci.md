@@ -1,7 +1,9 @@
 # macOS CI
 
-Workflow: `.github/workflows/ci.yml` (added on branch `app/phase1`, 2026-11-21). Read runs with
+Workflow: `.github/workflows/ci.yml` (added on branch `app/phase1`, 2026-11-21). 2026-11-21 (`faf6114`): read runs with
 `/root/local-dev/shotkeeper-llm/bin/gh-shotkeeper run list|view --log-failed` (plain `gh` cannot see the repo).
+*Superseded 2026-11-22 (`7cf9df5`): the repo is public, so plain `gh` can read runs; AGENTS.md still uses
+`gh-shotkeeper` (plain `gh` with `GH_REPO` since 2026-11-28, [environment](environment.md)).*
 
 ## Jobs
 - `linux-core`: container `swift:6.4.3-noble` + `libsqlite3-dev`; `swift build`, then `swift test`.

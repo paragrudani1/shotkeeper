@@ -42,11 +42,14 @@ feature PRs so they can run in parallel. No user-visible change. API map: [../co
   equal a frozen test-side map `shippedColumns` (`[1: [...], 2: ["restored_by_undo"]]`) whose keys must equal the
   migration versions. Each column PR appends `n: [...]` to it (another line that conflicts between parallel PRs); a
   shipped version that gains a column fails. Adding a column = `columns` entry + migration line + `shippedColumns` line.
+  *Superseded 2026-11-28 (`6173694`): `shippedColumns` is an ordered list of `(version, columns)` tuples. Each new
+  migration appends `(n, [...])`. The test requires unique, contiguous versions in migration order.*
 - 2026-11-28 (review fixes): **change-feed tests fail instead of hanging.** They do the writes, free the index, collect
   the whole stream and compare it exactly. Every wait goes through `awaitResult`, which fails with "timed out after
   10.0 s waiting for ..." (checked by hand: leaving the index alive fails in 10 s). The stream helper takes
   `AsyncStream<IndexChange>`: `AsyncSequence.Failure` needs macOS 15 and the package targets 14, which only macOS CI
   catches.
+  *Superseded 2026-11-28 (`f8038f5`): `Package.swift` targets macOS 15 under [decision D1](architecture.md).*
 - 2026-11-28 (review fixes): **unsubscribe is tested.** Internal `subscriberCount`; tests check that a dropped stream and
   a cancelled iteration (stream still held) each remove their subscriber (making `removeSubscriber` a no-op fails both,
   checked by hand). The `changes()` doc says a held, un-iterated stream buffers without limit; `save` documents (and a

@@ -3,7 +3,7 @@
 > **2026-11-21 (live):** the first live calls superseded the estimates and the list-based schema below. Read the
 > "Live calls" section first; the older sections are kept as history.
 
-Code: `Sources/ShotkeeperCore/Analysis/ClairicFieldSchema.swift` (types and keys), `AnalysisFields.swift` (wording shared
+Code (2026-11-21, `5393aaf`): `Sources/ShotkeeperCore/Analysis/ClairicFieldSchema.swift` (types and keys), `AnalysisFields.swift` (wording shared
 with the local backend). Facts: `docs/research/clairic/model-page-2026-11-21.md`, `schema-input.json`.
 
 ## 2026-11-21: live calls; schema changed to all-scalar fields (branch `t3/clairic-live-test-fixes`)
